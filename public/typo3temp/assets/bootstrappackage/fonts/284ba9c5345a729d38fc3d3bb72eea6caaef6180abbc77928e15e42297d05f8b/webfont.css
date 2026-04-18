@@ -1,0 +1,21 @@
+@font-face {
+  font-family: 'Source Sans Pro';
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url(font?kit=6xKydSBYKcSV-LCoeQqfX1RYOo3ik4zwlxdo&skey=e2b26fc7e9e1ade8&v=v23) format('woff');
+}
+@font-face {
+  font-family: 'Source Sans Pro';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(font?kit=6xK3dSBYKcSV-LCoeQqfX1RYOo3qOK7j&skey=1e026b1c27170b9b&v=v23) format('woff');
+}
+@font-face {
+  font-family: 'Source Sans Pro';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(font?kit=6xKydSBYKcSV-LCoeQqfX1RYOo3ig4vwlxdo&skey=84e1cdfb74260b1d&v=v23) format('woff');
+}

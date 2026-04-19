@@ -4,7 +4,12 @@
 
     <div class="distribution-detail">
         <div class="distribution-detail-previewpane">
-            <em:distributionImage extensionkey="{extension.extensionKey}" alt="" height="225" width="300" />
+            <typo3-extensionmanager-distribution-image
+                welcomeImage="{extension.distributionWelcomeImage}"
+                image="{extension.distributionImage}"
+                fallback="{f:uri.image(src: 'EXT:extensionmanager/Resources/Public/Images/Distribution.svg')}"
+                alt="{extension.title}"
+                title="{extension.title}"/>
         </div>
         <div class="distribution-detail-body">
             <div class="distribution-detail-header">
@@ -23,12 +28,16 @@
                     </f:else>
                     <f:then>
                         <li>
-                            <button class="btn btn-default distribution-openViewModule" onclick="top.goToModule('web_ViewpageView');">
+                            <button class="btn btn-default distribution-openViewModule"
+                                    data-dispatch-action="TYPO3.ModuleMenu.showModule"
+                                    data-dispatch-args-list="web_ViewpageView">
                                 <core:icon identifier="actions-document-view" /> <f:translate key="distribution.welcome.openViewModule" />
                             </button>
                         </li>
                         <li>
-                            <button class="btn btn-default distribution-openPageModule" onclick="top.goToModule('web_layout');">
+                            <button class="btn btn-default distribution-openPageModule"
+                                    data-dispatch-action="TYPO3.ModuleMenu.showModule"
+                                    data-dispatch-args-list="web_layout">
                                 <core:icon identifier="actions-open" /> <f:translate key="distribution.welcome.openPageModule" />
                             </button>
                         </li>
@@ -36,17 +45,17 @@
                 </f:if>
             </ul>
 
-            <dl class="dl-horizontal dl-horizontal-wide distribution-detail-summary">
-                <dt><f:translate key="extensionList.distribution.title" /></dt>
-                <dd>{extension.title}</dd>
-                <dt><f:translate key="extensionList.distribution.key" /></dt>
-                <dd>{extension.extensionKey}</dd>
-                <dt><f:translate key="extensionList.distribution.version" /></dt>
-                <dd>{extension.version} (<f:format.date format="d.m.Y">{extension.lastUpdated}</f:format.date>)<br><span class="{extension.stateString}">{extension.stateString}</span></dd>
-                <dt><f:translate key="extensionList.distribution.author" /></dt>
-                <dd>{extension.authorName}</dd>
-                <dt><f:translate key="extensionList.distribution.downloads" /></dt>
-                <dd>{extension.alldownloadcounter}</dd>
+            <dl class="row mt-4 mb-4">
+                <dt class="col-sm-2"><f:translate key="extensionList.distribution.title" /></dt>
+                <dd class="col-sm-10">{extension.title}</dd>
+                <dt class="col-sm-2"><f:translate key="extensionList.distribution.key" /></dt>
+                <dd class="col-sm-10">{extension.extensionKey}</dd>
+                <dt class="col-sm-2"><f:translate key="extensionList.distribution.version" /></dt>
+                <dd class="col-sm-10">{extension.version} (<f:format.date format="d.m.Y">{extension.lastUpdated}</f:format.date>)<br><span class="{extension.stateString}">{extension.stateString}</span></dd>
+                <dt class="col-sm-2"><f:translate key="extensionList.distribution.author" /></dt>
+                <dd class="col-sm-10">{extension.authorName}</dd>
+                <dt class="col-sm-2"><f:translate key="extensionList.distribution.downloads" /></dt>
+                <dd class="col-sm-10">{extension.alldownloadcounter}</dd>
             </dl>
 
             <f:if condition="{extension.dependencies}">

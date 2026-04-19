@@ -40,7 +40,7 @@ class Request extends Message implements RequestInterface
     /**
      * The HTTP method, defaults to GET
      *
-     * @var string
+     * @var string|null
      */
     protected $method;
 
@@ -70,12 +70,12 @@ class Request extends Message implements RequestInterface
         'UNLOCK',
         // Custom methods
         'PURGE',
-        'BAN'
+        'BAN',
     ];
 
     /**
      * An instance of the Uri object
-     * @var UriInterface
+     * @var UriInterface|null
      */
     protected $uri;
 
@@ -90,7 +90,6 @@ class Request extends Message implements RequestInterface
      */
     public function __construct($uri = null, $method = null, $body = 'php://input', array $headers = [])
     {
-
         // Build a streamable object for the body
         if ($body !== null && !is_string($body) && !is_resource($body) && !$body instanceof StreamInterface) {
             throw new \InvalidArgumentException('Body must be a string stream resource identifier, a stream resource, or a StreamInterface instance', 1436717271);

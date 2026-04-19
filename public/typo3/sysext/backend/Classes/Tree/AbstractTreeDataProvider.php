@@ -23,22 +23,14 @@ abstract class AbstractTreeDataProvider
     /**
      * Root Node
      *
-     * @var \TYPO3\CMS\Backend\Tree\TreeNode
+     * @var TreeNode
      */
     protected $rootNode;
 
     /**
      * Returns the root node
      *
-     * @return \TYPO3\CMS\Backend\Tree\TreeNode
+     * @return TreeNode
      */
     abstract public function getRoot();
-
-    /**
-     * Fetches the subnodes of the given node
-     *
-     * @param \TYPO3\CMS\Backend\Tree\TreeNode $node
-     * @return \TYPO3\CMS\Backend\Tree\TreeNodeCollection
-     */
-    abstract public function getNodes(TreeNode $node);
 }

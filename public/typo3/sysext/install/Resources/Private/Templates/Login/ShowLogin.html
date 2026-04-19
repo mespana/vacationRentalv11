@@ -3,35 +3,38 @@
 <div class="container">
     <div class="page-header">
         <h1 class="logo-pageheader">
-            <img src="{f:uri.resource(path: 'Images/typo3_orange.svg')}" width="130" class="logo" /> Site: {siteName} <small>Login to TYPO3 Install Tool</small>
+            <img src="{f:uri.resource(path: 'Images/typo3_orange.svg', extensionName: 'core')}" width="130" class="logo" /> Site: {siteName} <small>Login to TYPO3 Install Tool</small>
         </h1>
     </div>
-    <div class="row">
-        <div class="col-md-6 col-md-offset-3">
-            <div id="t3-install-box-body">
-                <form method="post" class="form-inline" id="t3-install-form-login" data-login-token="{loginToken}">
-                    <div class="form-group">
+    <div class="row justify-content-center">
+        <div class="col-lg-8 col-xl-6">
+            <div id="t3-install-box-body" class="mb-4">
+                <form method="post" class="row align-items-end" id="t3-install-form-login" data-login-token="{loginToken}" spellcheck="false">
+                    <div class="col-12 col-md-auto mb-2 mb-md-0">
                         <label for="t3-install-form-password">Password</label>
                         <input id="t3-install-form-password" type="password" name="install[password]" class="t3-install-form-input-text form-control" autofocus="autofocus" />
                     </div>
-                    <button type="button" class="btn btn-default btn-success t3js-login-login">
-                        Login
-                    </button>
-                    <f:if condition="!{installToolEnableFilePermanent}">
-                        <button type="button" class="btn btn-default btn-danger pull-right t3js-login-lockInstallTool">
-                            <i class="fa fa-lock"></i> Lock Install Tool again
+                    <div class="col-4 col-md-auto">
+                        <button type="button" class="btn btn-default btn-success t3js-login-login">
+                            Login
                         </button>
-                    </f:if>
+                    </div>
+                    <div class="col-8 col-md-auto ms-auto">
+                        <f:if condition="!{installToolEnableFilePermanent}">
+                            <button type="button" class="btn btn-default btn-danger float-end t3js-login-lockInstallTool">
+                                <i class="fa fa-lock"></i> Lock Install Tool again
+                            </button>
+                        </f:if>
+                    </div>
                 </form>
             </div>
-            <div id="t3-install-box-border-bottom">&nbsp;</div>
 
             <div class="t3js-login-output"></div>
 
             <f:if condition="{installToolEnableFilePermanent}">
-                <div class="panel panel-danger">
-                    <div class="panel-heading"><h3 class="panel-title">Install Tool is permanently enabled</h3></div>
-                    <div class="panel-body">
+                <div class="callout callout-danger">
+                    <div class="callout-title">Install Tool is permanently enabled</div>
+                    <div class="callout-body">
                         The Install Tool is permanently enabled because our <code>ENABLE_INSTALL_TOOL</code> file contains
                         the text <em>KEEP_FILE</em>.<br />
                         Never use this on production systems!
@@ -39,15 +42,15 @@
                 </div>
             </f:if>
 
-            <div class="panel panel-info">
-                <div class="panel-heading"><h3 class="panel-title">Information</h3></div>
-                <div class="panel-body">
+            <div class="callout callout-info">
+                <div class="callout-title">Information</div>
+                <div class="callout-body">
                     By default the Install Tool password is the one specified during the installation.
                 </div>
             </div>
-            <div class="panel panel-warning">
-                <div class="panel-heading"><h3 class="panel-title">Important</h3></div>
-                <div class="panel-body">
+            <div class="callout callout-warning">
+                <div class="callout-title">Important</div>
+                <div class="callout-body">
                     If you don't know the current password, you can set a new one by setting the value of
                     <code>$GLOBALS['TYPO3_CONF_VARS']['BE']['installToolPassword']</code> in <code>typo3conf/LocalConfiguration.php</code> to
                     the hash value of the password you desire, which will be shown if you enter the desired password

@@ -74,7 +74,7 @@ class ComposerManifestProposalGenerator
             }
         }
 
-        return json_encode($composerManifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        return (string)json_encode($composerManifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     }
 
     /**
@@ -83,10 +83,7 @@ class ComposerManifestProposalGenerator
      */
     protected function getComposerManifestProposalFromTer(string $extensionKey): array
     {
-        $emConf = $this->emConfUtility->includeEmConf(
-            $extensionKey,
-            ['packagePath' => Environment::getExtensionsPath() . '/' . $extensionKey . '/']
-        );
+        $emConf = $this->emConfUtility->includeEmConf($extensionKey, Environment::getExtensionsPath() . '/' . $extensionKey);
 
         if (!is_array($emConf) || $emConf === []) {
             return [];

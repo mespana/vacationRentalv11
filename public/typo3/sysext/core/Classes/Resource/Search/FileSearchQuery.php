@@ -17,6 +17,7 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Resource\Search;
 
+use Doctrine\DBAL\Result;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
@@ -39,22 +40,16 @@ class FileSearchQuery
 
     private const FILES_META_TABLE = 'sys_file_metadata';
 
-    /**
-     * @var QueryBuilder
-     */
-    private $queryBuilder;
+    private QueryBuilder $queryBuilder;
 
     /**
      * @var QueryRestrictionInterface[]
      */
-    private $additionalRestrictions = [];
+    private array $additionalRestrictions = [];
 
-    /**
-     * @var \Doctrine\DBAL\Driver\Statement|int
-     */
-    private $result;
+    private ?Result $result = null;
 
-    public function __construct(QueryBuilder $queryBuilder = null)
+    public function __construct(?QueryBuilder $queryBuilder = null)
     {
         $this->queryBuilder = $queryBuilder ?? GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable(self::FILES_TABLE);
     }
@@ -66,7 +61,7 @@ class FileSearchQuery
      * @param QueryBuilder|null $queryBuilder
      * @return FileSearchQuery
      */
-    public static function createForSearchDemand(FileSearchDemand $searchDemand, QueryBuilder $queryBuilder = null): self
+    public static function createForSearchDemand(FileSearchDemand $searchDemand, ?QueryBuilder $queryBuilder = null): self
     {
         $query = new self($queryBuilder);
         $query->additionalRestriction(
@@ -99,7 +94,7 @@ class FileSearchQuery
         }
 
         if ($searchDemand->getOrderings() === null) {
-            $orderBy = $GLOBALS['TCA'][self::FILES_TABLE]['ctrl']['sortby'] ?: $GLOBALS['TCA'][self::FILES_TABLE]['ctrl']['default_sortby'];
+            $orderBy = ($GLOBALS['TCA'][self::FILES_TABLE]['ctrl']['sortby'] ?? '') ?: ($GLOBALS['TCA'][self::FILES_TABLE]['ctrl']['default_sortby'] ?? '');
             foreach (QueryHelper::parseOrderBy((string)$orderBy) as [$fieldName, $order]) {
                 $searchDemand = $searchDemand->addOrdering(self::FILES_TABLE, $fieldName, $order);
             }
@@ -119,7 +114,7 @@ class FileSearchQuery
                         '/[^a-z0-9]/',
                         '',
                         StringUtility::getUniqueId($tableName . $fieldName)
-                    )
+                    ),
                 ]),
                 true
             );
@@ -136,7 +131,7 @@ class FileSearchQuery
      * @param QueryBuilder|null $queryBuilder
      * @return FileSearchQuery
      */
-    public static function createCountForSearchDemand(FileSearchDemand $searchDemand, QueryBuilder $queryBuilder = null): self
+    public static function createCountForSearchDemand(FileSearchDemand $searchDemand, ?QueryBuilder $queryBuilder = null): self
     {
         $query = new self($queryBuilder);
         $query->additionalRestriction(
@@ -172,11 +167,14 @@ class FileSearchQuery
         $this->additionalRestrictions[get_class($additionalRestriction)] = $additionalRestriction;
     }
 
+    /**
+     * @return Result
+     */
     public function execute()
     {
         if ($this->result === null) {
             $this->initializeQueryBuilder();
-            $this->result = $this->queryBuilder->execute();
+            $this->result = $this->queryBuilder->executeQuery();
         }
 
         return $this->result;
@@ -205,7 +203,7 @@ class FileSearchQuery
 
     private function ensureQueryNotExecuted(): void
     {
-        if ($this->result) {
+        if ($this->result !== null) {
             throw new \RuntimeException('Cannot modify file query once it was executed. Create a new query instead.', 1555944032);
         }
     }

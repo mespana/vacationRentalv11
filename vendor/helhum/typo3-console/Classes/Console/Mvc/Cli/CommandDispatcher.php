@@ -185,7 +185,7 @@ class CommandDispatcher
         $output = str_replace("\r\n", "\n", trim($process->getOutput()));
 
         if (!$process->isSuccessful()) {
-            throw FailedSubProcessCommandException::forProcess($command, $process);
+            throw FailedSubProcessCommandException::forProcess(implode(' ', $commandLine), $process);
         }
 
         return $output;
@@ -212,9 +212,11 @@ class CommandDispatcher
      */
     private function getProcess(array $commandLine, array $envVars, $input): Process
     {
-        if (isset($envVars['TYPO3_CONSOLE_PLUGIN_RUN'])) {
-            // During a composer run, we have symfony/console 2.8 unfortunately,
-            // thus we must handle convert the arguments to a string.
+        // Make sure to output is not suppressed for sub processes, because it can be parsed by the parent process
+        $envVars['SHELL_VERBOSITY'] = 0;
+        if ($this->isCurrentSymfonyImplementation()) {
+            $process = new Process($commandLine, null, $envVars, $input, 0);
+        } else {
             $process = new Process(
                 implode(' ', array_map(ProcessExecutor::class . '::escape', $commandLine)),
                 null,
@@ -222,11 +224,35 @@ class CommandDispatcher
                 $input,
                 0
             );
-        } else {
-            $process = new Process($commandLine, null, $envVars, $input, 0);
         }
 
         return $process;
+    }
+
+    /**
+     * In older Composer versions, it could happen that an old symfony/console (2.8)
+     * Process class is loaded, which does not accept an array of command line arguments
+     * as first argument. Therefor check for argument type of first constructor argument to
+     * verify we have a more current version of the package.
+     *
+     * @return bool
+     */
+    private function isCurrentSymfonyImplementation(): bool
+    {
+        $constructorReflector = new \ReflectionMethod(Process::class, '__construct');
+        $commandParameters = $constructorReflector->getParameters();
+        if (isset($commandParameters[0]) && $commandParameters[0]->getType() !== null) {
+            return $commandParameters[0]->getType()->getName() === 'array';
+        }
+        $docComment = $constructorReflector->getDocComment();
+        if (!$docComment) {
+            // No annotation, count parameters. Newer versions of symfony/process has 5 parameters.
+            return count($commandParameters) < 6;
+        }
+        // No PHP type hint, look in annotation
+        preg_match("/@param[ ]*([^ ]*)[ ]*\\\${$commandParameters[0]->getName()}/", $docComment, $matches);
+
+        return ($matches[1] ?? '') === 'array';
     }
 
     private function getDefaultEnv(): array

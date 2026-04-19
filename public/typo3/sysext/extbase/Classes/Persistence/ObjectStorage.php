@@ -23,6 +23,10 @@ use TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface;
  * SplObjectStorage introduced in PHP 5.3.
  *
  * Opposed to the SplObjectStorage the ObjectStorage does not implement the Serializable interface.
+ *
+ * @template TEntity
+ * @implements \ArrayAccess<string, TEntity>
+ * @implements \Iterator<string, TEntity>
  */
 class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonitoringInterface
 {
@@ -86,6 +90,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     /**
      * Rewinds the iterator to the first storage element.
      */
+    #[\ReturnTypeWillChange]
     public function rewind()
     {
         reset($this->storage);
@@ -96,6 +101,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
      *
      * @return bool
      */
+    #[\ReturnTypeWillChange]
     public function valid()
     {
         return current($this->storage) !== false;
@@ -108,6 +114,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
      *
      * @return string The index corresponding to the position of the iterator.
      */
+    #[\ReturnTypeWillChange]
     public function key()
     {
         return key($this->storage);
@@ -116,17 +123,20 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     /**
      * Returns the current storage entry.
      *
-     * @return DomainObjectInterface The object at the current iterator position.
+     * @return TEntity|null The object at the current iterator position.
      */
+    #[\ReturnTypeWillChange]
     public function current()
     {
         $item = current($this->storage);
-        return $item['obj'];
+
+        return $item['obj'] ?? null;
     }
 
     /**
      * Moves to the next entry.
      */
+    #[\ReturnTypeWillChange]
     public function next()
     {
         next($this->storage);
@@ -137,6 +147,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
      *
      * @return int The number of objects in the storage.
      */
+    #[\ReturnTypeWillChange]
     public function count()
     {
         return count($this->storage);
@@ -145,9 +156,10 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     /**
      * Associates data to an object in the storage. offsetSet() is an alias of attach().
      *
-     * @param DomainObjectInterface $object The object to add.
+     * @param TEntity $object The object to add.
      * @param mixed $information The data to associate with the object.
      */
+    #[\ReturnTypeWillChange]
     public function offsetSet($object, $information)
     {
         $this->isModified = true;
@@ -160,20 +172,22 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     /**
      * Checks whether an object exists in the storage.
      *
-     * @param DomainObjectInterface|int $value The object to look for, or the key in the storage.
+     * @param TEntity|int $value The object to look for, or the key in the storage.
      * @return bool
      */
+    #[\ReturnTypeWillChange]
     public function offsetExists($value)
     {
-        return is_object($value) && isset($this->storage[spl_object_hash($value)])
-            || MathUtility::canBeInterpretedAsInteger($value) && isset(array_values($this->storage)[$value]);
+        return (is_object($value) && isset($this->storage[spl_object_hash($value)]))
+            || (MathUtility::canBeInterpretedAsInteger($value) && isset(array_values($this->storage)[$value]));
     }
 
     /**
      * Removes an object from the storage. offsetUnset() is an alias of detach().
      *
-     * @param DomainObjectInterface|int $value The object to remove, or its key in the storage.
+     * @param TEntity|int $value The object to remove, or its key in the storage.
      */
+    #[\ReturnTypeWillChange]
     public function offsetUnset($value)
     {
         $this->isModified = true;
@@ -198,23 +212,24 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
      * Returns the data associated with an object, or the object itself if an
      * integer is passed.
      *
-     * @param DomainObjectInterface|int $value The object to look for, or its key in the storage.
+     * @param TEntity|int $value The object to look for, or its key in the storage.
      * @return mixed The data associated with an object in the storage, or the object itself if an integer is passed.
      */
+    #[\ReturnTypeWillChange]
     public function offsetGet($value)
     {
         if (MathUtility::canBeInterpretedAsInteger($value)) {
-            return array_values($this->storage)[$value]['obj'];
+            return array_values($this->storage)[$value]['obj'] ?? null;
         }
 
         /** @var DomainObjectInterface $value */
-        return $this->storage[spl_object_hash($value)]['inf'];
+        return $this->storage[spl_object_hash($value)]['inf'] ?? null;
     }
 
     /**
      * Checks if the storage contains a specific object.
      *
-     * @param DomainObjectInterface $object The object to look for.
+     * @param TEntity $object The object to look for.
      * @return bool
      */
     public function contains($object)
@@ -225,7 +240,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     /**
      * Adds an object in the storage, and optionally associate it to some data.
      *
-     * @param DomainObjectInterface $object The object to add.
+     * @param TEntity $object The object to add.
      * @param mixed $information The data to associate with the object.
      */
     public function attach($object, $information = null)
@@ -236,7 +251,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     /**
      * Removes an object from the storage.
      *
-     * @param DomainObjectInterface $object The object to remove.
+     * @param TEntity $object The object to remove.
      */
     public function detach($object)
     {
@@ -251,7 +266,8 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     public function getInfo()
     {
         $item = current($this->storage);
-        return $item['inf'];
+
+        return $item['inf'] ?? null;
     }
 
     /**
@@ -269,7 +285,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     /**
      * Adds all objects-data pairs from a different storage in the current storage.
      *
-     * @param ObjectStorage $objectStorage
+     * @param ObjectStorage<TEntity> $objectStorage
      */
     public function addAll(ObjectStorage $objectStorage)
     {
@@ -281,7 +297,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     /**
      * Removes objects contained in another storage from the current storage.
      *
-     * @param ObjectStorage $objectStorage The storage containing the elements to remove.
+     * @param ObjectStorage<TEntity> $objectStorage The storage containing the elements to remove.
      */
     public function removeAll(ObjectStorage $objectStorage)
     {
@@ -293,7 +309,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
     /**
      * Returns this object storage as an array
      *
-     * @return array The object storage
+     * @return list<TEntity>
      */
     public function toArray()
     {
@@ -310,7 +326,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
      * for example dotted paths, e.g. ObjectAccess::getPropertyPath($object, 'children.array.123')
      * to get exactly the 123rd item in the "children" property which is an ObjectStorage.
      *
-     * @return array
+     * @return list<TEntity>
      */
     public function getArray()
     {
@@ -321,6 +337,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
      * Dummy method to avoid serialization.
      *
      * @throws \RuntimeException
+     * @todo: serialize() is not called when \Serializable interface is not implemented. Obsolete method. Drop in v12.
      */
     public function serialize()
     {
@@ -331,6 +348,7 @@ class ObjectStorage implements \Countable, \Iterator, \ArrayAccess, ObjectMonito
      * Dummy method to avoid unserialization.
      *
      * @throws \RuntimeException
+     * @todo: unserialize() is not called when \Serializable interface is not implemented. Obsolete method. Drop in v12.
      */
     public function unserialize()
     {

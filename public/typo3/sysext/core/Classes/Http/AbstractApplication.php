@@ -25,7 +25,7 @@ use TYPO3\CMS\Core\Core\ApplicationInterface;
 /**
  * @internal
  */
-abstract class AbstractApplication implements ApplicationInterface
+abstract class AbstractApplication implements ApplicationInterface, RequestHandlerInterface
 {
     private const MULTI_LINE_HEADERS = [
         'set-cookie',
@@ -80,29 +80,28 @@ abstract class AbstractApplication implements ApplicationInterface
      * @param ServerRequestInterface $request
      * @return ResponseInterface
      */
-    protected function handle(ServerRequestInterface $request): ResponseInterface
+    public function handle(ServerRequestInterface $request): ResponseInterface
     {
-        return $this->requestHandler->handle($request);
+        try {
+            $response = $this->requestHandler->handle($request);
+        } catch (ImmediateResponseException $exception) {
+            $response = $exception->getResponse();
+        }
+        return $response;
     }
 
     /**
      * Set up the application and shut it down afterwards
      *
-     * @param callable $execute
+     * @param callable|null $execute Deprecated, will be removed in TYPO3 v12.0
      */
-    final public function run(callable $execute = null)
+    final public function run(?callable $execute = null)
     {
-        try {
-            $response = $this->handle(
-                ServerRequestFactory::fromGlobals()
-            );
-            if ($execute !== null) {
-                call_user_func($execute);
-            }
-        } catch (ImmediateResponseException $exception) {
-            $response = $exception->getResponse();
+        $response = $this->handle(ServerRequestFactory::fromGlobals());
+        if ($execute !== null) {
+            trigger_error('Custom execution of Application code will be removed in TYPO3 v12.0, use PSR-15 Middlewares instead.', E_USER_DEPRECATED);
+            $execute();
         }
-
         $this->sendResponse($response);
     }
 }

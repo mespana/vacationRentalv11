@@ -29,12 +29,12 @@ interface RouterInterface
     /**
      * Generates an absolute URL
      */
-    const ABSOLUTE_URL = 'url';
+    public const ABSOLUTE_URL = 'url';
 
     /**
      * Generates an absolute path
      */
-    const ABSOLUTE_PATH = 'absolute';
+    public const ABSOLUTE_PATH = 'absolute';
 
     /**
      * @param ServerRequestInterface $request
@@ -42,12 +42,12 @@ interface RouterInterface
      * @return RouteResultInterface
      * @throws RouteNotFoundException
      */
-    public function matchRequest(ServerRequestInterface $request, RouteResultInterface $previousResult = null): RouteResultInterface;
+    public function matchRequest(ServerRequestInterface $request, ?RouteResultInterface $previousResult = null): RouteResultInterface;
 
     /**
      * Builds a URI based on the $route and the given parameters.
      *
-     * @param string|array $route either the route name, or for pages it is usually the array of a page record, or the page ID
+     * @param string|array|int|\ArrayAccess $route either the route name, or for pages it is usually the array of a page record, or the page ID
      * @param array $parameters query parameters, specially reserved parameters are usually prefixed with "_"
      * @param string $fragment the section/fragment www.example.com/page/#fragment, WITHOUT the hash
      * @param string $type see the constants above.

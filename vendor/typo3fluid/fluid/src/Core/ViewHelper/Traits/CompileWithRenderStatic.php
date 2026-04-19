@@ -1,9 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\ViewHelper\Traits;
 
-use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
-use TYPO3Fluid\Fluid\Core\Compiler\ViewHelperCompiler;
-use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
+/*
+ * This file belongs to the package "TYPO3 Fluid".
+ * See LICENSE.txt that was shipped with this package.
+ */
+
+namespace TYPO3Fluid\Fluid\Core\ViewHelper\Traits;
 
 /**
  * Class CompilableWithRenderStatic
@@ -11,10 +13,12 @@ use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
  * Provides default methods for rendering and compiling
  * any ViewHelper that conforms to the `renderStatic`
  * method pattern.
+ *
+ * @deprecated Will be removed in v5. The non-static render() method
+ *             should be used instead
  */
 trait CompileWithRenderStatic
 {
-
     /**
      * Default render method - simply calls renderStatic() with a
      * prepared set of arguments.
@@ -27,36 +31,12 @@ trait CompileWithRenderStatic
         return static::renderStatic(
             $this->arguments,
             $this->buildRenderChildrenClosure(),
-            $this->renderingContext
+            $this->renderingContext,
         );
     }
 
     /**
      * @return \Closure
      */
-    protected abstract function buildRenderChildrenClosure();
-
-    /**
-     * @param string $argumentsName
-     * @param string $closureName
-     * @param string $initializationPhpCode
-     * @param ViewHelperNode $node
-     * @param TemplateCompiler $compiler
-     * @return string
-     */
-    public function compile(
-        $argumentsName,
-        $closureName,
-        &$initializationPhpCode,
-        ViewHelperNode $node,
-        TemplateCompiler $compiler
-    ) {
-        list ($initialization, $execution) = ViewHelperCompiler::getInstance()->compileWithCallToStaticMethod(
-            $this,
-            $argumentsName,
-            $closureName
-        );
-        $initializationPhpCode .= $initialization;
-        return $execution;
-    }
+    abstract protected function buildRenderChildrenClosure();
 }

@@ -57,7 +57,7 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
         $this->registerArgument(
             'property',
             'string',
-            'Name of Object Property. If used in conjunction with <f:form object="...">, "name" and "value" properties will be ignored.'
+            'Name of Object Property. If used in conjunction with <f:form object="...">, the "name" property will be ignored, while "value" can be used to specify a default field value instead of the object property value.'
         );
     }
 
@@ -102,7 +102,7 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
      */
     protected function getRequest()
     {
-        return $this->renderingContext->getControllerContext()->getRequest();
+        return $this->renderingContext->getRequest();
     }
 
     /**
@@ -118,7 +118,7 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
                 'formObjectName'
             );
             if (!empty($formObjectName)) {
-                $propertySegments = explode('.', $this->arguments['property'] ?? '');
+                $propertySegments = explode('.', (string)($this->arguments['property'] ?? ''));
                 $propertyPath = '';
                 foreach ($propertySegments as $segment) {
                     $propertyPath .= '[' . $segment . ']';
@@ -132,11 +132,11 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
         }
         if ($this->hasArgument('value') && is_object($this->arguments['value'])) {
             // @todo Use  $this->persistenceManager->isNewObject() once it is implemented
-            if (null !== $this->persistenceManager->getIdentifierByObject($this->arguments['value'])) {
+            if ($this->persistenceManager->getIdentifierByObject($this->arguments['value']) !== null) {
                 $name .= '[__identity]';
             }
         }
-        return $name;
+        return (string)$name;
     }
 
     /**
@@ -219,7 +219,7 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
      */
     protected function hasMappingErrorOccurred()
     {
-        return $this->renderingContext->getControllerContext()->getRequest()->getOriginalRequest() !== null;
+        return $this->renderingContext->getRequest()->getOriginalRequest() !== null;
     }
 
     /**
@@ -232,7 +232,7 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
     {
         $propertyPath = rtrim(preg_replace('/(\\]\\[|\\[|\\])/', '.', $this->getNameWithoutPrefix()) ?? '', '.');
         $value = ObjectAccess::getPropertyPath(
-            $this->renderingContext->getControllerContext()->getRequest()->getOriginalRequest()->getArguments(),
+            $this->renderingContext->getRequest()->getOriginalRequest()->getArguments(),
             $propertyPath
         );
         return $value;
@@ -256,7 +256,7 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
         ) {
             return;
         }
-        $propertySegments = explode('.', $this->arguments['property']);
+        $propertySegments = explode('.', (string)($this->arguments['property'] ?? ''));
         // hierarchical property. If there is no "." inside (thus $propertySegments == 1), we do not need to do anything
         if (count($propertySegments) < 2) {
             return;
@@ -296,7 +296,7 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
      */
     protected function getPropertyValue()
     {
-        if ($this->arguments['property'] === null) {
+        if (!isset($this->arguments['property'])) {
             return null;
         }
         $viewHelperVariableContainer = $this->renderingContext->getViewHelperVariableContainer();
@@ -311,7 +311,7 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
             FormViewHelper::class,
             'formObject'
         );
-        return ObjectAccess::getPropertyPath($formObject, $this->arguments['property']);
+        return ObjectAccess::getPropertyPath($formObject, (string)$this->arguments['property']);
     }
 
     /**
@@ -364,7 +364,7 @@ abstract class AbstractFormFieldViewHelper extends AbstractFormViewHelper
             FormViewHelper::class,
             'formObjectName'
         );
-        return $originalRequestMappingResults->forProperty($formObjectName)->forProperty($this->arguments['property']);
+        return $originalRequestMappingResults->forProperty($formObjectName)->forProperty((string)$this->arguments['property']);
     }
 
     /**

@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\ViewHelpers;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\ViewHelpers;
 
 use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\NodeInterface;
@@ -46,25 +47,21 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
  */
 class SwitchViewHelper extends AbstractViewHelper
 {
-
     /**
-     * @var boolean
+     * @var bool
      */
     protected $escapeOutput = false;
 
     /**
      * @var mixed
      */
-    protected $backupSwitchExpression = null;
+    protected $backupSwitchExpression;
 
     /**
-     * @var boolean
+     * @var bool
      */
     protected $backupBreakState = false;
 
-    /**
-     * @return void
-     */
     public function initializeArguments()
     {
         parent::initializeArguments();
@@ -94,7 +91,7 @@ class SwitchViewHelper extends AbstractViewHelper
         }
 
         $this->restoreSwitchState();
-        return $content;
+        return $content ?? '';
     }
 
     /**
@@ -127,26 +124,24 @@ class SwitchViewHelper extends AbstractViewHelper
 
     /**
      * @param NodeInterface $node
-     * @return boolean
+     * @return bool
      */
     protected function isDefaultCaseNode(NodeInterface $node)
     {
-        return ($node instanceof ViewHelperNode && $node->getViewHelperClassName() === DefaultCaseViewHelper::class);
+        return $node instanceof ViewHelperNode && $node->getViewHelperClassName() === DefaultCaseViewHelper::class;
     }
 
     /**
      * @param NodeInterface $node
-     * @return boolean
+     * @return bool
      */
     protected function isCaseNode(NodeInterface $node)
     {
-        return ($node instanceof ViewHelperNode && $node->getViewHelperClassName() === CaseViewHelper::class);
+        return $node instanceof ViewHelperNode && $node->getViewHelperClassName() === CaseViewHelper::class;
     }
 
     /**
      * Backups "switch expression" and "break" state of a possible parent switch ViewHelper to support nesting
-     *
-     * @return void
      */
     protected function backupSwitchState()
     {
@@ -160,8 +155,6 @@ class SwitchViewHelper extends AbstractViewHelper
 
     /**
      * Restores "switch expression" and "break" states that might have been backed up in backupSwitchState() before
-     *
-     * @return void
      */
     protected function restoreSwitchState()
     {
@@ -188,10 +181,12 @@ class SwitchViewHelper extends AbstractViewHelper
      */
     public function compile($argumentsName, $closureName, &$initializationPhpCode, ViewHelperNode $node, TemplateCompiler $compiler)
     {
-        $phpCode = 'call_user_func_array(function($arguments) use ($renderingContext, $self) {' . PHP_EOL .
+        $phpCode = 'call_user_func_array(function($arguments) use ($renderingContext) {' . PHP_EOL .
             'switch ($arguments[\'expression\']) {' . PHP_EOL;
+        $hasDefaultCase = false;
         foreach ($node->getChildNodes() as $childNode) {
             if ($this->isDefaultCaseNode($childNode)) {
+                $hasDefaultCase = true;
                 $childrenClosure = $compiler->wrapChildNodesInClosure($childNode);
                 $phpCode .= sprintf('default: return call_user_func(%s);', $childrenClosure) . PHP_EOL;
             } elseif ($this->isCaseNode($childNode)) {
@@ -202,9 +197,12 @@ class SwitchViewHelper extends AbstractViewHelper
                     'case call_user_func(%s): return call_user_func(%s);',
                     $valueClosure,
                     $childrenClosure,
-                    $compiler->getNodeConverter()->convert($childNode)
                 ) . PHP_EOL;
             }
+        }
+        if (!$hasDefaultCase) {
+            $phpCode .= 'default:' . PHP_EOL;
+            $phpCode .= 'return \'\';' . PHP_EOL;
         }
         $phpCode .= '}' . PHP_EOL;
         $phpCode .= sprintf('}, array(%s))', $argumentsName);

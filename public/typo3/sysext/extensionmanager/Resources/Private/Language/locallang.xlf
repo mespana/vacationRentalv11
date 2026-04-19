@@ -15,8 +15,8 @@
 			<trans-unit id="composerMode.title" resname="composerMode.title">
 				<source>Composer mode</source>
 			</trans-unit>
-			<trans-unit id="composerMode.message" resname="composerMode.message">
-				<source>The system is set to composer mode. Please notice that it is not possible to add an extension with the Extension Manager. You have to use composer to add further extensions to your system.</source>
+			<trans-unit id="composerStrictMode.message" resname="composerMode.message">
+				<source>The system is set to composer mode. Please notice that it is this list is for informational purpose only. To modify which extensions are part of the system, use Composer. To set extensions up, use the TYPO3 cli (extension:setup)</source>
 			</trans-unit>
 			<trans-unit id="installedExtensions" resname="installedExtensions">
 				<source>Installed Extensions</source>
@@ -32,12 +32,6 @@
 			</trans-unit>
 			<trans-unit id="extConfTemplate.backToList" resname="extConfTemplate.backToList">
 				<source>Back to list</source>
-			</trans-unit>
-			<trans-unit id="updateScript.headline" resname="updateScript.headline">
-				<source>Update script for %s</source>
-			</trans-unit>
-			<trans-unit id="updateScript.none" resname="updateScript.none">
-				<source>No update necessary.</source>
 			</trans-unit>
 			<trans-unit id="button.cancel" resname="button.cancel">
 				<source>Cancel</source>
@@ -59,9 +53,6 @@
 			</trans-unit>
 			<trans-unit id="button.resolveDependenciesIgnore" resname="button.resolveDependenciesIgnore">
 				<source>I know what I'm doing, continue anyway</source>
-			</trans-unit>
-			<trans-unit id="extensionList.update.script" resname="extensionList.update.script">
-				<source>Execute the update script</source>
 			</trans-unit>
 			<trans-unit id="extensionList.downloadsql" resname="extensionList.downloadsql">
 				<source>Download SQL Dump</source>
@@ -88,7 +79,7 @@
 				<source>Download as zip</source>
 			</trans-unit>
 			<trans-unit id="extensionList.uploadExtension" resname="extensionList.uploadExtension">
-				<source>Upload Extension .t3x/.zip</source>
+				<source>Upload Extension</source>
 			</trans-unit>
 			<trans-unit id="extensionList.overwriteExtension" resname="extensionList.overwriteExtension">
 				<source>Overwrite</source>
@@ -382,6 +373,18 @@
 			<trans-unit id="extensionList.showAllVersions.readOnline" resname="extensionList.showAllVersions.readOnline">
 				<source>Read online</source>
 			</trans-unit>
+			<trans-unit id="extensionList.showAllVersions.depends" resname="extensionList.showAllVersions.depends">
+				<source>Depends</source>
+			</trans-unit>
+			<trans-unit id="extensionList.showAllVersions.conflicts" resname="extensionList.showAllVersions.conflicts">
+				<source>Conflicts</source>
+			</trans-unit>
+			<trans-unit id="extensionList.showAllVersions.suggests" resname="extensionList.showAllVersions.suggests">
+				<source>Suggests</source>
+			</trans-unit>
+			<trans-unit id="extensionList.showAllVersions.notCompatibleVersion" resname="extensionList.showAllVersions.notCompatibleVersion">
+				<source>Not compatible with your version</source>
+			</trans-unit>
 			<trans-unit id="extensionList.remove.message" resname="extensionList.remove.message">
 				<source>Extension "%s" was removed successfully!</source>
 			</trans-unit>
@@ -595,6 +598,27 @@
 			<trans-unit id="config.offlineMode" resname="config.offlineMode">
 				<source>Disable TER connection and hide menu items</source>
 			</trans-unit>
+			<trans-unit id="pagination.previous" resname="pagination.previous">
+				<source>previous</source>
+			</trans-unit>
+			<trans-unit id="pagination.next" resname="pagination.next">
+				<source>next</source>
+			</trans-unit>
+			<trans-unit id="pagination.first" resname="pagination.first">
+				<source>first</source>
+			</trans-unit>
+			<trans-unit id="pagination.last" resname="pagination.last">
+				<source>last</source>
+			</trans-unit>
+			<trans-unit id="pagination.records" resname="pagination.records">
+				<source>Extensions</source>
+			</trans-unit>
+			<trans-unit id="pagination.page" resname="pagination.page">
+				<source>Page</source>
+			</trans-unit>
+			<trans-unit id="pagination.refresh" resname="pagination.refresh">
+				<source>Refresh</source>
+			</trans-unit>
 			<trans-unit id="extensionComposerStatus.nothingToUpdate.title" resname="extensionComposerStatus.nothingToUpdate.title">
 				<source>Good job!</source>
 			</trans-unit>
@@ -642,7 +666,7 @@
 			<trans-unit id="extensionComposerStatus.manifest.error.message" resname="extensionComposerStatus.manifest.error.message">
 				<source>
 					TYPO3 could not create a composer.json proposal. This could be due to an invalid composer.json
-					or network problems while requesting the TER API. Please check for an already exisiting invalid
+					or network problems while requesting the TER API. Please check for an already existing invalid
 					composer.json or try again later.
 				</source>
 			</trans-unit>

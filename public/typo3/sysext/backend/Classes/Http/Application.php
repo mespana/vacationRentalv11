@@ -24,7 +24,7 @@ use TYPO3\CMS\Core\Configuration\ConfigurationManager;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\DateTimeAspect;
 use TYPO3\CMS\Core\Context\VisibilityAspect;
-use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Core\Bootstrap;
 use TYPO3\CMS\Core\Core\SystemEnvironmentBuilder;
 use TYPO3\CMS\Core\Http\AbstractApplication;
 use TYPO3\CMS\Core\Http\RedirectResponse;
@@ -54,15 +54,15 @@ class Application extends AbstractApplication
         $this->context = $context;
     }
 
-    protected function handle(ServerRequestInterface $request): ResponseInterface
+    public function handle(ServerRequestInterface $request): ResponseInterface
     {
-        if (!$this->checkIfEssentialConfigurationExists()) {
+        if (!Bootstrap::checkIfEssentialConfigurationExists($this->configurationManager)) {
             return $this->installToolRedirect();
         }
 
         // Add applicationType attribute to request: This is backend and maybe backend ajax.
         $applicationType = SystemEnvironmentBuilder::REQUESTTYPE_BE;
-        if (strpos($request->getQueryParams()['route'] ?? '', '/ajax/') === 0) {
+        if (str_contains($request->getUri()->getPath(), '/typo3/ajax/') || strpos($request->getQueryParams()['route'] ?? '', '/ajax/') === 0) {
             $applicationType |= SystemEnvironmentBuilder::REQUESTTYPE_AJAX;
         }
         $request = $request->withAttribute('applicationType', $applicationType);
@@ -70,17 +70,6 @@ class Application extends AbstractApplication
         // Set up the initial context
         $this->initializeContext();
         return parent::handle($request);
-    }
-
-    /**
-     * Check if LocalConfiguration.php and PackageStates.php exist
-     *
-     * @return bool TRUE when the essential configuration is available, otherwise FALSE
-     */
-    protected function checkIfEssentialConfigurationExists(): bool
-    {
-        return file_exists($this->configurationManager->getLocalConfigurationFileLocation())
-            && file_exists(Environment::getLegacyConfigPath() . '/PackageStates.php');
     }
 
     /**
@@ -98,7 +87,12 @@ class Application extends AbstractApplication
      */
     protected function initializeContext(): void
     {
-        $this->context->setAspect('date', new DateTimeAspect(new \DateTimeImmutable('@' . $GLOBALS['EXEC_TIME'])));
+        $this->context->setAspect(
+            'date',
+            new DateTimeAspect(
+                (new \DateTimeImmutable())->setTimestamp($GLOBALS['EXEC_TIME'])
+            )
+        );
         $this->context->setAspect('visibility', new VisibilityAspect(true, true));
     }
 }

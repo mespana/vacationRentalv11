@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Core\Resource;
 
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\FrontendRestrictionContainer;
 use TYPO3\CMS\Core\SingletonInterface;
@@ -69,18 +70,14 @@ abstract class AbstractRepository implements RepositoryInterface, SingletonInter
      *
      * @param object $object The object to add
      */
-    public function add($object)
-    {
-    }
+    public function add($object) {}
 
     /**
      * Removes an object from this repository.
      *
      * @param object $object The object to remove
      */
-    public function remove($object)
-    {
-    }
+    public function remove($object) {}
 
     /**
      * Replaces an object by another.
@@ -88,18 +85,14 @@ abstract class AbstractRepository implements RepositoryInterface, SingletonInter
      * @param object $existingObject The existing object
      * @param object $newObject The new object
      */
-    public function replace($existingObject, $newObject)
-    {
-    }
+    public function replace($existingObject, $newObject) {}
 
     /**
      * Replaces an existing object with the same identifier by the given object
      *
      * @param object $modifiedObject The modified object
      */
-    public function update($modifiedObject)
-    {
-    }
+    public function update($modifiedObject) {}
 
     /**
      * Returns all objects of this repository add()ed but not yet persisted to
@@ -145,14 +138,14 @@ abstract class AbstractRepository implements RepositoryInterface, SingletonInter
             $queryBuilder->where(
                 $queryBuilder->expr()->eq(
                     $this->typeField,
-                    $queryBuilder->createNamedParameter($this->type, \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($this->type, Connection::PARAM_STR)
                 )
             );
         }
-        $result = $queryBuilder->execute();
+        $result = $queryBuilder->executeQuery();
 
         // fetch all records and create objects out of them
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             $items[] = $this->createDomainObject($row);
         }
         return $items;
@@ -181,9 +174,7 @@ abstract class AbstractRepository implements RepositoryInterface, SingletonInter
      * Removes all objects of this repository as if remove() was called for
      * all of them.
      */
-    public function removeAll()
-    {
-    }
+    public function removeAll() {}
 
     /**
      * Finds an object matching the given identifier.
@@ -207,10 +198,10 @@ abstract class AbstractRepository implements RepositoryInterface, SingletonInter
             ->select('*')
             ->from($this->table)
             ->where(
-                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT))
             )
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
         if (!is_array($row)) {
             throw new \RuntimeException('Could not find row with UID "' . $uid . '" in table "' . $this->table . '"', 1314354065);
         }
@@ -293,7 +284,7 @@ abstract class AbstractRepository implements RepositoryInterface, SingletonInter
     }
 
     /**
-     * Function to return the current TYPO3_MODE based on $GLOBALS['TSFE'].
+     * Function to return the current application type based on $GLOBALS['TSFE'].
      * This function can be mocked in unit tests to be able to test frontend behaviour.
      *
      * @return string

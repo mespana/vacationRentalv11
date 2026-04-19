@@ -20,7 +20,6 @@ namespace TYPO3\CMS\Core\Context;
 use TYPO3\CMS\Core\Authentication\AbstractUserAuthentication;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Context\Exception\AspectPropertyNotFoundException;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Frontend\Authentication\FrontendUserAuthentication;
 
 /**
@@ -52,7 +51,7 @@ class UserAspect implements AspectInterface
      * @param AbstractUserAuthentication|null $user
      * @param array|null $alternativeGroups
      */
-    public function __construct(AbstractUserAuthentication $user = null, array $alternativeGroups = null)
+    public function __construct(?AbstractUserAuthentication $user = null, ?array $alternativeGroups = null)
     {
         $this->user = $user ?? $this->createPseudoUser();
         $this->groups = $alternativeGroups;
@@ -140,15 +139,15 @@ class UserAspect implements AspectInterface
             return $this->groups;
         }
         if ($this->user instanceof BackendUserAuthentication) {
-            return GeneralUtility::intExplode(',', $this->user->groupList, true);
+            return $this->user->userGroupsUID;
         }
         $groups = [];
         if ($this->user instanceof FrontendUserAuthentication) {
             if ($this->isLoggedIn()) {
                 // If a user is logged in, always add "-2"
                 $groups = [0, -2];
-                if (!empty($this->user->groupData['uid'])) {
-                    $groups = array_merge($groups, array_map('intval', $this->user->groupData['uid']));
+                if (!empty($this->user->userGroups)) {
+                    $groups = array_merge($groups, array_keys($this->user->userGroups));
                 }
             } else {
                 $groups = [0, -1];
@@ -165,10 +164,7 @@ class UserAspect implements AspectInterface
     public function getGroupNames(): array
     {
         $groupNames = [];
-        if ($this->user instanceof FrontendUserAuthentication) {
-            $groupNames = $this->user->groupData['title'];
-        }
-        if ($this->user instanceof BackendUserAuthentication) {
+        if ($this->user instanceof AbstractUserAuthentication) {
             foreach ($this->user->userGroups as $userGroup) {
                 $groupNames[] = $userGroup['title'];
             }

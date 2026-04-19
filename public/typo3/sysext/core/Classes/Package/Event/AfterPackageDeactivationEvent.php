@@ -33,11 +33,11 @@ final class AfterPackageDeactivationEvent
     private $type;
 
     /**
-     * @var object
+     * @var object|null
      */
     private $emitter;
 
-    public function __construct(string $packageKey, string $type, object $emitter = null)
+    public function __construct(string $packageKey, string $type, ?object $emitter = null)
     {
         $this->packageKey = $packageKey;
         $this->type = $type;
@@ -54,7 +54,7 @@ final class AfterPackageDeactivationEvent
         return $this->type;
     }
 
-    public function getEmitter(): object
+    public function getEmitter(): ?object
     {
         return $this->emitter;
     }

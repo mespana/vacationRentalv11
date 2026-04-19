@@ -18,6 +18,7 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Backend\ContextMenu;
 
 use TYPO3\CMS\Backend\ContextMenu\ItemProviders\PageProvider;
+use TYPO3\CMS\Backend\ContextMenu\ItemProviders\ProviderInterface;
 use TYPO3\CMS\Backend\ContextMenu\ItemProviders\RecordProvider;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
@@ -34,7 +35,7 @@ class ContextMenu
      */
     protected $itemProviders = [
         PageProvider::class,
-        RecordProvider::class
+        RecordProvider::class,
     ];
 
     /**
@@ -48,7 +49,7 @@ class ContextMenu
         $items = [];
         $itemsProviders = $this->getAvailableProviders($table, $identifier, $context);
 
-        /** @var \TYPO3\CMS\Backend\ContextMenu\ItemProviders\ProviderInterface $provider */
+        /** @var ProviderInterface $provider */
         foreach ($itemsProviders as $provider) {
             $items = $provider->addItems($items);
         }
@@ -87,6 +88,7 @@ class ContextMenu
     {
         $canRender = false;
         $prevItemWasDivider = false;
+
         foreach ($items as $key => $item) {
             if ($item['type'] === 'item') {
                 $canRender = true;
@@ -113,19 +115,21 @@ class ContextMenu
                 continue;
             }
         }
-        //Remove first and last divider
-        $fistItem = reset($items);
-        if ($fistItem['type'] === 'divider') {
-            $key = key($items);
-            unset($items[$key]);
-        }
-        $lastItem = end($items);
-        if ($lastItem['type'] === 'divider') {
-            $key = key($items);
-            unset($items[$key]);
-        }
-        //no menu when there are no item or submenu
-        if (!$canRender) {
+
+        if ($canRender) {
+            //Remove first and last divider
+            $fistItem = reset($items);
+            if ($fistItem['type'] === 'divider') {
+                $key = key($items);
+                unset($items[$key]);
+            }
+            $lastItem = end($items);
+            if ($lastItem['type'] === 'divider') {
+                $key = key($items);
+                unset($items[$key]);
+            }
+        } else {
+            //no menu when there are no item or submenu
             $items = [];
         }
         return $items;

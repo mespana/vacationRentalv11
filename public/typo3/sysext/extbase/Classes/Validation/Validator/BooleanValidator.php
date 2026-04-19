@@ -29,7 +29,7 @@ class BooleanValidator extends AbstractValidator
         // every FALSE value for an action argument would break.
         // @todo with next patches: deprecate this BooleanValidator and introduce a BooleanValueValidator, like
         // in Flow, which won't be called on boolean action arguments.
-        'is' => [null, 'Boolean value', 'boolean|string|integer']
+        'is' => [null, 'Boolean value', 'boolean|string|integer'],
     ];
 
     /**
@@ -67,18 +67,18 @@ class BooleanValidator extends AbstractValidator
                 $this->addError($this->translateErrorMessage(
                     'validator.boolean.nottrue',
                     'extbase'
-                ) ?? '', 1361959230);
+                ), 1361959230);
             } else {
                 if ($expectation) {
                     $this->addError($this->translateErrorMessage(
                         'validator.boolean.nottrue',
                         'extbase'
-                    ) ?? '', 1361959228);
+                    ), 1361959228);
                 } else {
                     $this->addError($this->translateErrorMessage(
                         'validator.boolean.notfalse',
                         'extbase'
-                    ) ?? '', 1361959229);
+                    ), 1361959229);
                 }
             }
         }

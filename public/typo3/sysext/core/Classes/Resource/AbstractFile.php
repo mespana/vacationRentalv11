@@ -38,7 +38,7 @@ abstract class AbstractFile implements FileInterface
     /**
      * The storage this file is located in
      *
-     * @var ResourceStorage
+     * @var ResourceStorage|null
      */
     protected $storage;
 
@@ -68,37 +68,37 @@ abstract class AbstractFile implements FileInterface
     /**
      * any other file
      */
-    const FILETYPE_UNKNOWN = 0;
+    public const FILETYPE_UNKNOWN = 0;
 
     /**
      * Any kind of text
      * @see http://www.iana.org/assignments/media-types/text
      */
-    const FILETYPE_TEXT = 1;
+    public const FILETYPE_TEXT = 1;
 
     /**
      * Any kind of image
      * @see http://www.iana.org/assignments/media-types/image
      */
-    const FILETYPE_IMAGE = 2;
+    public const FILETYPE_IMAGE = 2;
 
     /**
      * Any kind of audio file
      * @see http://www.iana.org/assignments/media-types/audio
      */
-    const FILETYPE_AUDIO = 3;
+    public const FILETYPE_AUDIO = 3;
 
     /**
      * Any kind of video
      * @see http://www.iana.org/assignments/media-types/video
      */
-    const FILETYPE_VIDEO = 4;
+    public const FILETYPE_VIDEO = 4;
 
     /**
      * Any kind of application
      * @see http://www.iana.org/assignments/media-types/application
      */
-    const FILETYPE_APPLICATION = 5;
+    public const FILETYPE_APPLICATION = 5;
 
     /******************
      * VARIOUS FILE PROPERTY GETTERS
@@ -192,7 +192,8 @@ abstract class AbstractFile implements FileInterface
             throw new \RuntimeException('File has been deleted.', 1329821480);
         }
         if (empty($this->properties['size'])) {
-            $size = array_pop($this->getStorage()->getFileInfoByIdentifier($this->getIdentifier(), ['size']));
+            $fileInfo = $this->getStorage()->getFileInfoByIdentifier($this->getIdentifier(), ['size']);
+            $size = array_pop($fileInfo);
         } else {
             $size = $this->properties['size'];
         }
@@ -272,7 +273,11 @@ abstract class AbstractFile implements FileInterface
      */
     public function getMimeType()
     {
-        return $this->properties['mime_type'] ?: array_pop($this->getStorage()->getFileInfoByIdentifier($this->getIdentifier(), ['mimetype']));
+        if ($this->properties['mime_type'] ?? false) {
+            return $this->properties['mime_type'];
+        }
+        $fileInfo = $this->getStorage()->getFileInfoByIdentifier($this->getIdentifier(), ['mimetype']);
+        return array_pop($fileInfo);
     }
 
     /**
@@ -293,7 +298,7 @@ abstract class AbstractFile implements FileInterface
         // this basically extracts the mimetype and guess the filetype based
         // on the first part of the mimetype works for 99% of all cases, and
         // we don't need to make an SQL statement like EXT:media does currently
-        if (!$this->properties['type']) {
+        if (!($this->properties['type'] ?? false)) {
             $mimeType = $this->getMimeType();
             [$fileType] = explode('/', $mimeType);
             switch (strtolower($fileType)) {
@@ -558,7 +563,7 @@ abstract class AbstractFile implements FileInterface
      * WARNING: Access to the file may be restricted by further means, e.g. some
      * web-based authentication. You have to take care of this yourself.
      *
-     * @param bool $relativeToCurrentScript Determines whether the URL returned should be relative to the current script, in case it is relative at all (only for the LocalDriver)
+     * @param bool $relativeToCurrentScript Determines whether the URL returned should be relative to the current script, in case it is relative at all (only for the LocalDriver). Deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
      * @return string|null NULL if file is deleted, the generated URL otherwise
      */
     public function getPublicUrl($relativeToCurrentScript = false)
@@ -566,6 +571,7 @@ abstract class AbstractFile implements FileInterface
         if ($this->deleted) {
             return null;
         }
+        // @deprecated $relativeToCurrentScript since v11, will be removed in TYPO3 v12.0
         return $this->getStorage()->getPublicUrl($this, $relativeToCurrentScript);
     }
 

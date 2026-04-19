@@ -13,13 +13,12 @@ CREATE TABLE be_groups (
 	tables_modify text,
 	groupMods text,
 	availableWidgets text,
+	mfa_providers text,
 	file_mountpoints text,
 	file_permissions text,
-	lockToDomain varchar(50) DEFAULT '' NOT NULL,
 	TSconfig text,
 	subgroup text,
-	workspace_perms tinyint(3) DEFAULT '1' NOT NULL,
-	category_perms text
+	workspace_perms tinyint(3) DEFAULT '1' NOT NULL
 );
 
 #
@@ -31,7 +30,6 @@ CREATE TABLE be_sessions (
 	ses_userid int(11) unsigned DEFAULT '0' NOT NULL,
 	ses_tstamp int(11) unsigned DEFAULT '0' NOT NULL,
 	ses_data longblob,
-	ses_backuserid int(11) NOT NULL default '0',
 	PRIMARY KEY (ses_id),
 	KEY ses_tstamp (ses_tstamp)
 );
@@ -44,8 +42,8 @@ CREATE TABLE be_users (
 	avatar int(11) unsigned NOT NULL default '0',
 	password varchar(100) DEFAULT '' NOT NULL,
 	admin tinyint(4) unsigned DEFAULT '0' NOT NULL,
-	usergroup varchar(255) DEFAULT '' NOT NULL,
-	lang varchar(6) DEFAULT '' NOT NULL,
+	usergroup text,
+	lang varchar(10) DEFAULT 'default' NOT NULL,
 	email varchar(255) DEFAULT '' NOT NULL,
 	db_mountpoints text,
 	options tinyint(4) unsigned DEFAULT '0' NOT NULL,
@@ -56,14 +54,10 @@ CREATE TABLE be_users (
 	file_mountpoints text,
 	file_permissions text,
 	workspace_perms tinyint(3) DEFAULT '1' NOT NULL,
-	lockToDomain varchar(50) DEFAULT '' NOT NULL,
-	disableIPlock tinyint(1) unsigned DEFAULT '0' NOT NULL,
 	TSconfig text,
 	lastlogin int(10) unsigned DEFAULT '0' NOT NULL,
-	createdByAction int(11) DEFAULT '0' NOT NULL,
-	usergroup_cached_list text,
 	workspace_id int(11) DEFAULT '0' NOT NULL,
-	category_perms text,
+	mfa mediumblob,
 	KEY username (username)
 );
 
@@ -112,12 +106,9 @@ CREATE TABLE pages (
 	backend_layout varchar(64) DEFAULT '' NOT NULL,
 	backend_layout_next_level varchar(64) DEFAULT '' NOT NULL,
 	tsconfig_includes text,
-	# @deprecated since v9 and will be removed in TYPO3 v11. Legacy connection UID field to pages_language_overlay table
-	legacy_overlay_uid int(11) unsigned DEFAULT '0' NOT NULL,
 
 	KEY determineSiteRoot (is_siteroot),
 	KEY language_identifier (l10n_parent,sys_language_uid),
-	KEY legacy_overlay (legacy_overlay_uid),
 	KEY slug (slug(127))
 );
 
@@ -139,8 +130,8 @@ CREATE TABLE sys_registry (
 CREATE TABLE sys_be_shortcuts (
 	uid int(11) unsigned NOT NULL auto_increment,
 	userid int(11) unsigned DEFAULT '0' NOT NULL,
-	module_name varchar(255) DEFAULT '' NOT NULL,
-	url text,
+	route varchar(255) DEFAULT '' NOT NULL,
+	arguments text,
 	description varchar(255) DEFAULT '' NOT NULL,
 	sorting int(11) DEFAULT '0' NOT NULL,
 	sc_group tinyint(4) DEFAULT '0' NOT NULL,
@@ -252,7 +243,7 @@ CREATE TABLE sys_file_processedfile (
 	configurationsha1 char(40) DEFAULT '' NOT NULL,
 	originalfilesha1 char(40) DEFAULT '' NOT NULL,
 	task_type varchar(200) DEFAULT '' NOT NULL,
-	checksum char(10) DEFAULT '' NOT NULL,
+	checksum char(32) DEFAULT '' NOT NULL,
 	width int(11) DEFAULT '0',
 	height int(11) DEFAULT '0',
 
@@ -304,34 +295,6 @@ CREATE TABLE sys_file_collection (
 	storage int(11) DEFAULT '0' NOT NULL,
 	folder text,
 	recursive tinyint(4) DEFAULT '0' NOT NULL,
-
-	# for type=category:
-	category int(11) DEFAULT '0' NOT NULL
-);
-
-#
-# Table structure for table 'sys_collection'
-#
-CREATE TABLE sys_collection (
-	title tinytext,
-	type varchar(32) DEFAULT 'static' NOT NULL,
-	table_name tinytext,
-	items int(11) DEFAULT '0' NOT NULL
-);
-
-#
-# Table structure for table 'sys_collection_entries'
-#
-CREATE TABLE sys_collection_entries (
-	uid int(11) NOT NULL auto_increment,
-	uid_local int(11) DEFAULT '0' NOT NULL,
-	uid_foreign int(11) DEFAULT '0' NOT NULL,
-	tablenames varchar(64) DEFAULT '' NOT NULL,
-	sorting int(11) DEFAULT '0' NOT NULL,
-
-	KEY uid_local (uid_local),
-	KEY uid_foreign (uid_foreign),
-	PRIMARY KEY (uid)
 );
 
 #
@@ -383,7 +346,6 @@ CREATE TABLE sys_refindex (
 	softref_key varchar(30) DEFAULT '' NOT NULL,
 	softref_id varchar(40) DEFAULT '' NOT NULL,
 	sorting int(11) DEFAULT '0' NOT NULL,
-	deleted tinyint(1) DEFAULT '0' NOT NULL,
 	workspace int(11) DEFAULT '0' NOT NULL,
 	ref_table varchar(255) DEFAULT '' NOT NULL,
 	ref_uid int(11) DEFAULT '0' NOT NULL,
@@ -407,6 +369,7 @@ CREATE TABLE sys_log (
 	error tinyint(4) unsigned DEFAULT '0' NOT NULL,
 	details text,
 	type tinyint(3) unsigned DEFAULT '0' NOT NULL,
+	channel varchar(20) DEFAULT 'default' NOT NULL,
 	details_nr tinyint(3) DEFAULT '0' NOT NULL,
 	IP varchar(39) DEFAULT '' NOT NULL,
 	log_data text,
@@ -416,7 +379,7 @@ CREATE TABLE sys_log (
 	request_id varchar(13) DEFAULT '' NOT NULL,
 	time_micro float DEFAULT '0' NOT NULL,
 	component varchar(255) DEFAULT '' NOT NULL,
-	level tinyint(1) unsigned DEFAULT '0' NOT NULL,
+	level varchar(10) DEFAULT 'info' NOT NULL,
 	message text,
 	data text,
 	KEY event (userid,event_pid),
@@ -429,6 +392,7 @@ CREATE TABLE sys_log (
 
 #
 # Table structure for table 'sys_language'
+# This table is deprecated and will be removed in TYPO3 v12
 #
 CREATE TABLE sys_language (
 	title varchar(80) DEFAULT '' NOT NULL,
@@ -441,24 +405,8 @@ CREATE TABLE sys_language (
 #
 CREATE TABLE sys_category (
 	title tinytext NOT NULL,
-	parent int(11) DEFAULT '0' NOT NULL,
 	items int(11) DEFAULT '0' NOT NULL,
 
 	KEY category_parent (parent),
 	KEY category_list (pid,deleted,sys_language_uid)
-);
-
-#
-# Table structure for table 'sys_category_record_mm'
-#
-CREATE TABLE sys_category_record_mm (
-	uid_local int(11) DEFAULT '0' NOT NULL,
-	uid_foreign int(11) DEFAULT '0' NOT NULL,
-	tablenames varchar(255) DEFAULT '' NOT NULL,
-	fieldname varchar(255) DEFAULT '' NOT NULL,
-	sorting int(11) DEFAULT '0' NOT NULL,
-	sorting_foreign int(11) DEFAULT '0' NOT NULL,
-
-	KEY uid_local_foreign (uid_local,uid_foreign),
-	KEY uid_foreign_tablefield (uid_foreign,tablenames(40),fieldname(3),sorting_foreign)
 );

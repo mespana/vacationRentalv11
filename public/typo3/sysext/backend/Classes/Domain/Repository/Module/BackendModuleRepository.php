@@ -93,7 +93,7 @@ class BackendModuleRepository implements SingletonInterface
      * Finds a module menu entry by name
      *
      * @param string $name
-     * @return \TYPO3\CMS\Backend\Domain\Model\Module\BackendModule|bool
+     * @return \TYPO3\CMS\Backend\Domain\Model\Module\BackendModule|false
      */
     public function findByModuleName($name)
     {
@@ -107,7 +107,7 @@ class BackendModuleRepository implements SingletonInterface
      *
      * @param string $name
      * @param \SplObjectStorage $entries
-     * @return \TYPO3\CMS\Backend\Domain\Model\Module\BackendModule|bool
+     * @return \TYPO3\CMS\Backend\Domain\Model\Module\BackendModule|false
      */
     public function findByModuleNameInGivenEntries($name, \SplObjectStorage $entries)
     {
@@ -153,7 +153,6 @@ class BackendModuleRepository implements SingletonInterface
      */
     protected function createEntryFromRawData(array $module)
     {
-        /** @var \TYPO3\CMS\Backend\Domain\Model\Module\BackendModule $entry */
         $entry = GeneralUtility::makeInstance(BackendModule::class);
         if (!empty($module['name']) && is_string($module['name'])) {
             $entry->setName($module['name']);
@@ -161,6 +160,7 @@ class BackendModuleRepository implements SingletonInterface
         if (!empty($module['title']) && is_string($module['title'])) {
             $entry->setTitle($this->getLanguageService()->sL($module['title']));
         }
+        // @deprecated using inline JavaScript is deprecated, will be removed in TYPO3 v12.0
         if (!empty($module['onclick']) && is_string($module['onclick'])) {
             $entry->setOnClick($module['onclick']);
         }
@@ -168,6 +168,9 @@ class BackendModuleRepository implements SingletonInterface
             $entry->setLink($module['link']);
         } elseif (empty($module['link']) && !empty($module['path']) && is_string($module['path'])) {
             $entry->setLink($module['path']);
+        }
+        if (!empty($module['component']) && is_string($module['component'])) {
+            $entry->setComponent($module['component']);
         }
         if (!empty($module['description']) && is_string($module['description'])) {
             $entry->setDescription($this->getLanguageService()->sL($module['description']));
@@ -178,11 +181,14 @@ class BackendModuleRepository implements SingletonInterface
         if (!empty($module['navigationComponentId']) && is_string($module['navigationComponentId'])) {
             $entry->setNavigationComponentId($module['navigationComponentId']);
         }
+        // @deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
         if (!empty($module['navigationFrameScript']) && is_string($module['navigationFrameScript'])) {
             $entry->setNavigationFrameScript($module['navigationFrameScript']);
+            // @deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
         } elseif (!empty($module['parentNavigationFrameScript']) && is_string($module['parentNavigationFrameScript'])) {
             $entry->setNavigationFrameScript($module['parentNavigationFrameScript']);
         }
+        // @deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
         if (!empty($module['navigationFrameScriptParam']) && is_string($module['navigationFrameScriptParam'])) {
             $entry->setNavigationFrameScriptParameters($module['navigationFrameScriptParam']);
         }
@@ -232,11 +238,10 @@ class BackendModuleRepository implements SingletonInterface
     public function getRawModuleMenuData()
     {
         // Loads the backend modules available for the logged in user.
-        /** @var ModuleLoader $moduleLoader */
         $moduleLoader = GeneralUtility::makeInstance(ModuleLoader::class);
         $moduleLoader->observeWorkspaces = true;
         $moduleLoader->load($GLOBALS['TBE_MODULES']);
-        $loadedModules = $moduleLoader->modules;
+        $loadedModules = $moduleLoader->getModules();
 
         $modules = [];
 
@@ -246,8 +251,10 @@ class BackendModuleRepository implements SingletonInterface
         $dummyScript = (string)$uriBuilder->buildUriFromRoute('dummy');
         foreach ($loadedModules as $moduleName => $moduleData) {
             $moduleLink = '';
+            $moduleComponent = '';
             if (!is_array($moduleData['sub'] ?? null)) {
                 $moduleLink = $moduleData['script'];
+                $moduleComponent = $moduleData['component'] ?? '';
             }
             $moduleLink = GeneralUtility::resolveBackPath($moduleLink);
             $moduleLabels = $moduleLoader->getLabelsForModule($moduleName);
@@ -255,28 +262,29 @@ class BackendModuleRepository implements SingletonInterface
             $modules[$moduleKey] = [
                 'name' => $moduleName,
                 'title' => $moduleLabels['title'],
-                'onclick' => 'top.goToModule(' . GeneralUtility::quoteJSvalue($moduleName) . ');',
                 'icon' => $this->getModuleIcon($moduleKey, $moduleData),
                 'link' => $moduleLink,
+                'component' => $moduleComponent,
                 'description' => $moduleLabels['shortdescription'],
-                'standalone' => (bool)($moduleData['standalone'] ?? false)
+                'standalone' => (bool)($moduleData['standalone'] ?? false),
             ];
-            if ((($moduleData['standalone'] ?? false) === false) && !is_array($moduleData['sub']) && $moduleData['script'] !== $dummyScript) {
+            if ((($moduleData['standalone'] ?? false) === false) && !is_array($moduleData['sub'] ?? null) && ($moduleData['script'] ?? null) !== $dummyScript) {
                 // Work around for modules with own main entry, but being self the only submodule
                 $modules[$moduleKey]['subitems'][$moduleKey] = [
                     'name' => $moduleName,
-                    'title' => $moduleLabels['title'],
-                    'onclick' => 'top.goToModule(' . GeneralUtility::quoteJSvalue($moduleName) . ');',
+                    'title' => $moduleLabels['title'] ?? '',
                     'icon' => $this->getModuleIcon($moduleKey, $moduleData),
                     'link' => $moduleLink,
+                    'component' => $moduleComponent,
                     'originalLink' => $moduleLink,
-                    'description' => $moduleLabels['shortdescription'],
+                    'description' => $moduleLabels['shortdescription'] ?? '',
                     'navigationFrameScript' => null,
                     'navigationFrameScriptParam' => null,
-                    'navigationComponentId' => null
+                    'navigationComponentId' => null,
                 ];
             } elseif (is_array($moduleData['sub'] ?? null)) {
                 foreach ($moduleData['sub'] as $submoduleName => $submoduleData) {
+                    $submoduleComponent = $submoduleData['component'] ?? '';
                     if (isset($submoduleData['script'])) {
                         $submoduleLink = GeneralUtility::resolveBackPath($submoduleData['script']);
                     } else {
@@ -286,21 +294,25 @@ class BackendModuleRepository implements SingletonInterface
                     $submoduleLabels = $moduleLoader->getLabelsForModule($submoduleKey);
                     $submoduleDescription = $submoduleLabels['shortdescription'];
                     $originalLink = $submoduleLink;
+                    // @deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
                     $navigationFrameScript = $submoduleData['navFrameScript'] ?? null;
                     $modules[$moduleKey]['subitems'][$submoduleKey] = [
                         'name' => $moduleName . '_' . $submoduleName,
                         'title' => $submoduleLabels['title'],
-                        'onclick' => 'top.goToModule(' . GeneralUtility::quoteJSvalue($moduleName . '_' . $submoduleName) . ');',
                         'icon' => $this->getModuleIcon($moduleKey, $submoduleData),
                         'link' => $submoduleLink,
+                        'component' => $submoduleComponent,
                         'originalLink' => $originalLink,
                         'description' => $submoduleDescription,
+                        // @deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
                         'navigationFrameScript' => $navigationFrameScript,
+                        // @deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
                         'navigationFrameScriptParam' => $submoduleData['navFrameScriptParam'] ?? null,
-                        'navigationComponentId' => $submoduleData['navigationComponentId'] ?? null
+                        'navigationComponentId' => $submoduleData['navigationComponentId'] ?? null,
                     ];
                     // if the main module has a navframe script, inherit to the submodule,
                     // but only if it is not disabled explicitly (option is set to FALSE)
+                    // @deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
                     if (($moduleData['navFrameScript'] ?? false) && $submoduleData['inheritNavigationComponentFromMainModule'] !== false) {
                         $modules[$moduleKey]['subitems'][$submoduleKey]['parentNavigationFrameScript'] = $moduleData['navFrameScript'];
                     }
@@ -310,6 +322,10 @@ class BackendModuleRepository implements SingletonInterface
         return $modules;
     }
 
+    /**
+     * @return bool
+     * @todo deprecate
+     */
     public function modulesHaveNavigationComponent(): bool
     {
         /** @var BackendModule $module */

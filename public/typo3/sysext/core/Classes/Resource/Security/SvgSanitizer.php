@@ -26,7 +26,7 @@ class SvgSanitizer
      * @param string|null $targetPath
      * @throws \BadFunctionCallException
      */
-    public function sanitizeFile(string $sourcePath, string $targetPath = null): void
+    public function sanitizeFile(string $sourcePath, ?string $targetPath = null): void
     {
         if ($targetPath === null) {
             $targetPath = $sourcePath;
@@ -49,8 +49,13 @@ class SvgSanitizer
      */
     public function sanitizeContent(string $svg): string
     {
+        // @todo: Simplify again when https://github.com/darylldoyle/svg-sanitizer/pull/90 is merged and released.
+        $previousXmlErrorHandling = libxml_use_internal_errors(true);
         $sanitizer = new Sanitizer();
         $sanitizer->removeRemoteReferences(true);
-        return $sanitizer->sanitize($svg) ?: '';
+        $sanitizedString = $sanitizer->sanitize($svg) ?: '';
+        libxml_clear_errors();
+        libxml_use_internal_errors($previousXmlErrorHandling);
+        return $sanitizedString;
     }
 }

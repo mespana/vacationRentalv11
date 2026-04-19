@@ -53,15 +53,14 @@ class ElementBrowserRecordList extends DatabaseRecordList
         if (!$code) {
             $code = '<i>[' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.no_title')) . ']</i>';
         } else {
-            $code = BackendUtility::getRecordTitlePrep($code, $this->fixedL);
+            $code = BackendUtility::getRecordTitlePrep($code);
         }
         $title = BackendUtility::getRecordTitle($table, $row, false, true);
-        $ficon = $this->iconFactory->getIconForRecord($table, $row, Icon::SIZE_SMALL)->render();
 
         $ATag = '<a href="#" data-close="0" title="' . htmlspecialchars($this->getLanguageService()->getLL('addToList')) . '">';
         $ATag_alt = '<a href="#" data-close="1" title="' . htmlspecialchars($this->getLanguageService()->getLL('addToList')) . '">';
         $ATag_e = '</a>';
-        $out = '<span data-uid="' . htmlspecialchars($row['uid']) . '" data-table="' . htmlspecialchars($table) . '" data-title="' . htmlspecialchars($title) . '" data-icon="' . htmlspecialchars($ficon) . '">';
+        $out = '<span data-uid="' . htmlspecialchars($row['uid']) . '" data-table="' . htmlspecialchars($table) . '" data-title="' . htmlspecialchars($title) . '">';
         $out .= $ATag . $this->iconFactory->getIcon('actions-add', Icon::SIZE_SMALL)->render() . $ATag_e . $ATag_alt . $code . $ATag_e;
         $out .= '</span>';
 
@@ -79,8 +78,8 @@ class ElementBrowserRecordList extends DatabaseRecordList
     {
         $returnValue = true;
         if ($this->relatingField && $this->relatingTable) {
-            $tcaFieldConfig = $GLOBALS['TCA'][$this->relatingTable]['columns'][$this->relatingField]['config'];
-            if (is_array($tcaFieldConfig['filter'])) {
+            $tcaFieldConfig = $GLOBALS['TCA'][$this->relatingTable]['columns'][$this->relatingField]['config'] ?? [];
+            if (is_array($tcaFieldConfig['filter'] ?? false)) {
                 foreach ($tcaFieldConfig['filter'] as $filter) {
                     if (!$filter['userFunc']) {
                         continue;
@@ -113,16 +112,5 @@ class ElementBrowserRecordList extends DatabaseRecordList
                 $this->relatingField = $fieldName;
             }
         }
-    }
-
-    /**
-     * Local version that sets allFields to TRUE to support userFieldSelect
-     *
-     * @see fieldSelectBox
-     */
-    public function generateList()
-    {
-        $this->allFields = true;
-        parent::generateList();
     }
 }

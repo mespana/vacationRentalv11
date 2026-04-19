@@ -27,23 +27,23 @@ class Icon
     /**
      * @var string the small size
      */
-    const SIZE_SMALL = 'small'; // 16
+    public const SIZE_SMALL = 'small'; // 16
 
     /**
      * @var string the default size
      */
-    const SIZE_DEFAULT = 'default'; // 32
+    public const SIZE_DEFAULT = 'default'; // 32
 
     /**
      * @var string the large size
      */
-    const SIZE_LARGE = 'large'; // 48
+    public const SIZE_LARGE = 'large'; // 48
 
     /**
      * @internal
      * @var string the overlay size, which depends on icon size
      */
-    const SIZE_OVERLAY = 'overlay';
+    public const SIZE_OVERLAY = 'overlay';
 
     /**
      * The identifier which the PHP code that calls the IconFactory hands over
@@ -55,7 +55,7 @@ class Icon
     /**
      * The identifier for a possible overlay icon
      *
-     * @var Icon
+     * @var Icon|null
      */
     protected $overlayIcon;
 
@@ -154,7 +154,7 @@ class Icon
     }
 
     /**
-     * @return Icon
+     * @return Icon|null
      */
     public function getOverlayIcon()
     {

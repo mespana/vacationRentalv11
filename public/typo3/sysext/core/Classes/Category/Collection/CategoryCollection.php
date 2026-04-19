@@ -18,9 +18,11 @@ namespace TYPO3\CMS\Core\Category\Collection;
 use TYPO3\CMS\Core\Collection\AbstractRecordCollection;
 use TYPO3\CMS\Core\Collection\CollectionInterface;
 use TYPO3\CMS\Core\Collection\EditableCollectionInterface;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
+use TYPO3\CMS\Core\Resource\File;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -72,7 +74,6 @@ class CategoryCollection extends AbstractRecordCollection implements EditableCol
      */
     public static function create(array $collectionRecord, $fillItems = false)
     {
-        /** @var CategoryCollection $collection */
         $collection = GeneralUtility::makeInstance(
             self::class,
             $collectionRecord['table_name'],
@@ -109,11 +110,11 @@ class CategoryCollection extends AbstractRecordCollection implements EditableCol
         $collectionRecord = $queryBuilder->select('*')
             ->from(static::$storageTableName)
             ->where(
-                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, Connection::PARAM_INT))
             )
             ->setMaxResults(1)
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
 
         $collectionRecord['table_name'] = $tableName;
         $collectionRecord['field_name'] = $fieldName;
@@ -157,20 +158,17 @@ class CategoryCollection extends AbstractRecordCollection implements EditableCol
             ->where(
                 $queryBuilder->expr()->eq(
                     static::$storageTableName . '.uid',
-                    $queryBuilder->createNamedParameter($this->getIdentifier(), \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->getIdentifier(), Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     'sys_category_record_mm.tablenames',
-                    $queryBuilder->createNamedParameter($this->getItemTableName(), \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($this->getItemTableName(), Connection::PARAM_STR)
                 ),
                 $queryBuilder->expr()->eq(
                     'sys_category_record_mm.fieldname',
-                    $queryBuilder->createNamedParameter($this->getRelationFieldName(), \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($this->getRelationFieldName(), Connection::PARAM_STR)
                 )
             )
-            // @todo: MM TCA ref docs say 'sorting' is a required field for MM relations, but it seems code always
-            //        hard codes to field name 'sorting' (RelationHandler) and never uses 'sorting' TCA definition.
-            //        Furthermore through implementing auto creation of MM tables from TCA 'sorting' is auto created.
             // Add required sorting field.
             ->orderBy('sys_category_record_mm.sorting', 'ASC')
             // Add foreign uid field to ensure determistic sorting across dbms and dbms versions
@@ -191,9 +189,9 @@ class CategoryCollection extends AbstractRecordCollection implements EditableCol
         $relatedRecords = [];
 
         $queryBuilder = $this->getCollectedRecordsQueryBuilder();
-        $result = $queryBuilder->execute();
+        $result = $queryBuilder->executeQuery();
 
-        while ($record = $result->fetch()) {
+        while ($record = $result->fetchAssociative()) {
             $relatedRecords[] = $record;
         }
 
@@ -229,7 +227,7 @@ class CategoryCollection extends AbstractRecordCollection implements EditableCol
         return [
             'title' => $this->getTitle(),
             'description' => $this->getDescription(),
-            'items' => $this->getItemUidList(true)
+            'items' => $this->getItemUidList(true),
         ];
     }
 
@@ -290,7 +288,7 @@ class CategoryCollection extends AbstractRecordCollection implements EditableCol
     public function getItems()
     {
         $itemArray = [];
-        /** @var \TYPO3\CMS\Core\Resource\File $item */
+        /** @var File $item */
         foreach ($this->storage as $item) {
             $itemArray[] = $item;
         }

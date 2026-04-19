@@ -17,10 +17,9 @@ namespace TYPO3\CMS\Extensionmanager\Domain\Repository;
 
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
-use TYPO3\CMS\Core\Database\Platform\PlatformInformation;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Utility\VersionNumberUtility;
 use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapper;
-use TYPO3\CMS\Extbase\Persistence\Generic\Query;
 use TYPO3\CMS\Extbase\Persistence\Generic\QuerySettingsInterface;
 use TYPO3\CMS\Extbase\Persistence\QueryInterface;
 use TYPO3\CMS\Extbase\Persistence\QueryResultInterface;
@@ -36,16 +35,24 @@ class ExtensionRepository extends Repository
     /**
      * @var string
      */
-    const TABLE_NAME = 'tx_extensionmanager_domain_model_extension';
+    public const TABLE_NAME = 'tx_extensionmanager_domain_model_extension';
+
+    protected ?QuerySettingsInterface $querySettings = null;
+
+    /**
+     * @param QuerySettingsInterface $querySettings
+     */
+    public function injectQuerySettings(QuerySettingsInterface $querySettings)
+    {
+        $this->querySettings = $querySettings;
+    }
 
     /**
      * Do not include pid in queries
      */
     public function initializeObject()
     {
-        $defaultQuerySettings = $this->objectManager->get(QuerySettingsInterface::class);
-        $defaultQuerySettings->setRespectStoragePage(false);
-        $this->setDefaultQuerySettings($defaultQuerySettings);
+        $this->setDefaultQuerySettings($this->querySettings->setRespectStoragePage(false));
     }
 
     /**
@@ -71,7 +78,7 @@ class ExtensionRepository extends Repository
         $query = $this->addDefaultConstraints($query);
         $query->setOrderings(
             [
-                'lastUpdated' => QueryInterface::ORDER_DESCENDING
+                'lastUpdated' => QueryInterface::ORDER_DESCENDING,
             ]
         );
         return $query->execute();
@@ -100,7 +107,7 @@ class ExtensionRepository extends Repository
      * Find the current version by extension key
      *
      * @param string $extensionKey
-     * @return array|QueryResultInterface
+     * @return object|null
      */
     public function findOneByCurrentVersionByExtensionKey($extensionKey)
     {
@@ -121,7 +128,7 @@ class ExtensionRepository extends Repository
      *
      * @param string $extensionKey
      * @param string $version (example: 4.3.10)
-     * @return array|QueryResultInterface
+     * @return object|null
      */
     public function findOneByExtensionKeyAndVersion($extensionKey, $version)
     {
@@ -154,23 +161,23 @@ class ExtensionRepository extends Repository
         $searchConstraints = [
             'extension_key' => $queryBuilder->expr()->eq(
                 'extension_key',
-                $queryBuilder->createNamedParameter($searchString, \PDO::PARAM_STR)
+                $queryBuilder->createNamedParameter($searchString, Connection::PARAM_STR)
             ),
             'extension_key_like' => $queryBuilder->expr()->like(
                 'extension_key',
-                $queryBuilder->createNamedParameter($searchPlaceholderForLike, \PDO::PARAM_STR)
+                $queryBuilder->createNamedParameter($searchPlaceholderForLike, Connection::PARAM_STR)
             ),
             'title' => $queryBuilder->expr()->like(
                 'title',
-                $queryBuilder->createNamedParameter($searchPlaceholderForLike, \PDO::PARAM_STR)
+                $queryBuilder->createNamedParameter($searchPlaceholderForLike, Connection::PARAM_STR)
             ),
             'description' => $queryBuilder->expr()->like(
                 'description',
-                $queryBuilder->createNamedParameter($searchPlaceholderForLike, \PDO::PARAM_STR)
+                $queryBuilder->createNamedParameter($searchPlaceholderForLike, Connection::PARAM_STR)
             ),
             'author_name' => $queryBuilder->expr()->like(
                 'author_name',
-                $queryBuilder->createNamedParameter($searchPlaceholderForLike, \PDO::PARAM_STR)
+                $queryBuilder->createNamedParameter($searchPlaceholderForLike, Connection::PARAM_STR)
             ),
         ];
 
@@ -188,14 +195,14 @@ class ExtensionRepository extends Repository
             ->from(self::TABLE_NAME)
             ->where(
                 $queryBuilder->expr()->orX(...array_values($searchConstraints)),
-                $queryBuilder->expr()->eq('current_version', $queryBuilder->createNamedParameter(1, \PDO::PARAM_INT)),
-                $queryBuilder->expr()->gte('review_state', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('current_version', $queryBuilder->createNamedParameter(1, Connection::PARAM_INT)),
+                $queryBuilder->expr()->in('review_state', $queryBuilder->createNamedParameter([0, -2], Connection::PARAM_INT_ARRAY))
             )
             ->orderBy('position', 'DESC')
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
-        $dataMapper = $this->objectManager->get(DataMapper::class);
+        $dataMapper = GeneralUtility::makeInstance(DataMapper::class);
         return $dataMapper->map(Extension::class, $result);
     }
 
@@ -237,7 +244,7 @@ class ExtensionRepository extends Repository
             $query->matching($query->logicalAnd($constraint, $query->greaterThanOrEqual('reviewState', 0)));
         }
         $query->setOrderings([
-            'integerVersion' => QueryInterface::ORDER_DESCENDING
+            'integerVersion' => QueryInterface::ORDER_DESCENDING,
         ]);
         return $query->execute();
     }
@@ -245,9 +252,10 @@ class ExtensionRepository extends Repository
     /**
      * Finds all extensions with category "distribution" not published by the TYPO3 CMS Team
      *
-     * @return QueryResultInterface
+     * @param bool $showUnsuitableDistributions
+     * @return Extension[]
      */
-    public function findAllCommunityDistributions()
+    public function findAllCommunityDistributions(bool $showUnsuitableDistributions = false): array
     {
         $query = $this->createQuery();
         $query->matching(
@@ -258,18 +266,19 @@ class ExtensionRepository extends Repository
         );
 
         $query->setOrderings([
-            'alldownloadcounter' => QueryInterface::ORDER_DESCENDING
+            'alldownloadcounter' => QueryInterface::ORDER_DESCENDING,
         ]);
 
-        return $query->execute();
+        return $this->filterYoungestVersionOfExtensionList($query->execute()->toArray(), $showUnsuitableDistributions);
     }
 
     /**
      * Finds all extensions with category "distribution" that are published by the TYPO3 CMS Team
      *
-     * @return QueryResultInterface
+     * @param bool $showUnsuitableDistributions
+     * @return Extension[]
      */
-    public function findAllOfficialDistributions()
+    public function findAllOfficialDistributions(bool $showUnsuitableDistributions = false): array
     {
         $query = $this->createQuery();
         $query->matching(
@@ -280,10 +289,10 @@ class ExtensionRepository extends Repository
         );
 
         $query->setOrderings([
-            'alldownloadcounter' => QueryInterface::ORDER_DESCENDING
+            'alldownloadcounter' => QueryInterface::ORDER_DESCENDING,
         ]);
 
-        return $query->execute();
+        return $this->filterYoungestVersionOfExtensionList($query->execute()->toArray(), $showUnsuitableDistributions);
     }
 
     /**
@@ -303,126 +312,16 @@ class ExtensionRepository extends Repository
      * Find highest version available of an extension
      *
      * @param string $extensionKey
-     * @return Extension
+     * @return object|null
      */
     public function findHighestAvailableVersion($extensionKey)
     {
         $query = $this->createQuery();
         $query->matching($query->logicalAnd($query->equals('extensionKey', $extensionKey), $query->greaterThanOrEqual('reviewState', 0)));
         $query->setOrderings([
-            'integerVersion' => QueryInterface::ORDER_DESCENDING
+            'integerVersion' => QueryInterface::ORDER_DESCENDING,
         ]);
         return $query->setLimit(1)->execute()->getFirst();
-    }
-
-    /**
-     * Updates the current_version field after update.
-     *
-     * @param int $repositoryUid
-     * @return int
-     */
-    public function insertLastVersion($repositoryUid = 1)
-    {
-        $this->markExtensionWithMaximumVersionAsCurrent($repositoryUid);
-
-        return $this->getNumberOfCurrentExtensions();
-    }
-
-    /**
-     * Sets current_version = 1 for all extensions where the extension version is maximal.
-     *
-     * For performance reasons, the "native" database connection is used here directly.
-     *
-     * @param int $repositoryUid
-     */
-    protected function markExtensionWithMaximumVersionAsCurrent($repositoryUid)
-    {
-        $uidsOfCurrentVersion = $this->fetchMaximalVersionsForAllExtensions($repositoryUid);
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable(self::TABLE_NAME);
-        $connection = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getConnectionForTable(self::TABLE_NAME);
-        $maxBindParameters = PlatformInformation::getMaxBindParameters(
-            $connection->getDatabasePlatform()
-        );
-
-        foreach (array_chunk($uidsOfCurrentVersion, $maxBindParameters - 10) as $chunk) {
-            $queryBuilder
-                ->update(self::TABLE_NAME)
-                ->where(
-                    $queryBuilder->expr()->in(
-                        'uid',
-                        $queryBuilder->createNamedParameter($chunk, Connection::PARAM_INT_ARRAY)
-                    )
-                )
-                ->set('current_version', 1)
-                ->execute();
-        }
-    }
-
-    /**
-     * Fetches the UIDs of all maximal versions for all extensions.
-     * This is done by doing a LEFT JOIN to itself ("a" and "b") and comparing
-     * both integer_version fields.
-     *
-     * @param int $repositoryUid
-     * @return array
-     */
-    protected function fetchMaximalVersionsForAllExtensions($repositoryUid)
-    {
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable(self::TABLE_NAME);
-
-        $queryResult = $queryBuilder
-            ->select('a.uid AS uid')
-            ->from(self::TABLE_NAME, 'a')
-            ->leftJoin(
-                'a',
-                self::TABLE_NAME,
-                'b',
-                $queryBuilder->expr()->andX(
-                    $queryBuilder->expr()->eq('a.repository', $queryBuilder->quoteIdentifier('b.repository')),
-                    $queryBuilder->expr()->eq('a.extension_key', $queryBuilder->quoteIdentifier('b.extension_key')),
-                    $queryBuilder->expr()->lt('a.integer_version', $queryBuilder->quoteIdentifier('b.integer_version'))
-                )
-            )
-            ->where(
-                $queryBuilder->expr()->eq(
-                    'a.repository',
-                    $queryBuilder->createNamedParameter($repositoryUid, \PDO::PARAM_INT)
-                ),
-                $queryBuilder->expr()->isNull('b.extension_key')
-            )
-            ->orderBy('a.uid')
-            ->execute();
-
-        $extensionUids = [];
-        while ($row = $queryResult->fetch()) {
-            $extensionUids[] = $row['uid'];
-        }
-
-        return $extensionUids;
-    }
-
-    /**
-     * Returns the number of extensions that are current.
-     *
-     * @return int
-     */
-    protected function getNumberOfCurrentExtensions()
-    {
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable(self::TABLE_NAME);
-
-        return (int)$queryBuilder
-            ->count('*')
-            ->from(self::TABLE_NAME)
-            ->where($queryBuilder->expr()->eq(
-                'current_version',
-                $queryBuilder->createNamedParameter(1, \PDO::PARAM_INT)
-            ))
-            ->execute()
-            ->fetchColumn(0);
     }
 
     /**
@@ -447,5 +346,53 @@ class ExtensionRepository extends Repository
             ));
         }
         return $query;
+    }
+
+    /**
+     * Get extensions (out of a given list) that are suitable for the current TYPO3 version
+     *
+     * @param Extension[] $extensions List of extensions to check
+     * @return Extension[] List of extensions suitable for current TYPO3 version
+     */
+    protected function getExtensionsSuitableForTypo3Version(array $extensions): array
+    {
+        $suitableExtensions = [];
+        foreach ($extensions as $extension) {
+            $dependency = $extension->getTypo3Dependency();
+            if ($dependency !== null && $dependency->isVersionCompatible(VersionNumberUtility::getNumericTypo3Version())) {
+                $suitableExtensions[] = $extension;
+            }
+        }
+        return $suitableExtensions;
+    }
+
+    /**
+     * Get a list of various extensions in various versions and returns
+     * a filtered list containing the extension-version combination with
+     * the highest version number.
+     *
+     * @param Extension[] $extensions
+     * @param bool $showUnsuitable
+     * @return Extension[]
+     */
+    protected function filterYoungestVersionOfExtensionList(array $extensions, bool $showUnsuitable): array
+    {
+        if (!$showUnsuitable) {
+            $extensions = $this->getExtensionsSuitableForTypo3Version($extensions);
+        }
+        $filteredExtensions = [];
+        foreach ($extensions as $extension) {
+            $extensionKey = $extension->getExtensionKey();
+            if (!array_key_exists($extensionKey, $filteredExtensions)) {
+                $filteredExtensions[$extensionKey] = $extension;
+                continue;
+            }
+            $currentVersion = $filteredExtensions[$extensionKey]->getVersion();
+            $newVersion = $extension->getVersion();
+            if (version_compare($newVersion, $currentVersion, '>')) {
+                $filteredExtensions[$extensionKey] = $extension;
+            }
+        }
+        return $filteredExtensions;
     }
 }

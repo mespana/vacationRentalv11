@@ -31,9 +31,7 @@ class ScalableVectorGraphicsContentObject extends AbstractContentObject
      */
     public function render($conf = []): string
     {
-        $renderMode = isset($conf['renderMode.'])
-            ? $this->cObj->stdWrap($conf['renderMode'], $conf['renderMode.'])
-            : $conf['renderMode'];
+        $renderMode = $this->cObj->stdWrapValue('renderMode', $conf ?? []);
 
         if ($renderMode === 'inline') {
             return $this->renderInline($conf);
@@ -76,7 +74,7 @@ class ScalableVectorGraphicsContentObject extends AbstractContentObject
             // remove xml version tag
             $content = $domXml->ownerDocument->saveXML($domXml->ownerDocument->documentElement);
         } else {
-            $value = isset($conf['value.']) ? $this->cObj->stdWrap($conf['value'], $conf['value.']) : $conf['value'];
+            $value = $this->cObj->stdWrapValue('value', $conf ?? []);
             if (!empty($value)) {
                 $content = [];
                 $content[] = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="' . (int)$width . '" height="' . (int)$height . '">';
@@ -104,9 +102,6 @@ class ScalableVectorGraphicsContentObject extends AbstractContentObject
 
         $src = $src === '' ? null : PathUtility::getAbsoluteWebPath($src);
 
-        $value = isset($conf['value.']) ? $this->cObj->stdWrap($conf['value'], $conf['value.']) : $conf['value'];
-        $noscript = isset($conf['noscript.']) ? $this->cObj->stdWrap($conf['noscript'], $conf['noscript.']) : $conf['noscript'];
-
         $content = [];
         if ($src) {
             $content[] = '<!--[if IE]>';
@@ -115,7 +110,6 @@ class ScalableVectorGraphicsContentObject extends AbstractContentObject
             $content[] = '<!--[if !IE]>-->';
             $content[] = '  <object data="' . htmlspecialchars($src) . '" type="image/svg+xml" width="' . (int)$width . '" height="' . (int)$height . '">';
             $content[] = '<!--<![endif]-->';
-            $content[] = $noscript;
             $content[] = '</object>';
         }
         $content = implode(LF, $content);
@@ -132,7 +126,7 @@ class ScalableVectorGraphicsContentObject extends AbstractContentObject
      */
     protected function resolveAbsoluteSourcePath(array $conf): string
     {
-        $src = isset($conf['src.']) ? $this->cObj->stdWrap($conf['src'], $conf['src.']) : $conf['src'];
+        $src = (string)$this->cObj->stdWrapValue('src', $conf ?? []);
         return GeneralUtility::getFileAbsFileName($src);
     }
 
@@ -145,8 +139,8 @@ class ScalableVectorGraphicsContentObject extends AbstractContentObject
     {
         $isDefaultWidth = false;
         $isDefaultHeight = false;
-        $width = isset($conf['width.']) ? $this->cObj->stdWrap($conf['width'], $conf['width.']) : $conf['width'];
-        $height = isset($conf['height.']) ? $this->cObj->stdWrap($conf['height'], $conf['height.']) : $conf['height'];
+        $width = $this->cObj->stdWrapValue('width', $conf ?? []);
+        $height = $this->cObj->stdWrapValue('height', $conf ?? []);
 
         if (empty($width)) {
             $isDefaultWidth = true;

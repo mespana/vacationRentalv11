@@ -23,7 +23,6 @@ use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\DateTimeAspect;
-use TYPO3\CMS\Core\Context\UserAspect;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Frontend\Aspect\PreviewAspect;
 
@@ -34,10 +33,7 @@ use TYPO3\CMS\Frontend\Aspect\PreviewAspect;
  */
 class PreviewSimulator implements MiddlewareInterface
 {
-    /**
-     * @var \TYPO3\CMS\Core\Context\Context
-     */
-    private $context;
+    private Context $context;
 
     public function __construct(Context $context)
     {
@@ -54,11 +50,15 @@ class PreviewSimulator implements MiddlewareInterface
      */
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        if ((bool)$this->context->getPropertyFromAspect('backend.user', 'isLoggedIn', false)) {
+        if ($this->context->getPropertyFromAspect('backend.user', 'isLoggedIn', false)) {
             $simulatingDate = $this->simulateDate($request);
             $simulatingGroup = $this->simulateUserGroup($request);
             $showHiddenRecords = ($this->context->hasAspect('visibility') ? $this->context->getAspect('visibility')->includeHidden() : false);
-            $isPreview = (int)($simulatingDate || $simulatingGroup || $showHiddenRecords);
+            $isPreview = $simulatingDate || $simulatingGroup || $showHiddenRecords;
+            if ($this->context->hasAspect('frontend.preview')) {
+                $previewAspect = $this->context->getAspect('frontend.preview');
+                $isPreview = $previewAspect->isPreview() || $isPreview;
+            }
             $previewAspect = GeneralUtility::makeInstance(PreviewAspect::class, $isPreview);
             $this->context->setAspect('frontend.preview', $previewAspect);
         }
@@ -80,14 +80,8 @@ class PreviewSimulator implements MiddlewareInterface
      */
     protected function simulateDate(ServerRequestInterface $request): bool
     {
-        $simulatedDate = null;
-        $queryTime = $request->getQueryParams()['ADMCMD_simTime'] ?? false;
-        if (!$queryTime) {
-            return false;
-        }
-
-        $simulatedDate = new \DateTimeImmutable('@' . $queryTime);
-        if (!$simulatedDate) {
+        $queryTime = (int)($request->getQueryParams()['ADMCMD_simTime'] ?? 0);
+        if ($queryTime === 0) {
             return false;
         }
 
@@ -97,7 +91,7 @@ class PreviewSimulator implements MiddlewareInterface
             'date',
             GeneralUtility::makeInstance(
                 DateTimeAspect::class,
-                $simulatedDate
+                (new \DateTimeImmutable())->setTimestamp($queryTime)
             )
         );
         return true;
@@ -124,16 +118,15 @@ class PreviewSimulator implements MiddlewareInterface
 
         $frontendUser = $request->getAttribute('frontend.user');
         $frontendUser->user[$frontendUser->usergroup_column] = $simulateUserGroup;
+        $frontendUser->userGroups[$simulateUserGroup] = [
+            'uid' => $simulateUserGroup,
+            'title' => '_PREVIEW_',
+        ];
         // let's fake having a user with that group, too
-        $frontendUser->user['uid'] = PHP_INT_MAX;
-        $this->context->setAspect(
-            'frontend.user',
-            GeneralUtility::makeInstance(
-                UserAspect::class,
-                $frontendUser,
-                [$simulateUserGroup]
-            )
-        );
+        $frontendUser->user[$frontendUser->userid_column] = PHP_INT_MAX;
+        // Set this option so the is_online timestamp is not updated in updateOnlineTimestamp()
+        $frontendUser->user['is_online'] = $this->context->getPropertyFromAspect('date', 'timestamp');
+        $this->context->setAspect('frontend.user', $frontendUser->createUserAspect());
         return true;
     }
 }

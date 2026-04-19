@@ -15,29 +15,29 @@
 
 namespace TYPO3\CMS\Backend\Form\FormDataProvider;
 
-use Doctrine\DBAL\DBALException;
-use TYPO3\CMS\Backend\Module\ModuleLoader;
+use Doctrine\DBAL\Exception as DBALException;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
-use TYPO3\CMS\Core\Configuration\FlexForm\Exception\InvalidIdentifierException;
-use TYPO3\CMS\Core\Configuration\FlexForm\FlexFormTools;
+use TYPO3\CMS\Core\Configuration\Features;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
 use TYPO3\CMS\Core\Database\RelationHandler;
+use TYPO3\CMS\Core\Hooks\TcaItemsProcessorFunctions;
 use TYPO3\CMS\Core\Imaging\IconFactory;
-use TYPO3\CMS\Core\Imaging\IconRegistry;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
-use TYPO3\CMS\Core\Messaging\FlashMessageQueue;
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
 use TYPO3\CMS\Core\Resource\FileRepository;
 use TYPO3\CMS\Core\Resource\ResourceStorage;
-use TYPO3\CMS\Core\Site\SiteFinder;
+use TYPO3\CMS\Core\Site\Entity\Site;
+use TYPO3\CMS\Core\Site\Entity\SiteInterface;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
+use TYPO3\CMS\Core\Utility\Exception\MissingArrayPathException;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Versioning\VersionState;
@@ -107,7 +107,6 @@ abstract class AbstractItemProvider
                 $fieldLabel,
                 $exception->getMessage()
             );
-            /** @var FlashMessage $flashMessage */
             $flashMessage = GeneralUtility::makeInstance(
                 FlashMessage::class,
                 $message,
@@ -115,7 +114,6 @@ abstract class AbstractItemProvider
                 FlashMessage::ERROR,
                 true
             );
-            /** @var \TYPO3\CMS\Core\Messaging\FlashMessageService $flashMessageService */
             $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
             $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
             $defaultFlashMessageQueue->enqueue($flashMessage);
@@ -173,6 +171,7 @@ abstract class AbstractItemProvider
      * @param array $items Incoming items
      * @return array Modified item array
      * @throws \UnexpectedValueException
+     * @deprecated since v11, will be removed in v12
      */
     protected function addItemsFromSpecial(array $result, $fieldName, array $items)
     {
@@ -183,221 +182,48 @@ abstract class AbstractItemProvider
             return $items;
         }
 
-        $languageService = $this->getLanguageService();
-        $iconRegistry = GeneralUtility::makeInstance(IconRegistry::class);
-        $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-
         $special = $result['processedTca']['columns'][$fieldName]['config']['special'];
+
+        trigger_error(
+            'Using the TCA property \'special=' . $special . '\' is deprecated and will be removed in TYPO3 v12. Use a custom itemsProcFunc instead.',
+            E_USER_DEPRECATED
+        );
+
         switch (true) {
             case $special === 'tables':
-                foreach ($GLOBALS['TCA'] as $currentTable => $_) {
-                    if (!empty($GLOBALS['TCA'][$currentTable]['ctrl']['adminOnly'])) {
-                        // Hide "admin only" tables
-                        continue;
-                    }
-                    $label = !empty($GLOBALS['TCA'][$currentTable]['ctrl']['title']) ? $GLOBALS['TCA'][$currentTable]['ctrl']['title'] : '';
-                    $icon = $iconFactory->mapRecordTypeToIconIdentifier($currentTable, []);
-                    $languageService->loadSingleTableDescription($currentTable);
-                    $helpText = (string)($GLOBALS['TCA_DESCR'][$currentTable]['columns']['']['description'] ?? '');
-                    $items[] = [$label, $currentTable, $icon, null, $helpText];
-                }
+                $fieldInformation = ['items' => $items];
+                (new TcaItemsProcessorFunctions())->populateAvailableTables($fieldInformation);
+                $items = $fieldInformation['items'];
                 break;
             case $special === 'pagetypes':
-                if (isset($GLOBALS['TCA']['pages']['columns']['doktype']['config']['items'])
-                    && is_array($GLOBALS['TCA']['pages']['columns']['doktype']['config']['items'])
-                ) {
-                    $specialItems = $GLOBALS['TCA']['pages']['columns']['doktype']['config']['items'];
-                    foreach ($specialItems as $specialItem) {
-                        if (!is_array($specialItem) || $specialItem[1] === '--div--') {
-                            // Skip non arrays and divider items
-                            continue;
-                        }
-                        $label = $specialItem[0];
-                        $value = $specialItem[1];
-                        $icon = $iconFactory->mapRecordTypeToIconIdentifier('pages', ['doktype' => $specialItem[1]]);
-                        $items[] = [$label, $value, $icon];
-                    }
-                }
+                $fieldInformation = ['items' => $items];
+                (new TcaItemsProcessorFunctions())->populateAvailablePageTypes($fieldInformation);
+                $items = $fieldInformation['items'];
                 break;
             case $special === 'exclude':
-                $excludeArrays = $this->getExcludeFields();
-                foreach ($excludeArrays as $excludeArray) {
-                    // If the field comes from a FlexForm, the syntax is more complex
-                    if ($excludeArray['origin'] === 'flexForm') {
-                        // The field comes from a plugins FlexForm
-                        // Add header if not yet set for plugin section
-                        if (!isset($items[$excludeArray['sectionHeader']])) {
-                            // there is no icon handling for plugins - we take the icon from the table
-                            $icon = $iconFactory->mapRecordTypeToIconIdentifier($excludeArray['table'], []);
-                            $items[$excludeArray['sectionHeader']] = [
-                                $excludeArray['sectionHeader'],
-                                '--div--',
-                                $icon
-                            ];
-                        }
-                    } else {
-                        // Add header if not yet set for table
-                        if (!isset($items[$excludeArray['table']])) {
-                            $icon = $iconFactory->mapRecordTypeToIconIdentifier($excludeArray['table'], []);
-                            $items[$excludeArray['table']] = [
-                                $GLOBALS['TCA'][$excludeArray['table']]['ctrl']['title'],
-                                '--div--',
-                                $icon
-                            ];
-                        }
-                    }
-                    // Add help text
-                    $languageService->loadSingleTableDescription($excludeArray['table']);
-                    $helpText = (string)($GLOBALS['TCA_DESCR'][$excludeArray['table']]['columns'][$excludeArray['fullField']]['description'] ?? '');
-                    // Item configuration:
-                    $items[] = [
-                        rtrim($excludeArray['origin'] === 'flexForm' ? $excludeArray['fieldLabel'] : $languageService->sL($GLOBALS['TCA'][$excludeArray['table']]['columns'][$excludeArray['fieldName']]['label']), ':') . ' (' . $excludeArray['fieldName'] . ')',
-                        $excludeArray['table'] . ':' . $excludeArray['fullField'],
-                        'empty-empty',
-                        null,
-                        $helpText
-                    ];
-                }
+                $fieldInformation = ['items' => $items];
+                (new TcaItemsProcessorFunctions())->populateExcludeFields($fieldInformation);
+                $items = $fieldInformation['items'];
                 break;
             case $special === 'explicitValues':
-                $theTypes = $this->getExplicitAuthFieldValues();
-                $icons = [
-                    'ALLOW' => 'status-status-permission-granted',
-                    'DENY' => 'status-status-permission-denied'
-                ];
-                // Traverse types:
-                foreach ($theTypes as $tableFieldKey => $theTypeArrays) {
-                    if (!empty($theTypeArrays['items'])) {
-                        // Add header:
-                        $items[] = [
-                            $theTypeArrays['tableFieldLabel'],
-                            '--div--',
-                        ];
-                        // Traverse options for this field:
-                        foreach ($theTypeArrays['items'] as $itemValue => $itemContent) {
-                            // Add item to be selected:
-                            $items[] = [
-                                '[' . $itemContent[2] . '] ' . $itemContent[1],
-                                $tableFieldKey . ':' . preg_replace('/[:|,]/', '', $itemValue) . ':' . $itemContent[0],
-                                $icons[$itemContent[0]]
-                            ];
-                        }
-                    }
-                }
-                break;
-            case $special === 'languages':
-                $allLanguages = [];
-                if (($result['effectivePid'] ?? 0) === 0) {
-                    // This provides a list of all languages available for ALL sites
-                    // Due to the nature of the "sys_language_uid" field having no meaning currently,
-                    // We preserve the language ID and make a list of all languages
-                    $sites = $this->getAllSites();
-                    foreach ($sites as $site) {
-                        foreach ($site->getAllLanguages() as $language) {
-                            $languageId = $language->getLanguageId();
-                            if (isset($allLanguages[$languageId])) {
-                                // Language already provided by another site, just add the label separately
-                                $allLanguages[$languageId][0] .= ', ' . $language->getTitle() . ' [Site: ' . $site->getIdentifier() . ']';
-                            } else {
-                                $allLanguages[$languageId] = [
-                                    0 => $language->getTitle() . ' [Site: ' . $site->getIdentifier() . ']',
-                                    1 => $languageId,
-                                    2 => $language->getFlagIdentifier()
-                                ];
-                            }
-                        }
-                    }
-                    ksort($allLanguages);
-                }
-                if (!empty($allLanguages)) {
-                    foreach ($allLanguages as $item) {
-                        $items[] = $item;
-                    }
-                } else {
-                    // Happens for non-pid=0 records (e.g. "tt_content"), or when no site was configured
-                    foreach ($result['systemLanguageRows'] as $language) {
-                        if ($language['uid'] !== -1) {
-                            $items[] = [
-                                0 => $language['title'],
-                                1 => $language['uid'],
-                                2 => $language['flagIconIdentifier']
-                            ];
-                        }
-                    }
-                }
-
+                $fieldInformation = ['items' => $items];
+                (new TcaItemsProcessorFunctions())->populateExplicitAuthValues($fieldInformation);
+                $items = $fieldInformation['items'];
                 break;
             case $special === 'custom':
-                $customOptions = $GLOBALS['TYPO3_CONF_VARS']['BE']['customPermOptions'];
-                if (is_array($customOptions)) {
-                    foreach ($customOptions as $coKey => $coValue) {
-                        if (is_array($coValue['items'])) {
-                            // Add header:
-                            $items[] = [
-                                $languageService->sL($coValue['header']),
-                                '--div--'
-                            ];
-                            // Traverse items:
-                            foreach ($coValue['items'] as $itemKey => $itemCfg) {
-                                $icon = 'empty-empty';
-                                $helpText = '';
-                                if (!empty($itemCfg[1])) {
-                                    if ($iconRegistry->isRegistered($itemCfg[1])) {
-                                        // Use icon identifier when registered
-                                        $icon = $itemCfg[1];
-                                    }
-                                }
-                                if (!empty($itemCfg[2])) {
-                                    $helpText = $languageService->sL($itemCfg[2]);
-                                }
-                                $items[] = [
-                                    $languageService->sL($itemCfg[0]),
-                                    $coKey . ':' . preg_replace('/[:|,]/', '', $itemKey),
-                                    $icon,
-                                    null,
-                                    $helpText
-                                ];
-                            }
-                        }
-                    }
-                }
+                $fieldInformation = ['items' => $items];
+                (new TcaItemsProcessorFunctions())->populateCustomPermissionOptions($fieldInformation);
+                $items = $fieldInformation['items'];
                 break;
-            case $special === 'modListGroup' || $special === 'modListUser':
-                /** @var ModuleLoader $loadModules */
-                $loadModules = GeneralUtility::makeInstance(ModuleLoader::class);
-                $loadModules->load($GLOBALS['TBE_MODULES']);
-                $modList = $special === 'modListUser' ? $loadModules->modListUser : $loadModules->modListGroup;
-                if (is_array($modList)) {
-                    foreach ($modList as $theMod) {
-                        $moduleLabels = $loadModules->getLabelsForModule($theMod);
-                        $moduleArray = GeneralUtility::trimExplode('_', $theMod, true);
-                        $mainModule = $moduleArray[0] ?? '';
-                        $subModule = $moduleArray[1] ?? '';
-                        // Icon:
-                        if (!empty($subModule)) {
-                            $icon = $loadModules->modules[$mainModule]['sub'][$subModule]['iconIdentifier'];
-                        } else {
-                            $icon = $loadModules->modules[$theMod]['iconIdentifier'];
-                        }
-                        // Add help text
-                        $helpText = [
-                            'title' => $languageService->sL($moduleLabels['shortdescription']),
-                            'description' => $languageService->sL($moduleLabels['description'])
-                        ];
-
-                        $label = '';
-                        // Add label for main module if this is a submodule
-                        if (!empty($subModule)) {
-                            $mainModuleLabels = $loadModules->getLabelsForModule($mainModule);
-                            $label .= $languageService->sL($mainModuleLabels['title']) . '>';
-                        }
-                        // Add modules own label now
-                        $label .= $languageService->sL($moduleLabels['title']);
-
-                        // Item configuration
-                        $items[] = [$label, $theMod, $icon, null, $helpText];
-                    }
-                }
+            case $special === 'modListGroup':
+                $fieldInformation = ['items' => $items];
+                (new TcaItemsProcessorFunctions())->populateAvailableGroupModules($fieldInformation);
+                $items = $fieldInformation['items'];
+                break;
+            case $special === 'modListUser':
+                $fieldInformation = ['items' => $items];
+                (new TcaItemsProcessorFunctions())->populateAvailableUserModules($fieldInformation);
+                $items = $fieldInformation['items'];
                 break;
             default:
                 throw new \UnexpectedValueException(
@@ -421,43 +247,57 @@ abstract class AbstractItemProvider
      */
     protected function addItemsFromFolder(array $result, $fieldName, array $items)
     {
-        if (empty($result['processedTca']['columns'][$fieldName]['config']['fileFolder'])
-            || !is_string($result['processedTca']['columns'][$fieldName]['config']['fileFolder'])
+        if (empty($result['processedTca']['columns'][$fieldName]['config']['fileFolderConfig']['folder'])
+            || !is_string($result['processedTca']['columns'][$fieldName]['config']['fileFolderConfig']['folder'])
         ) {
             return $items;
         }
 
-        $fileFolderRaw = $result['processedTca']['columns'][$fieldName]['config']['fileFolder'];
-        $fileFolder = GeneralUtility::getFileAbsFileName($fileFolderRaw);
-        if ($fileFolder === '') {
+        $tableName = $result['tableName'];
+        $fileFolderConfig = $result['processedTca']['columns'][$fieldName]['config']['fileFolderConfig'];
+        $fileFolderTSconfig = $result['pageTsConfig']['TCEFORM.'][$tableName . '.'][$fieldName . '.']['config.']['fileFolderConfig.'] ?? [];
+
+        if (is_array($fileFolderTSconfig) && $fileFolderTSconfig !== []) {
+            if ($fileFolderTSconfig['folder'] ?? false) {
+                $fileFolderConfig['folder'] = $fileFolderTSconfig['folder'];
+            }
+            if (isset($fileFolderTSconfig['allowedExtensions'])) {
+                $fileFolderConfig['allowedExtensions'] = $fileFolderTSconfig['allowedExtensions'];
+            }
+            if (isset($fileFolderTSconfig['depth'])) {
+                $fileFolderConfig['depth'] = (int)$fileFolderTSconfig['depth'];
+            }
+        }
+
+        $folderRaw = $fileFolderConfig['folder'];
+        $folder = GeneralUtility::getFileAbsFileName($folderRaw);
+        if ($folder === '') {
             throw new \RuntimeException(
-                'Invalid folder given for item processing: ' . $fileFolderRaw . ' for table ' . $result['tableName'] . ', field ' . $fieldName,
+                'Invalid folder given for item processing: ' . $folderRaw . ' for table ' . $tableName . ', field ' . $fieldName,
                 1479399227
             );
         }
-        $fileFolder = rtrim($fileFolder, '/') . '/';
+        $folder = rtrim($folder, '/') . '/';
 
-        if (@is_dir($fileFolder)) {
-            $fileExtensionList = '';
-            if (!empty($result['processedTca']['columns'][$fieldName]['config']['fileFolder_extList'])
-                && is_string($result['processedTca']['columns'][$fieldName]['config']['fileFolder_extList'])
-            ) {
-                $fileExtensionList = $result['processedTca']['columns'][$fieldName]['config']['fileFolder_extList'];
+        if (@is_dir($folder)) {
+            $allowedExtensions = '';
+            if (!empty($fileFolderConfig['allowedExtensions']) && is_string($fileFolderConfig['allowedExtensions'])) {
+                $allowedExtensions = $fileFolderConfig['allowedExtensions'];
             }
-            $recursionLevels = isset($result['processedTca']['columns'][$fieldName]['config']['fileFolder_recursions'])
-                ? MathUtility::forceIntegerInRange($result['processedTca']['columns'][$fieldName]['config']['fileFolder_recursions'], 0, 99)
+            $depth = isset($fileFolderConfig['depth'])
+                ? MathUtility::forceIntegerInRange($fileFolderConfig['depth'], 0, 99)
                 : 99;
-            $fileArray = GeneralUtility::getAllFilesAndFoldersInPath([], $fileFolder, $fileExtensionList, false, $recursionLevels);
-            $fileArray = GeneralUtility::removePrefixPathFromList($fileArray, $fileFolder);
+            $fileArray = GeneralUtility::getAllFilesAndFoldersInPath([], $folder, $allowedExtensions, false, $depth);
+            $fileArray = GeneralUtility::removePrefixPathFromList($fileArray, $folder);
             foreach ($fileArray as $fileReference) {
                 $fileInformation = pathinfo($fileReference);
                 $icon = GeneralUtility::inList($GLOBALS['TYPO3_CONF_VARS']['GFX']['imagefile_ext'], strtolower($fileInformation['extension']))
-                    ? $fileFolder . $fileReference
+                    ? $folder . $fileReference
                     : '';
                 $items[] = [
                     $fileReference,
                     $fileReference,
-                    $icon
+                    $icon,
                 ];
             }
         }
@@ -471,12 +311,13 @@ abstract class AbstractItemProvider
      * Used by TcaSelectItems and TcaSelectTreeItems data providers
      *
      * @param array $result Result array
-     * @param string $fieldName Current handle field name
+     * @param string $fieldName Current handled field name
      * @param array $items Incoming items
+     * @param bool $includeFullRows @internal Hack for category tree to speed up tree processing, adding full db row as _row to item
      * @return array Modified item array
      * @throws \UnexpectedValueException
      */
-    protected function addItemsFromForeignTable(array $result, $fieldName, array $items)
+    protected function addItemsFromForeignTable(array $result, $fieldName, array $items, bool $includeFullRows = false)
     {
         $databaseError = null;
         $queryResult = null;
@@ -499,9 +340,9 @@ abstract class AbstractItemProvider
             );
         }
 
-        $queryBuilder = $this->buildForeignTableQueryBuilder($result, $fieldName);
+        $queryBuilder = $this->buildForeignTableQueryBuilder($result, $fieldName, $includeFullRows);
         try {
-            $queryResult = $queryBuilder->execute();
+            $queryResult = $queryBuilder->executeQuery();
         } catch (DBALException $e) {
             $databaseError = $e->getPrevious()->getMessage();
         }
@@ -511,11 +352,8 @@ abstract class AbstractItemProvider
             $msg = $databaseError . '. ';
             $msg .= $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:error.database_schema_mismatch');
             $msgTitle = $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:error.database_schema_mismatch_title');
-            /** @var FlashMessage $flashMessage */
             $flashMessage = GeneralUtility::makeInstance(FlashMessage::class, $msg, $msgTitle, FlashMessage::ERROR, true);
-            /** @var FlashMessageService $flashMessageService */
             $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
-            /** @var FlashMessageQueue $defaultFlashMessageQueue */
             $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
             $defaultFlashMessageQueue->enqueue($flashMessage);
             return $items;
@@ -530,8 +368,17 @@ abstract class AbstractItemProvider
         $fileRepository = GeneralUtility::makeInstance(FileRepository::class);
         $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
 
-        while ($foreignRow = $queryResult->fetch()) {
-            BackendUtility::workspaceOL($foreignTable, $foreignRow);
+        $allForeignRows = $queryResult->fetchAllAssociative();
+        // Find all possible versioned records of the current IDs, so we do not need to overlay each record
+        // This way, workspaceOL() does not need to be called for each record.
+        $workspaceId = $this->getBackendUser()->workspace;
+        $doOverlaysForRecords = BackendUtility::getPossibleWorkspaceVersionIdsOfLiveRecordIds($foreignTable, array_column($allForeignRows, 'uid'), $workspaceId);
+
+        foreach ($allForeignRows as $foreignRow) {
+            // Only do workspace overlays when a versioned record exists.
+            if (isset($foreignRow['uid']) && isset($doOverlaysForRecords[(int)$foreignRow['uid']])) {
+                BackendUtility::workspaceOL($foreignTable, $foreignRow, $workspaceId);
+            }
             // Only proceed in case the row was not unset and we don't deal with a delete placeholder
             if (is_array($foreignRow)
                 && !VersionState::cast($foreignRow['t3ver_state'] ?? 0)->equals(VersionState::DELETE_PLACEHOLDER)
@@ -560,12 +407,16 @@ abstract class AbstractItemProvider
                     // Else, determine icon based on record type, or a generic fallback
                     $icon = $iconFactory->mapRecordTypeToIconIdentifier($foreignTable, $foreignRow);
                 }
-                // Add the item
-                $items[] = [
-                    $labelPrefix . BackendUtility::getRecordTitle($foreignTable, $foreignRow),
-                    $foreignRow['uid'],
-                    $icon
+                $item = [
+                    0 => $labelPrefix . BackendUtility::getRecordTitle($foreignTable, $foreignRow),
+                    1 => $foreignRow['uid'],
+                    2 => $icon,
                 ];
+                if ($includeFullRows) {
+                    // @todo: This is part of the category tree performance hack
+                    $item['_row'] = $foreignRow;
+                }
+                $items[] = $item;
             }
         }
 
@@ -599,7 +450,7 @@ abstract class AbstractItemProvider
         return ArrayUtility::keepItemsInArray(
             $items,
             $result['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.']['keepItems'],
-            function ($value) {
+            static function ($value) {
                 return $value[1];
             }
         );
@@ -747,7 +598,7 @@ abstract class AbstractItemProvider
         }
 
         $allowedStorageIds = array_map(
-            function (ResourceStorage $storage) {
+            static function (ResourceStorage $storage) {
                 return $storage->getUid();
             },
             $this->getBackendUser()->getFileStorages()
@@ -755,7 +606,7 @@ abstract class AbstractItemProvider
 
         return array_filter(
             $items,
-            function (array $item) use ($allowedStorageIds) {
+            static function (array $item) use ($allowedStorageIds) {
                 $itemValue = $item[1] ?? null;
                 return empty($itemValue)
                     || in_array((int)$itemValue, $allowedStorageIds, true);
@@ -764,251 +615,28 @@ abstract class AbstractItemProvider
     }
 
     /**
-     * Returns an array with the exclude fields as defined in TCA and FlexForms
-     * Used for listing the exclude fields in be_groups forms.
-     *
-     * @return array Array of arrays with excludeFields (fieldName, table:fieldName) from TCA
-     *               and FlexForms (fieldName, table:extKey;sheetName;fieldName)
-     */
-    protected function getExcludeFields()
-    {
-        $languageService = $this->getLanguageService();
-        $finalExcludeArray = [];
-
-        // Fetch translations for table names
-        $tableToTranslation = [];
-        // All TCA keys
-        foreach ($GLOBALS['TCA'] as $table => $conf) {
-            $tableToTranslation[$table] = $languageService->sL($conf['ctrl']['title']);
-        }
-        /** @var array<string, string> $tableToTranslation */
-        // Sort by translations
-        asort($tableToTranslation);
-        foreach ($tableToTranslation as $table => $translatedTable) {
-            $excludeArrayTable = [];
-
-            // All field names configured and not restricted to admins
-            if (is_array($GLOBALS['TCA'][$table]['columns'])
-                && empty($GLOBALS['TCA'][$table]['ctrl']['adminOnly'])
-                && (empty($GLOBALS['TCA'][$table]['ctrl']['rootLevel']) || !empty($GLOBALS['TCA'][$table]['ctrl']['security']['ignoreRootLevelRestriction']))
-            ) {
-                foreach ($GLOBALS['TCA'][$table]['columns'] as $field => $_) {
-                    $isExcludeField = (bool)($GLOBALS['TCA'][$table]['columns'][$field]['exclude'] ?? false);
-                    $isOnlyVisibleForAdmins = ($GLOBALS['TCA'][$table]['columns'][$field]['displayCond'] ?? '') === 'HIDE_FOR_NON_ADMINS';
-                    // Only show fields that can be excluded for editors, or are hidden for non-admins
-                    if ($isExcludeField && !$isOnlyVisibleForAdmins) {
-                        // Get human readable names of fields
-                        $translatedField = $languageService->sL($GLOBALS['TCA'][$table]['columns'][$field]['label']);
-                        // Add entry, key 'labels' needed for sorting
-                        $excludeArrayTable[] = [
-                            'labels' => $translatedTable . ':' . $translatedField,
-                            'sectionHeader' => $translatedTable,
-                            'table' => $table,
-                            'tableField' => $field,
-                            'fieldName' => $field,
-                            'fullField' => $field,
-                            'fieldLabel' => $translatedField,
-                            'origin' => 'tca',
-                        ];
-                    }
-                }
-            }
-            // All FlexForm fields
-            $flexFormArray = $this->getRegisteredFlexForms($table);
-            foreach ($flexFormArray as $tableField => $flexForms) {
-                // Prefix for field label, e.g. "Plugin Options:"
-                $labelPrefix = '';
-                if (!empty($GLOBALS['TCA'][$table]['columns'][$tableField]['label'])) {
-                    $labelPrefix = $languageService->sL($GLOBALS['TCA'][$table]['columns'][$tableField]['label']);
-                }
-                // Get all sheets
-                foreach ($flexForms as $extIdent => $extConf) {
-                    // Get all fields in sheet
-                    foreach ($extConf['sheets'] as $sheetName => $sheet) {
-                        if (empty($sheet['ROOT']['el']) || !is_array($sheet['ROOT']['el'])) {
-                            continue;
-                        }
-                        foreach ($sheet['ROOT']['el'] as $pluginFieldName => $field) {
-                            // Use only fields that have exclude flag set
-                            if (empty($field['TCEforms']['exclude'])) {
-                                continue;
-                            }
-                            $fieldLabel = !empty($field['TCEforms']['label'])
-                                ? $languageService->sL($field['TCEforms']['label'])
-                                : $pluginFieldName;
-                            $excludeArrayTable[] = [
-                                'labels' => trim($translatedTable . ' ' . $labelPrefix . ' ' . $extIdent, ': ') . ':' . $fieldLabel,
-                                'sectionHeader' => trim($translatedTable . ' ' . $labelPrefix . ' ' . $extIdent, ':'),
-                                'table' => $table,
-                                'tableField' => $tableField,
-                                'extIdent' => $extIdent,
-                                'fieldName' => $pluginFieldName,
-                                'fullField' => $tableField . ';' . $extIdent . ';' . $sheetName . ';' . $pluginFieldName,
-                                'fieldLabel' => $fieldLabel,
-                                'origin' => 'flexForm',
-                            ];
-                        }
-                    }
-                }
-            }
-            // Sort fields by the translated value
-            if (!empty($excludeArrayTable)) {
-                usort($excludeArrayTable, function (array $array1, array $array2) {
-                    $array1 = reset($array1);
-                    $array2 = reset($array2);
-                    if (is_string($array1) && is_string($array2)) {
-                        return strcasecmp($array1, $array2);
-                    }
-                    return 0;
-                });
-                $finalExcludeArray = array_merge($finalExcludeArray, $excludeArrayTable);
-            }
-        }
-
-        return $finalExcludeArray;
-    }
-
-    /**
-     * Returns FlexForm data structures it finds. Used in select "special" for be_groups
-     * to set "exclude" flags for single flex form fields.
-     *
-     * This only finds flex forms registered in 'ds' config sections.
-     * This does not resolve other sophisticated flex form data structure references.
-     *
-     * @todo: This approach is limited and doesn't find everything. It works for casual tt_content plugins, though:
-     * @todo: The data structure identifier determination depends on data row, but we don't have all rows at hand here.
-     * @todo: The code thus "guesses" some standard data structure identifier scenarios and tries to resolve those.
-     * @todo: This guessing can not be solved in a good way. A general registry of "all" possible data structures is
-     * @todo: probably not wanted, since that wouldn't work for truly dynamic DS calculations. Probably the only
-     * @todo: thing we could do here is a hook to allow extensions declaring specific data structures to
-     * @todo: allow backend admins to set exclude flags for certain fields in those cases.
-     *
-     * @param string $table Table to handle
-     * @return array Data structures
-     */
-    protected function getRegisteredFlexForms($table)
-    {
-        if (empty($table) || empty($GLOBALS['TCA'][$table]['columns'])) {
-            return [];
-        }
-        $flexFormTools = GeneralUtility::makeInstance(FlexFormTools::class);
-        $flexForms = [];
-        foreach ($GLOBALS['TCA'][$table]['columns'] as $tableField => $fieldConf) {
-            if (!empty($fieldConf['config']['type']) && !empty($fieldConf['config']['ds']) && $fieldConf['config']['type'] === 'flex') {
-                $flexForms[$tableField] = [];
-                foreach (array_keys($fieldConf['config']['ds']) as $flexFormKey) {
-                    $flexFormKey = (string)$flexFormKey;
-                    // Get extension identifier (uses second value if it's not empty, "list" or "*", else first one)
-                    $identFields = GeneralUtility::trimExplode(',', $flexFormKey);
-                    $extIdent = $identFields[0];
-                    if (!empty($identFields[1]) && $identFields[1] !== 'list' && $identFields[1] !== '*') {
-                        $extIdent = $identFields[1];
-                    }
-                    $flexFormDataStructureIdentifier = json_encode([
-                        'type' => 'tca',
-                        'tableName' => $table,
-                        'fieldName' => $tableField,
-                        'dataStructureKey' => $flexFormKey,
-                    ]);
-                    try {
-                        $dataStructure = $flexFormTools->parseDataStructureByIdentifier($flexFormDataStructureIdentifier);
-                        $flexForms[$tableField][$extIdent] = $dataStructure;
-                    } catch (InvalidIdentifierException $e) {
-                        // Deliberately empty: The DS identifier is guesswork and the flex ds parser throws
-                        // this exception if it can not resolve to a valid data structure. This is "ok" here
-                        // and the exception is just eaten.
-                    }
-                }
-            }
-        }
-        return $flexForms;
-    }
-
-    /**
-     * Returns an array with explicit Allow/Deny fields.
-     * Used for listing these field/value pairs in be_groups forms
-     *
-     * @return array Array with information from all of $GLOBALS['TCA']
-     */
-    protected function getExplicitAuthFieldValues()
-    {
-        $languageService = static::getLanguageService();
-        $adLabel = [
-            'ALLOW' => $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.allow'),
-            'DENY' => $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.deny')
-        ];
-        $allowDenyOptions = [];
-        foreach ($GLOBALS['TCA'] as $table => $_) {
-            // All field names configured:
-            if (is_array($GLOBALS['TCA'][$table]['columns'])) {
-                foreach ($GLOBALS['TCA'][$table]['columns'] as $field => $__) {
-                    $fieldConfig = $GLOBALS['TCA'][$table]['columns'][$field]['config'];
-                    if ($fieldConfig['type'] === 'select' && $fieldConfig['authMode']) {
-                        // Check for items
-                        if (is_array($fieldConfig['items'])) {
-                            // Get Human Readable names of fields and table:
-                            $allowDenyOptions[$table . ':' . $field]['tableFieldLabel'] =
-                                $languageService->sL($GLOBALS['TCA'][$table]['ctrl']['title']) . ': '
-                                . $languageService->sL($GLOBALS['TCA'][$table]['columns'][$field]['label']);
-                            foreach ($fieldConfig['items'] as $iVal) {
-                                $itemIdentifier = (string)$iVal[1];
-                                // Values '' and '--div--' are not controlled by this setting.
-                                if ($itemIdentifier === '' || $itemIdentifier === '--div--') {
-                                    continue;
-                                }
-                                // Find iMode
-                                $iMode = '';
-                                switch ((string)$fieldConfig['authMode']) {
-                                    case 'explicitAllow':
-                                        $iMode = 'ALLOW';
-                                        break;
-                                    case 'explicitDeny':
-                                        $iMode = 'DENY';
-                                        break;
-                                    case 'individual':
-                                        if ($iVal[5] ?? false) {
-                                            if ($iVal[5] === 'EXPL_ALLOW') {
-                                                $iMode = 'ALLOW';
-                                            } elseif ($iVal[5] === 'EXPL_DENY') {
-                                                $iMode = 'DENY';
-                                            }
-                                        }
-                                        break;
-                                }
-                                // Set iMode
-                                if ($iMode) {
-                                    $allowDenyOptions[$table . ':' . $field]['items'][$itemIdentifier] = [
-                                        $iMode,
-                                        $languageService->sL($iVal[0]),
-                                        $adLabel[$iMode]
-                                    ];
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return $allowDenyOptions;
-    }
-
-    /**
      * Build query to fetch foreign records. Helper method of
      * addItemsFromForeignTable(), do not call otherwise.
      *
      * @param array $result Result array
      * @param string $localFieldName Current handle field name
-     * @return QueryBuilder
+     * @param bool $selectAllFields @internal True to select * all fields of row, otherwise an auto-calculated list.
+     *                              Select * is an optimization hack to speed up category tree calculation.
      */
-    protected function buildForeignTableQueryBuilder(array $result, string $localFieldName): QueryBuilder
+    protected function buildForeignTableQueryBuilder(array $result, string $localFieldName, bool $selectAllFields = false): QueryBuilder
     {
         $backendUser = $this->getBackendUser();
 
         $foreignTableName = $result['processedTca']['columns'][$localFieldName]['config']['foreign_table'];
         $foreignTableClauseArray = $this->processForeignTableClause($result, $foreignTableName, $localFieldName);
 
-        $fieldList = BackendUtility::getCommonSelectFields($foreignTableName, $foreignTableName . '.');
-        /** @var QueryBuilder $queryBuilder */
+        if ($selectAllFields) {
+            $fieldList = [$foreignTableName . '.*'];
+        } else {
+            $fieldList = BackendUtility::getCommonSelectFields($foreignTableName, $foreignTableName . '.');
+            $fieldList = GeneralUtility::trimExplode(',', $fieldList, true);
+        }
+
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getQueryBuilderForTable($foreignTableName);
 
@@ -1018,7 +646,7 @@ abstract class AbstractItemProvider
             ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->getBackendUser()->workspace));
 
         $queryBuilder
-            ->select(...GeneralUtility::trimExplode(',', $fieldList, true))
+            ->select(...$fieldList)
             ->from($foreignTableName)
             ->where($foreignTableClauseArray['WHERE']);
 
@@ -1061,14 +689,14 @@ abstract class AbstractItemProvider
             $queryBuilder->andWhere(
                 $queryBuilder->expr()->neq(
                     $foreignTableName . '.pid',
-                    $queryBuilder->createNamedParameter(-1, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(-1, Connection::PARAM_INT)
                 )
             );
         } elseif ($rootLevel === 1) {
             $queryBuilder->andWhere(
                 $queryBuilder->expr()->eq(
                     $foreignTableName . '.pid',
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                 )
             );
         } else {
@@ -1091,7 +719,7 @@ abstract class AbstractItemProvider
                 ->andWhere(
                     $queryBuilder->expr()->neq(
                         $foreignTableName . '.t3ver_state',
-                        $queryBuilder->createNamedParameter(VersionState::MOVE_PLACEHOLDER, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter(VersionState::MOVE_POINTER, Connection::PARAM_INT)
                     )
                 );
         }
@@ -1125,9 +753,13 @@ abstract class AbstractItemProvider
         if (!empty($result['processedTca']['columns'][$localFieldName]['config']['foreign_table_where'])
             && is_string($result['processedTca']['columns'][$localFieldName]['config']['foreign_table_where'])
         ) {
-            $foreignTableClause = $result['processedTca']['columns'][$localFieldName]['config']['foreign_table_where'];
+            if (GeneralUtility::makeInstance(Features::class)->isFeatureEnabled('runtimeDbQuotingOfTcaConfiguration')) {
+                $foreignTableClause = QueryHelper::quoteDatabaseIdentifiers($connection, $result['processedTca']['columns'][$localFieldName]['config']['foreign_table_where']);
+            } else {
+                $foreignTableClause = $result['processedTca']['columns'][$localFieldName]['config']['foreign_table_where'];
+            }
             // Replace possible markers in query
-            if (strpos($foreignTableClause, '###REC_FIELD_') !== false) {
+            if (str_contains($foreignTableClause, '###REC_FIELD_')) {
                 // " AND table.field='###REC_FIELD_field1###' AND ..." -> array(" AND table.field='", "field1###' AND ...")
                 $whereClauseParts = explode('###REC_FIELD_', $foreignTableClause);
                 foreach ($whereClauseParts as $key => $value) {
@@ -1142,7 +774,7 @@ abstract class AbstractItemProvider
                             // is now an array containing uid + table + title + row.
                             // See TcaGroup data provider for details.
                             // Pick the first one (always on 0), and use uid only.
-                            $rowFieldValue = $rowFieldValue[0]['uid'] ?? $rowFieldValue[0];
+                            $rowFieldValue = $rowFieldValue[0]['uid'] ?? $rowFieldValue[0] ?? '';
                         }
                         if (substr($whereClauseParts[0], -1) === '\'' && $whereClauseSubParts[1][0] === '\'') {
                             $whereClauseParts[0] = substr($whereClauseParts[0], 0, -1);
@@ -1153,7 +785,7 @@ abstract class AbstractItemProvider
                 }
                 $foreignTableClause = implode('', $whereClauseParts);
             }
-            if (strpos($foreignTableClause, '###CURRENT_PID###') !== false) {
+            if (str_contains($foreignTableClause, '###CURRENT_PID###')) {
                 // Use pid from parent page clause if in flex form context
                 if (!empty($result['flexParentDatabaseRow']['pid'])) {
                     $effectivePid = $result['flexParentDatabaseRow']['pid'];
@@ -1209,7 +841,7 @@ abstract class AbstractItemProvider
                     '###PAGE_TSCONFIG_ID###',
                     '###PAGE_TSCONFIG_IDLIST###',
                     '\'###PAGE_TSCONFIG_STR###\'',
-                    '###PAGE_TSCONFIG_STR###'
+                    '###PAGE_TSCONFIG_STR###',
                 ],
                 [
                     (int)$effectivePid,
@@ -1218,10 +850,16 @@ abstract class AbstractItemProvider
                     $pageTsConfigId,
                     $pageTsConfigIdList,
                     $pageTsConfigString,
-                    $pageTsConfigString
+                    $pageTsConfigString,
                 ],
                 $foreignTableClause
             );
+
+            $parsedSiteConfiguration = $this->parseSiteConfiguration($result['site'], $foreignTableClause);
+            if ($parsedSiteConfiguration !== []) {
+                $parsedSiteConfiguration = $this->quoteParsedSiteConfiguration($connection, $parsedSiteConfiguration);
+                $foreignTableClause = $this->replaceParsedSiteConfiguration($foreignTableClause, $parsedSiteConfiguration);
+            }
         }
 
         // Split the clause into an array with keys WHERE, GROUPBY, ORDERBY, LIMIT
@@ -1255,6 +893,111 @@ abstract class AbstractItemProvider
         $foreignTableClauseArray['WHERE'] = QueryHelper::stripLogicalOperatorPrefix($foreignTableClause);
 
         return $foreignTableClauseArray;
+    }
+
+    /**
+     * Parse ###SITE:### placeholders in the input string and return the replacements array for later use in
+     * $this->replaceParsedSiteConfiguration().
+     *
+     * IMPORTANT: If the values are used within raw SQL statements (e.g. foreign_table_where), consider using
+     * $this->quoteParsedSiteConfiguration() *before* replacement.
+     */
+    protected function parseSiteConfiguration(?SiteInterface $site, string $input): array
+    {
+        // Since we need to access the configuration, early return in case
+        // we don't deal with an instance of Site (e.g. null or NullSite).
+        if (!$site instanceof Site) {
+            return [];
+        }
+
+        $siteClausesRegEx = '/###SITE:([^#]+)###/m';
+        preg_match_all($siteClausesRegEx, $input, $matches, PREG_SET_ORDER);
+
+        if (empty($matches)) {
+            return [];
+        }
+
+        $replacements = [];
+        $configuration = $site->getConfiguration();
+        array_walk($matches, static function ($match) use (&$replacements, &$configuration) {
+            $key = $match[1];
+            try {
+                $value = ArrayUtility::getValueByPath($configuration, $key, '.');
+            } catch (MissingArrayPathException $exception) {
+                $value = '';
+            }
+
+            $replacements[$match[0]] = $value;
+        });
+
+        return $replacements;
+    }
+
+    protected function quoteParsedSiteConfiguration(Connection $connection, array $parsedSiteConfiguration): array
+    {
+        foreach ($parsedSiteConfiguration as $key => $value) {
+            if (is_int($value)) {
+                // int values are safe, nothing to do here
+                continue;
+            }
+            if (is_string($value)) {
+                $parsedSiteConfiguration[$key] = $connection->quote($value);
+                continue;
+            }
+            if (is_array($value)) {
+                $parsedSiteConfiguration[$key] = implode(',', $this->quoteParsedSiteConfiguration($connection, $value));
+                continue;
+            }
+            if (is_bool($value)) {
+                $parsedSiteConfiguration[$key] = (int)$value;
+                continue;
+            }
+            throw new \InvalidArgumentException(
+                sprintf('Cannot quote site configuration setting "%s" of type "%s", only "int", "bool", "string" and "array" are supported', $key, gettype($value)),
+                1630324435
+            );
+        }
+
+        return $parsedSiteConfiguration;
+    }
+
+    protected function replaceParsedSiteConfiguration(string $input, array $parsedSiteConfiguration): string
+    {
+        return str_replace(
+            array_keys($parsedSiteConfiguration),
+            array_values($parsedSiteConfiguration),
+            $input
+        );
+    }
+
+    /**
+     * A field's [treeConfig][startingPoints] can be set via site config, parse possibly set values
+     */
+    protected function parseStartingPointsFromSiteConfiguration(array $result, array $fieldConfig): array
+    {
+        if (!isset($fieldConfig['config']['treeConfig']['startingPoints'])) {
+            return $fieldConfig;
+        }
+
+        $parsedSiteConfiguration = $this->parseSiteConfiguration($result['site'], $fieldConfig['config']['treeConfig']['startingPoints']);
+        if ($parsedSiteConfiguration !== []) {
+            // $this->quoteParsedSiteConfiguration() is omitted on purpose, all values are cast to integers
+            $parsedSiteConfiguration = array_unique(array_map(static function ($value): string {
+                if (is_array($value)) {
+                    return implode(',', array_map('intval', $value));
+                }
+
+                return implode(',', GeneralUtility::intExplode(',', $value, true));
+            }, $parsedSiteConfiguration));
+            $resolvedStartingPoints = $this->replaceParsedSiteConfiguration($fieldConfig['config']['treeConfig']['startingPoints'], $parsedSiteConfiguration);
+            // Add the resolved starting points while removing empty values
+            $fieldConfig['config']['treeConfig']['startingPoints'] = implode(
+                ',',
+                GeneralUtility::trimExplode(',', $resolvedStartingPoints, true)
+            );
+        }
+
+        return $fieldConfig;
     }
 
     /**
@@ -1302,7 +1045,6 @@ abstract class AbstractItemProvider
         }
 
         if (isset($fieldConfig['config']['foreign_table']) && !empty($fieldConfig['config']['foreign_table'])) {
-            /** @var RelationHandler $relationHandler */
             $relationHandler = GeneralUtility::makeInstance(RelationHandler::class);
             $relationHandler->registerNonTableValues = !empty($fieldConfig['config']['allowNonIdValues']);
             if (!empty($fieldConfig['config']['MM']) && $result['command'] !== 'new') {
@@ -1357,14 +1099,16 @@ abstract class AbstractItemProvider
         $languageService = $this->getLanguageService();
 
         foreach ($itemArray as $key => $item) {
-            if (isset($result['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.']['altLabels.'][$item[1]])
-                && !empty($result['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.']['altLabels.'][$item[1]])
+            $labelIndex = $item[1] ?? '';
+
+            if (isset($result['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.']['altLabels.'][$labelIndex])
+                && !empty($result['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.']['altLabels.'][$labelIndex])
             ) {
-                $label = $languageService->sL($result['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.']['altLabels.'][$item[1]]);
+                $label = $languageService->sL($result['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.']['altLabels.'][$labelIndex]);
             } else {
-                $label = $languageService->sL(trim($item[0]));
+                $label = $languageService->sL(trim($item[0] ?? ''));
             }
-            $value = strlen((string)$item[1]) > 0 ? $item[1] : '';
+            $value = strlen((string)($item[1] ?? '')) > 0 ? $item[1] : '';
             $icon = !empty($item[2]) ? $item[2] : null;
             $groupId = $item[3] ?? null;
             $helpText = null;
@@ -1380,7 +1124,7 @@ abstract class AbstractItemProvider
                 $value,
                 $icon,
                 $groupId,
-                $helpText
+                $helpText,
             ];
         }
 
@@ -1443,23 +1187,18 @@ abstract class AbstractItemProvider
      * pointing to the live record, the submitted record uid is returned.
      *
      * @param array $result Result array
-     * @return int
+     * @return int|string If the record is new, uid will be a string beginning with "NEW". Otherwise an int.
      * @throws \UnexpectedValueException
      */
     protected function getLiveUid(array $result)
     {
         $table = $result['tableName'];
         $row = $result['databaseRow'];
-        $uid = $row['uid'];
-        if (BackendUtility::isTableWorkspaceEnabled($table) && (int)$row['t3ver_oid'] > 0) {
+        $uid = $row['uid'] ?? 0;
+        if (BackendUtility::isTableWorkspaceEnabled($table) && (int)($row['t3ver_oid'] ?? 0) > 0) {
             $uid = $row['t3ver_oid'];
         }
         return $uid;
-    }
-
-    protected function getAllSites(): array
-    {
-        return GeneralUtility::makeInstance(SiteFinder::class)->getAllSites();
     }
 
     /**

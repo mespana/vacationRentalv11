@@ -15,15 +15,17 @@
 
 namespace TYPO3\CMS\Core\Page;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Routing\Router;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
 use TYPO3\CMS\Core\Core\Environment;
-use TYPO3\CMS\Core\Information\Typo3Version;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Localization\Locales;
 use TYPO3\CMS\Core\Localization\LocalizationFactory;
 use TYPO3\CMS\Core\MetaTag\MetaTagManagerRegistry;
+use TYPO3\CMS\Core\Package\Cache\PackageDependentCacheIdentifier;
 use TYPO3\CMS\Core\Package\PackageInterface;
 use TYPO3\CMS\Core\Package\PackageManager;
 use TYPO3\CMS\Core\Resource\RelativeCssPathFixer;
@@ -41,12 +43,12 @@ use TYPO3\CMS\Core\Utility\PathUtility;
 class PageRenderer implements SingletonInterface
 {
     // Constants for the part to be rendered
-    const PART_COMPLETE = 0;
-    const PART_HEADER = 1;
-    const PART_FOOTER = 2;
+    protected const PART_COMPLETE = 0;
+    protected const PART_HEADER = 1;
+    protected const PART_FOOTER = 2;
 
-    const REQUIREJS_SCOPE_CONFIG = 'config';
-    const REQUIREJS_SCOPE_RESOLVE = 'resolve';
+    public const REQUIREJS_SCOPE_CONFIG = 'config';
+    public const REQUIREJS_SCOPE_RESOLVE = 'resolve';
 
     /**
      * @var bool
@@ -223,7 +225,7 @@ class PageRenderer implements SingletonInterface
     /**
      * @var string
      */
-    protected $shortcutTag = '<link rel="shortcut icon" href="%1$s"%2$s />';
+    protected $shortcutTag = '<link rel="icon" href="%1$s"%2$s />';
 
     // Static inline code blocks
     /**
@@ -273,6 +275,13 @@ class PageRenderer implements SingletonInterface
     protected $requireJsConfig = [];
 
     /**
+     * Inline configuration for requireJS from extensions
+     *
+     * @var array
+     */
+    protected $additionalRequireJsConfig = [];
+
+    /**
      * Module names of internal requireJS 'paths'
      * @var array
      */
@@ -300,27 +309,20 @@ class PageRenderer implements SingletonInterface
     protected $inlineSettings = [];
 
     /**
-     * @var array
+     * @var array{0: string, 1: string}
      */
     protected $inlineJavascriptWrap = [
         '<script type="text/javascript">' . LF . '/*<![CDATA[*/' . LF,
-        '/*]]>*/' . LF . '</script>' . LF
+        '/*]]>*/' . LF . '</script>' . LF,
     ];
 
     /**
      * @var array
      */
     protected $inlineCssWrap = [
-        '<style type="text/css">' . LF . '/*<![CDATA[*/' . LF . '<!-- ' . LF,
-        '-->' . LF . '/*]]>*/' . LF . '</style>' . LF
+        '<style>' . LF . '/*<![CDATA[*/' . LF . '<!-- ' . LF,
+        '-->' . LF . '/*]]>*/' . LF . '</style>' . LF,
     ];
-
-    /**
-     * Saves error messages generated during compression
-     *
-     * @var string
-     */
-    protected $compressError = '';
 
     /**
      * Is empty string for HTML and ' /' for XHTML rendering
@@ -334,10 +336,12 @@ class PageRenderer implements SingletonInterface
      */
     protected $metaTagRegistry;
 
+    protected JavaScriptRenderer $javaScriptRenderer;
+
     /**
      * @var FrontendInterface
      */
-    protected static $cache = null;
+    protected static $cache;
 
     /**
      * @param string $templateFile Declare the used template file. Omit this parameter will use default template
@@ -362,14 +366,14 @@ class PageRenderer implements SingletonInterface
     {
         foreach ($newState as $var => $value) {
             switch ($var) {
-            case 'locales':
-                break;
-            case 'metaTagRegistry':
-                $this->metaTagRegistry->updateState($value);
-                break;
-            default:
-                $this->{$var} = $value;
-                break;
+                case 'locales':
+                    break;
+                case 'metaTagRegistry':
+                    $this->metaTagRegistry->updateState($value);
+                    break;
+                default:
+                    $this->{$var} = $value;
+                    break;
             }
         }
     }
@@ -383,14 +387,14 @@ class PageRenderer implements SingletonInterface
         $state = [];
         foreach (get_object_vars($this) as $var => $value) {
             switch ($var) {
-            case 'locales':
-                break;
-            case 'metaTagRegistry':
-                $state[$var] = $this->metaTagRegistry->getState();
-                break;
-            default:
-                $state[$var] = $value;
-                break;
+                case 'locales':
+                    break;
+                case 'metaTagRegistry':
+                    $state[$var] = $this->metaTagRegistry->getState();
+                    break;
+                default:
+                    $state[$var] = $value;
+                    break;
             }
         }
         return $state;
@@ -402,6 +406,11 @@ class PageRenderer implements SingletonInterface
     public static function setCache(FrontendInterface $cache)
     {
         static::$cache = $cache;
+    }
+
+    public function getJavaScriptRenderer(): JavaScriptRenderer
+    {
+        return $this->javaScriptRenderer;
     }
 
     /**
@@ -421,6 +430,9 @@ class PageRenderer implements SingletonInterface
         $this->inlineComments = [];
         $this->headerData = [];
         $this->footerData = [];
+        $this->javaScriptRenderer = JavaScriptRenderer::create(
+            $this->getStreamlinedFileName('EXT:core/Resources/Public/JavaScript/JavaScriptHandler.js', true)
+        );
     }
 
     /*****************************************************/
@@ -452,7 +464,7 @@ class PageRenderer implements SingletonInterface
         // since this is not needed and may lead to validation errors in the future.
         $this->inlineJavascriptWrap = [
             '<script' . ($enable ? ' type="text/javascript" ' : '') . '>' . LF . '/*<![CDATA[*/' . LF,
-            '/*]]>*/' . LF . '</script>' . LF
+            '/*]]>*/' . LF . '</script>' . LF,
         ];
     }
 
@@ -586,10 +598,10 @@ class PageRenderer implements SingletonInterface
     }
 
     /**
-     * @param string $scope
+     * @param string|null $scope
      * @return array
      */
-    public function getRequireJsConfig(string $scope = null): array
+    public function getRequireJsConfig(?string $scope = null): array
     {
         // return basic RequireJS configuration without shim, paths and packages
         if ($scope === static::REQUIREJS_SCOPE_CONFIG) {
@@ -987,7 +999,7 @@ class PageRenderer implements SingletonInterface
             return [
                 'type' => $type,
                 'name' => $name,
-                'content' => $propertyContent[0]['content']
+                'content' => $propertyContent[0]['content'],
             ];
         }
         return [];
@@ -1064,7 +1076,7 @@ class PageRenderer implements SingletonInterface
      */
     public function addJsLibrary($name, $file, $type = 'text/javascript', $compress = false, $forceOnTop = false, $allWrap = '', $excludeFromConcatenation = false, $splitChar = '|', $async = false, $integrity = '', $defer = false, $crossorigin = '', $nomodule = false)
     {
-        if (!in_array(strtolower($name), $this->jsLibs)) {
+        if (!isset($this->jsLibs[strtolower($name)])) {
             $this->jsLibs[strtolower($name)] = [
                 'file' => $file,
                 'type' => $type,
@@ -1103,7 +1115,7 @@ class PageRenderer implements SingletonInterface
     public function addJsFooterLibrary($name, $file, $type = 'text/javascript', $compress = false, $forceOnTop = false, $allWrap = '', $excludeFromConcatenation = false, $splitChar = '|', $async = false, $integrity = '', $defer = false, $crossorigin = '', $nomodule = false)
     {
         $name .= '_jsFooterLibrary';
-        if (!in_array(strtolower($name), $this->jsLibs)) {
+        if (!isset($this->jsLibs[strtolower($name)])) {
             $this->jsLibs[strtolower($name)] = [
                 'file' => $file,
                 'type' => $type,
@@ -1211,7 +1223,7 @@ class PageRenderer implements SingletonInterface
                 'code' => $block . LF,
                 'section' => self::PART_HEADER,
                 'compress' => $compress,
-                'forceOnTop' => $forceOnTop
+                'forceOnTop' => $forceOnTop,
             ];
         }
     }
@@ -1231,7 +1243,7 @@ class PageRenderer implements SingletonInterface
                 'code' => $block . LF,
                 'section' => self::PART_FOOTER,
                 'compress' => $compress,
-                'forceOnTop' => $forceOnTop
+                'forceOnTop' => $forceOnTop,
             ];
         }
     }
@@ -1263,7 +1275,7 @@ class PageRenderer implements SingletonInterface
                 'allWrap' => $allWrap,
                 'excludeFromConcatenation' => $excludeFromConcatenation,
                 'splitChar' => $splitChar,
-                'inline' => $inline
+                'inline' => $inline,
             ];
         }
     }
@@ -1295,7 +1307,7 @@ class PageRenderer implements SingletonInterface
                 'allWrap' => $allWrap,
                 'excludeFromConcatenation' => $excludeFromConcatenation,
                 'splitChar' => $splitChar,
-                'inline' => $inline
+                'inline' => $inline,
             ];
         }
     }
@@ -1314,7 +1326,7 @@ class PageRenderer implements SingletonInterface
             $this->cssInline[$name] = [
                 'code' => $block,
                 'compress' => $compress,
-                'forceOnTop' => $forceOnTop
+                'forceOnTop' => $forceOnTop,
             ];
         }
     }
@@ -1332,9 +1344,13 @@ class PageRenderer implements SingletonInterface
             return;
         }
 
-        $packages = GeneralUtility::makeInstance(PackageManager::class)->getActivePackages();
+        $packageManager = GeneralUtility::makeInstance(PackageManager::class);
+        $packages = $packageManager->getActivePackages();
         $isDevelopment = Environment::getContext()->isDevelopment();
-        $cacheIdentifier = 'requireJS_' . sha1((string)(new Typo3Version()) . Environment::getProjectPath() . implode(',', array_keys($packages)) . ($isDevelopment ? ':dev' : '') . GeneralUtility::getIndpEnv('TYPO3_REQUEST_SCRIPT'));
+        $cacheIdentifier = (new PackageDependentCacheIdentifier($packageManager))
+              ->withPrefix('RequireJS')
+              ->withAdditionalHashedIdentifier(($isDevelopment ? ':dev' : '') . GeneralUtility::getIndpEnv('TYPO3_REQUEST_SCRIPT'))
+              ->toString();
         /** @var FrontendInterface $cache */
         $cache = static::$cache ?? GeneralUtility::makeInstance(CacheManager::class)->getCache('assets');
         $requireJsConfig = $cache->get($cacheIdentifier);
@@ -1345,7 +1361,8 @@ class PageRenderer implements SingletonInterface
             $cache->set($cacheIdentifier, $requireJsConfig);
         }
 
-        $this->requireJsConfig = $requireJsConfig['internal'];
+        $this->requireJsConfig = array_merge_recursive($this->additionalRequireJsConfig, $requireJsConfig['internal']);
+        $this->additionalRequireJsConfig = [];
         $this->publicRequireJsConfig = $requireJsConfig['public'];
         $this->internalRequireJsPathModuleNames = $requireJsConfig['internalNames'];
     }
@@ -1375,23 +1392,47 @@ class PageRenderer implements SingletonInterface
             'jquery-ui' => $corePath . 'jquery-ui',
             'nprogress' => $corePath . 'nprogress',
             'moment' => $corePath . 'moment',
-            'cropper' => $corePath . 'cropper.min',
+            'cropperjs' => $corePath . 'cropper.min',
             'imagesloaded' => $corePath . 'imagesloaded.pkgd.min',
             'bootstrap' => $corePath . 'bootstrap/bootstrap',
-            'twbs/bootstrap-datetimepicker' => $corePath . 'bootstrap-datetimepicker',
             'autosize' => $corePath . 'autosize',
             'taboverride' => $corePath . 'taboverride.min',
             'jquery/autocomplete' => $corePath . 'jquery.autocomplete',
             'jquery/minicolors' => $corePath . 'jquery.minicolors',
-            'd3' => $corePath . 'd3/d3',
-            'Sortable' => $corePath . 'Sortable.min',
+            'd3-selection' => $corePath . 'd3-selection',
+            'd3-drag' => $corePath . 'd3-drag',
+            'd3-dispatch' => $corePath . 'd3-dispatch',
+            'Sortable' => $corePath . 'Sortable.min', // @deprecated since v11, will be removed in v12
             'sortablejs' => $corePath . 'Sortable.min',
             'tablesort' => $corePath . 'tablesort',
             'tablesort.dotsep' => $corePath . 'tablesort.dotsep',
             'broadcastchannel' => $corePath . 'broadcastchannel-polyfill',
+            'flatpickr' => $corePath . 'flatpickr',
         ];
         $requireJsConfig['public']['shim'] = [
             'tablesort.dotsep' => ['deps' => ['tablesort']],
+        ];
+        $requireJsConfig['public']['packages'] = [
+            [
+                'name' => 'lit-html',
+                'location' => $corePath . 'lit-html',
+                'main' => 'lit-html',
+            ],
+            [
+                'name' => '@lit/reactive-element',
+                'location' => $corePath . '@lit/reactive-element',
+                'main' => 'reactive-element',
+            ],
+            [
+                'name' => 'lit-element',
+                'location' => $corePath . 'lit-element',
+                'main' => 'index',
+            ],
+            [
+                'name' => 'lit',
+                'location' => $corePath . 'lit',
+                'main' => 'index',
+            ],
         ];
         $requireJsConfig['public']['waitSeconds'] = 30;
         $requireJsConfig['public']['typo3BaseUrl'] = false;
@@ -1410,7 +1451,7 @@ class PageRenderer implements SingletonInterface
         // sanitize module names in internal 'paths'
         $internalPathModuleNames = array_keys($requireJsConfig['internal']['paths'] ?? []);
         $sanitizedInternalPathModuleNames = array_map(
-            function ($moduleName) {
+            static function ($moduleName) {
                 // trim spaces and slashes & add ending slash
                 return trim($moduleName, ' /') . '/';
             },
@@ -1455,11 +1496,12 @@ class PageRenderer implements SingletonInterface
      */
     public function addRequireJsConfiguration(array $configuration)
     {
-        if (TYPO3_MODE === 'BE') {
-            // Load RequireJS in backend context at first. Doing this in FE could break the output
-            $this->loadRequireJs();
+        if ($this->addRequireJs === true) {
+            $this->requireJsConfig = array_merge_recursive($this->requireJsConfig, $configuration);
+        } else {
+            // Delay merge until RequireJS base configuration is loaded
+            $this->additionalRequireJsConfig = array_merge_recursive($this->additionalRequireJsConfig, $configuration);
         }
-        $this->requireJsConfig = array_merge_recursive($this->requireJsConfig, $configuration);
     }
 
     /**
@@ -1471,37 +1513,59 @@ class PageRenderer implements SingletonInterface
     protected function getRequireJsLoader(): string
     {
         $html = '';
-        $backendRequest = TYPO3_REQUESTTYPE & TYPO3_REQUESTTYPE_BE;
         $backendUserLoggedIn = !empty($GLOBALS['BE_USER']->user['uid']);
 
-        // no backend request - basically frontend
-        if (!$backendRequest) {
+        if (!($GLOBALS['TYPO3_REQUEST']) instanceof ServerRequestInterface
+            || !ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend()
+        ) {
+            // no backend request - basically frontend
             $requireJsConfig = $this->getRequireJsConfig(static::REQUIREJS_SCOPE_CONFIG);
             $requireJsConfig['typo3BaseUrl'] = GeneralUtility::getIndpEnv('TYPO3_SITE_PATH') . '?eID=requirejs';
-        // backend request, but no backend user logged in
         } elseif (!$backendUserLoggedIn) {
+            // backend request, but no backend user logged in
             $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
             $requireJsConfig = $this->getRequireJsConfig(static::REQUIREJS_SCOPE_CONFIG);
             $requireJsConfig['typo3BaseUrl'] = (string)$uriBuilder->buildUriFromRoute('ajax_core_requirejs');
-        // backend request, having backend user logged in
         } else {
-            $requireJsConfig = array_replace_recursive(
+            // Backend request, having backend user logged in.
+            // Merge public and private require js configuration.
+            // Use array_merge for 'packages' definitions (scalar array indexes) and
+            // merge+replace for other, string array based configuration (like 'path' and 'shim').
+            $requireJsConfig = ArrayUtility::replaceAndAppendScalarValuesRecursive(
                 $this->publicRequireJsConfig,
                 $this->requireJsConfig
             );
         }
-
+        $requireJS = RequireJS::create(
+            $this->processJsFile($this->requireJsPath . 'require.js'),
+            $requireJsConfig
+        );
         // add (probably filtered) RequireJS configuration
-        $html .= GeneralUtility::wrapJS('var require = ' . json_encode($requireJsConfig)) . LF;
-        // directly after that, include the require.js file
-        $html .= '<script src="'
-            . $this->processJsFile($this->requireJsPath . 'require.js')
-            . '"></script>' . LF;
-
+        if ($this->getApplicationType() === 'BE') {
+            $html .= sprintf(
+                '<script src="%s"></script>' . "\n",
+                htmlspecialchars($requireJS->getUri())
+            );
+            // (using dedicated instance of JavaScriptRenderer)
+            $javaScriptRenderer = JavaScriptRenderer::create(
+                $this->getStreamlinedFileName('EXT:core/Resources/Public/JavaScript/JavaScriptHandler.js', true)
+            );
+            $javaScriptRenderer->loadRequireJS($requireJS);
+            $html .= $javaScriptRenderer->render();
+        } else {
+            $html .= GeneralUtility::wrapJS('var require = ' . json_encode($requireJS->getConfig())) . LF;
+            // directly after that, include the require.js file
+            $html .= sprintf(
+                '<script src="%s"></script>' . "\n",
+                htmlspecialchars($requireJS->getUri())
+            );
+        }
+        // use (anonymous require.js loader), e.g. used when not having a valid TYP3 backend user session
         if (!empty($requireJsConfig['typo3BaseUrl'])) {
             $html .= '<script src="'
-                . $this->processJsFile(
-                    'EXT:core/Resources/Public/JavaScript/requirejs-loader.js'
+                . $this->getStreamlinedFileName(
+                    'EXT:core/Resources/Public/JavaScript/requirejs-loader.js',
+                    true
                 )
                 . '"></script>' . LF;
         }
@@ -1519,7 +1583,7 @@ class PageRenderer implements SingletonInterface
     {
         return array_filter(
             $array,
-            function (string $key) use ($keys, $keep) {
+            static function (string $key) use ($keys, $keep) {
                 return in_array($key, $keys, true) === $keep;
             },
             ARRAY_FILTER_USE_KEY
@@ -1554,13 +1618,23 @@ class PageRenderer implements SingletonInterface
             $this->publicRequireJsConfig['paths'][$baseModuleName] = $this->requireJsConfig['paths'][$baseModuleName];
             unset($this->requireJsConfig['paths'][$baseModuleName]);
         }
-        // execute the main module, and load a possible callback function
-        $javaScriptCode = 'require([' . GeneralUtility::quoteJSvalue($mainModuleName) . ']';
-        if ($callBackFunction !== null) {
-            $inlineCodeKey .= sha1($callBackFunction);
-            $javaScriptCode .= ', ' . $callBackFunction;
+        if ($callBackFunction === null && $this->getApplicationType() === 'BE') {
+            $this->javaScriptRenderer->addJavaScriptModuleInstruction(
+                JavaScriptModuleInstruction::forRequireJS($mainModuleName)
+            );
+            return;
         }
-        $javaScriptCode .= ');';
+        // processing frontend application or having callback function
+        // @todo deprecate callback function for backend application in TYPO3 v12.0
+        if ($callBackFunction === null) {
+            // just load the main module
+            $inlineCodeKey = $mainModuleName;
+            $javaScriptCode = sprintf('require([%s]);', GeneralUtility::quoteJSvalue($mainModuleName));
+        } else {
+            // load main module and execute possible callback function
+            $inlineCodeKey = $mainModuleName . sha1($callBackFunction);
+            $javaScriptCode = sprintf('require([%s], %s);', GeneralUtility::quoteJSvalue($mainModuleName), $callBackFunction);
+        }
         $this->addJsInlineCode('RequireJS-Module-' . $inlineCodeKey, $javaScriptCode);
     }
 
@@ -1620,7 +1694,7 @@ class PageRenderer implements SingletonInterface
             $this->inlineLanguageLabelFiles[$index] = [
                 'fileRef' => $fileRef,
                 'selectionPrefix' => $selectionPrefix,
-                'stripFromSelectionName' => $stripFromSelectionName
+                'stripFromSelectionName' => $stripFromSelectionName,
             ];
         }
     }
@@ -1670,7 +1744,7 @@ class PageRenderer implements SingletonInterface
                 }
                 $a = array_merge((array)$a, $array);
             } else {
-                $this->inlineSettings[$namespace] = array_merge((array)$this->inlineSettings[$namespace], $array);
+                $this->inlineSettings[$namespace] = array_merge((array)($this->inlineSettings[$namespace] ?? []), $array);
             }
         } else {
             $this->inlineSettings = array_merge($this->inlineSettings, $array);
@@ -1693,22 +1767,19 @@ class PageRenderer implements SingletonInterface
     /*                                                   */
     /*****************************************************/
     /**
-     * Render the section (Header or Footer)
+     * Render the page
      *
-     * @param int $part Section which should be rendered: self::PART_COMPLETE, self::PART_HEADER or self::PART_FOOTER
-     * @return string Content of rendered section
+     * @return string Content of rendered page
      */
-    public function render($part = self::PART_COMPLETE)
+    public function render()
     {
         $this->prepareRendering();
         [$jsLibs, $jsFiles, $jsFooterFiles, $cssLibs, $cssFiles, $jsInline, $cssInline, $jsFooterInline, $jsFooterLibs] = $this->renderJavaScriptAndCss();
         $metaTags = implode(LF, array_merge($this->metaTags, $this->renderMetaTagsFromAPI()));
         $markerArray = $this->getPreparedMarkerArray($jsLibs, $jsFiles, $jsFooterFiles, $cssLibs, $cssFiles, $jsInline, $cssInline, $jsFooterInline, $jsFooterLibs, $metaTags);
-        $template = $this->getTemplateForPart($part);
+        $template = $this->getTemplate();
 
-        // The page renderer needs a full reset, even when only rendering one part of the page
-        // This means that you can only register footer files *after* the header has been already rendered.
-        // In case you render the footer part first, header files can only be added *after* the footer has been rendered
+        // The page renderer needs a full reset when the page was rendered
         $this->reset();
         $templateService = GeneralUtility::makeInstance(MarkerBasedTemplateService::class);
         return trim($templateService->substituteMarkerArray($template, $markerArray, '###|###'));
@@ -1738,13 +1809,13 @@ class PageRenderer implements SingletonInterface
      *
      * @param string $substituteHash The hash that is used for the placeholder markers
      * @internal
-     * @return string Content of rendered section
+     * @return string Content of rendered page
      */
     public function renderPageWithUncachedObjects($substituteHash)
     {
         $this->prepareRendering();
         $markerArray = $this->getPreparedMarkerArrayForPageWithUncachedObjects($substituteHash);
-        $template = $this->getTemplateForPart(self::PART_COMPLETE);
+        $template = $this->getTemplate();
         $templateService = GeneralUtility::makeInstance(MarkerBasedTemplateService::class);
         return trim($templateService->substituteMarkerArray($template, $markerArray, '###|###'));
     }
@@ -1776,7 +1847,7 @@ class PageRenderer implements SingletonInterface
             '<!-- ###FOOTERDATA' . $substituteHash . '### -->' => implode(LF, $this->footerData),
             '<!-- ###JS_LIBS_FOOTER' . $substituteHash . '### -->' => $jsFooterLibs,
             '<!-- ###JS_INCLUDE_FOOTER' . $substituteHash . '### -->' => $jsFooterFiles,
-            '<!-- ###JS_INLINE_FOOTER' . $substituteHash . '### -->' => $jsFooterInline
+            '<!-- ###JS_INLINE_FOOTER' . $substituteHash . '### -->' => $jsFooterInline,
         ];
         foreach ($markerArray as $placeHolder => $content) {
             $cachedPageContent = str_replace($placeHolder, $content, $cachedPageContent);
@@ -1889,9 +1960,9 @@ class PageRenderer implements SingletonInterface
             'JS_LIBS_FOOTER' => $jsFooterLibs,
             'JS_INCLUDE_FOOTER' => $jsFooterFiles,
             'JS_INLINE_FOOTER' => $jsFooterInline,
-            'BODY' => $this->bodyContent
+            'BODY' => $this->bodyContent,
         ];
-        $markerArray = array_map('trim', $markerArray);
+        $markerArray = array_map(static fn($item) => (trim((string)$item)), $markerArray);
         return $markerArray;
     }
 
@@ -1924,29 +1995,24 @@ class PageRenderer implements SingletonInterface
             'FOOTERDATA' => '<!-- ###FOOTERDATA' . $substituteHash . '### -->',
             'JS_LIBS_FOOTER' => '<!-- ###JS_LIBS_FOOTER' . $substituteHash . '### -->',
             'JS_INCLUDE_FOOTER' => '<!-- ###JS_INCLUDE_FOOTER' . $substituteHash . '### -->',
-            'JS_INLINE_FOOTER' => '<!-- ###JS_INLINE_FOOTER' . $substituteHash . '### -->'
+            'JS_INLINE_FOOTER' => '<!-- ###JS_INLINE_FOOTER' . $substituteHash . '### -->',
         ];
-        $markerArray = array_map('trim', $markerArray);
+        $markerArray = array_map(static fn($item) => (trim((string)$item)), $markerArray);
         return $markerArray;
     }
 
     /**
      * Reads the template file and returns the requested part as string
      *
-     * @param int $part
      * @return string
      */
-    protected function getTemplateForPart($part)
+    protected function getTemplate(): string
     {
         $templateFile = GeneralUtility::getFileAbsFileName($this->templateFile);
         if (is_file($templateFile)) {
             $template = (string)file_get_contents($templateFile);
             if ($this->removeLineBreaksFromTemplate) {
                 $template = strtr($template, [LF => '', CR => '']);
-            }
-            if ($part !== self::PART_COMPLETE) {
-                $templatePart = explode('###BODY###', $template);
-                $template = $templatePart[$part - 1];
             }
         } else {
             $template = '';
@@ -1970,23 +2036,33 @@ class PageRenderer implements SingletonInterface
         }
 
         $this->loadJavaScriptLanguageStrings();
-        if (TYPO3_MODE === 'BE') {
+        if ($this->getApplicationType() === 'BE') {
             $noBackendUserLoggedIn = empty($GLOBALS['BE_USER']->user['uid']);
             $this->addAjaxUrlsToInlineSettings($noBackendUserLoggedIn);
         }
-        $inlineSettings = '';
-        $languageLabels = $this->parseLanguageLabelsForJavaScript();
-        if (!empty($languageLabels)) {
-            $inlineSettings .= 'TYPO3.lang = ' . json_encode($languageLabels) . ';';
+        $assignments = array_filter([
+            'settings' => $this->inlineSettings,
+            'lang' => $this->parseLanguageLabelsForJavaScript(),
+        ]);
+        if ($assignments === []) {
+            return '';
         }
-        $inlineSettings .= $this->inlineSettings ? 'TYPO3.settings = ' . json_encode($this->inlineSettings) . ';' : '';
-
-        if ($inlineSettings !== '') {
-            // make sure the global TYPO3 is available
-            $inlineSettings = 'var TYPO3 = TYPO3 || {};' . CRLF . $inlineSettings;
-            $out .= $this->inlineJavascriptWrap[0] . $inlineSettings . $this->inlineJavascriptWrap[1];
+        if ($this->getApplicationType() === 'BE') {
+            $this->javaScriptRenderer->addGlobalAssignment(['TYPO3' => $assignments]);
+            $out .= $this->javaScriptRenderer->render();
+        } else {
+            $out .= sprintf(
+                "%svar TYPO3 = Object.assign(TYPO3 || {}, %s);\r\n%s",
+                $this->inlineJavascriptWrap[0],
+                // filter potential prototype pollution
+                sprintf(
+                    'Object.fromEntries(Object.entries(%s).filter((entry) => '
+                        . "!['__proto__', 'prototype', 'constructor'].includes(entry[0])))",
+                    json_encode($assignments)
+                ),
+                $this->inlineJavascriptWrap[1],
+            );
         }
-
         return $out;
     }
 
@@ -2057,12 +2133,9 @@ class PageRenderer implements SingletonInterface
     {
         $ajaxUrls = [];
         // Add the ajax-based routes
-        /** @var UriBuilder $uriBuilder */
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        /** @var Router $router */
         $router = GeneralUtility::makeInstance(Router::class);
-        $routes = $router->getRoutes();
-        foreach ($routes as $routeIdentifier => $route) {
+        foreach ($router->getRoutes() as $routeIdentifier => $route) {
             if ($publicRoutesOnly && $route->getOption('access') !== 'public') {
                 continue;
             }
@@ -2088,7 +2161,7 @@ class PageRenderer implements SingletonInterface
         if (!empty($this->cssLibs)) {
             foreach ($this->cssLibs as $file => $properties) {
                 $tag = $this->createCssTag($properties, $file);
-                if ($properties['forceOnTop']) {
+                if ($properties['forceOnTop'] ?? false) {
                     $cssFiles = $tag . $cssFiles;
                 } else {
                     $cssFiles .= $tag;
@@ -2109,7 +2182,7 @@ class PageRenderer implements SingletonInterface
         if (!empty($this->cssFiles)) {
             foreach ($this->cssFiles as $file => $properties) {
                 $tag = $this->createCssTag($properties, $file);
-                if ($properties['forceOnTop']) {
+                if ($properties['forceOnTop'] ?? false) {
                     $cssFiles = $tag . $cssFiles;
                 } else {
                     $cssFiles .= $tag;
@@ -2128,18 +2201,19 @@ class PageRenderer implements SingletonInterface
      */
     private function createCssTag(array $properties, string $file): string
     {
-        if (($properties['inline'] ?? false) && @is_file($file)) {
+        $includeInline = $properties['inline'] ?? false;
+        $file = $this->getStreamlinedFileName($file, !$includeInline);
+        if ($includeInline && @is_file($file)) {
             $tag = $this->createInlineCssTagFromFile($file, $properties);
         } else {
-            $href = $this->getStreamlinedFileName($file);
-            $tag = '<link rel="' . htmlspecialchars($properties['rel'])
-                . '" type="text/css" href="' . htmlspecialchars($href)
-                . '" media="' . htmlspecialchars($properties['media']) . '"'
+            $tag = '<link rel="' . htmlspecialchars($properties['rel'] ?? '')
+                . '" href="' . htmlspecialchars($file)
+                . '" media="' . htmlspecialchars($properties['media'] ?? '') . '"'
                 . (($properties['title'] ?? false) ? ' title="' . htmlspecialchars($properties['title']) . '"' : '')
                 . $this->endingSlash . '>';
         }
-        if ($properties['allWrap']) {
-            $wrapArr = explode($properties['splitChar'] ?: '|', $properties['allWrap'], 2);
+        if ($properties['allWrap'] ?? false) {
+            $wrapArr = explode(($properties['splitChar'] ?? false) ?: '|', $properties['allWrap'], 2);
             $tag = $wrapArr[0] . $tag . $wrapArr[1];
         }
         $tag .= LF;
@@ -2157,8 +2231,8 @@ class PageRenderer implements SingletonInterface
         $cssInline = '';
         if (!empty($this->cssInline)) {
             foreach ($this->cssInline as $name => $properties) {
-                $cssCode = '/*' . htmlspecialchars($name) . '*/' . LF . $properties['code'] . LF;
-                if ($properties['forceOnTop']) {
+                $cssCode = '/*' . htmlspecialchars($name) . '*/' . LF . ($properties['code'] ?? '') . LF;
+                if ($properties['forceOnTop'] ?? false) {
                     $cssInline = $cssCode . $cssInline;
                 } else {
                     $cssInline .= $cssCode;
@@ -2180,31 +2254,29 @@ class PageRenderer implements SingletonInterface
         $jsFooterLibs = '';
         if (!empty($this->jsLibs)) {
             foreach ($this->jsLibs as $properties) {
-                $properties['file'] = $this->getStreamlinedFileName($properties['file']);
-                $type = $properties['type'] ? ' type="' . htmlspecialchars($properties['type']) . '"' : '';
-                $async = $properties['async'] ? ' async="async"' : '';
-                $defer = $properties['defer'] ? ' defer="defer"' : '';
-                $nomodule = $properties['nomodule'] ? ' nomodule="nomodule"' : '';
-                $integrity = $properties['integrity'] ? ' integrity="' . htmlspecialchars($properties['integrity']) . '"' : '';
-                $crossorigin = $properties['crossorigin'] ? ' crossorigin="' . htmlspecialchars($properties['crossorigin']) . '"' : '';
+                $properties['file'] = $this->getStreamlinedFileName($properties['file'] ?? '');
+                $type = ($properties['type'] ?? false) ? ' type="' . htmlspecialchars($properties['type']) . '"' : '';
+                $async = ($properties['async'] ?? false) ? ' async="async"' : '';
+                $defer = ($properties['defer'] ?? false) ? ' defer="defer"' : '';
+                $nomodule = ($properties['nomodule'] ?? false) ? ' nomodule="nomodule"' : '';
+                $integrity = ($properties['integrity'] ?? false) ? ' integrity="' . htmlspecialchars($properties['integrity']) . '"' : '';
+                $crossorigin = ($properties['crossorigin'] ?? false) ? ' crossorigin="' . htmlspecialchars($properties['crossorigin']) . '"' : '';
                 $tag = '<script src="' . htmlspecialchars($properties['file']) . '"' . $type . $async . $defer . $integrity . $crossorigin . $nomodule . '></script>';
-                if ($properties['allWrap']) {
-                    $wrapArr = explode($properties['splitChar'] ?: '|', $properties['allWrap'], 2);
+                if ($properties['allWrap'] ?? false) {
+                    $wrapArr = explode(($properties['splitChar'] ?? false) ?: '|', $properties['allWrap'], 2);
                     $tag = $wrapArr[0] . $tag . $wrapArr[1];
                 }
                 $tag .= LF;
-                if ($properties['forceOnTop']) {
-                    if ($properties['section'] === self::PART_HEADER) {
+                if ($properties['forceOnTop'] ?? false) {
+                    if (($properties['section'] ?? 0) === self::PART_HEADER) {
                         $jsLibs = $tag . $jsLibs;
                     } else {
                         $jsFooterLibs = $tag . $jsFooterLibs;
                     }
+                } elseif (($properties['section'] ?? 0) === self::PART_HEADER) {
+                    $jsLibs .= $tag;
                 } else {
-                    if ($properties['section'] === self::PART_HEADER) {
-                        $jsLibs .= $tag;
-                    } else {
-                        $jsFooterLibs .= $tag;
-                    }
+                    $jsFooterLibs .= $tag;
                 }
             }
         }
@@ -2227,30 +2299,28 @@ class PageRenderer implements SingletonInterface
         if (!empty($this->jsFiles)) {
             foreach ($this->jsFiles as $file => $properties) {
                 $file = $this->getStreamlinedFileName($file);
-                $type = $properties['type'] ? ' type="' . htmlspecialchars($properties['type']) . '"' : '';
-                $async = $properties['async'] ? ' async="async"' : '';
+                $type = ($properties['type'] ?? false) ? ' type="' . htmlspecialchars($properties['type']) . '"' : '';
+                $async = ($properties['async'] ?? false) ? ' async="async"' : '';
                 $defer = ($properties['defer'] ?? false) ? ' defer="defer"' : '';
                 $nomodule = ($properties['nomodule'] ?? false) ? ' nomodule="nomodule"' : '';
                 $integrity = ($properties['integrity'] ?? false) ? ' integrity="' . htmlspecialchars($properties['integrity']) . '"' : '';
                 $crossorigin = ($properties['crossorigin'] ?? false) ? ' crossorigin="' . htmlspecialchars($properties['crossorigin']) . '"' : '';
                 $tag = '<script src="' . htmlspecialchars($file) . '"' . $type . $async . $defer . $integrity . $crossorigin . $nomodule . '></script>';
-                if ($properties['allWrap']) {
-                    $wrapArr = explode($properties['splitChar'] ?: '|', $properties['allWrap'], 2);
+                if ($properties['allWrap'] ?? false) {
+                    $wrapArr = explode(($properties['splitChar'] ?? false) ?: '|', $properties['allWrap'], 2);
                     $tag = $wrapArr[0] . $tag . $wrapArr[1];
                 }
                 $tag .= LF;
-                if ($properties['forceOnTop']) {
-                    if ($properties['section'] === self::PART_HEADER) {
+                if ($properties['forceOnTop'] ?? false) {
+                    if (($properties['section'] ?? 0) === self::PART_HEADER) {
                         $jsFiles = $tag . $jsFiles;
                     } else {
                         $jsFooterFiles = $tag . $jsFooterFiles;
                     }
+                } elseif (($properties['section'] ?? 0) === self::PART_HEADER) {
+                    $jsFiles .= $tag;
                 } else {
-                    if ($properties['section'] === self::PART_HEADER) {
-                        $jsFiles .= $tag;
-                    } else {
-                        $jsFooterFiles .= $tag;
-                    }
+                    $jsFooterFiles .= $tag;
                 }
             }
         }
@@ -2272,19 +2342,17 @@ class PageRenderer implements SingletonInterface
         $jsFooterInline = '';
         if (!empty($this->jsInline)) {
             foreach ($this->jsInline as $name => $properties) {
-                $jsCode = '/*' . htmlspecialchars($name) . '*/' . LF . $properties['code'] . LF;
-                if ($properties['forceOnTop']) {
-                    if ($properties['section'] === self::PART_HEADER) {
+                $jsCode = '/*' . htmlspecialchars($name) . '*/' . LF . ($properties['code'] ?? '') . LF;
+                if ($properties['forceOnTop'] ?? false) {
+                    if (($properties['section'] ?? 0) === self::PART_HEADER) {
                         $jsInline = $jsCode . $jsInline;
                     } else {
                         $jsFooterInline = $jsCode . $jsFooterInline;
                     }
+                } elseif (($properties['section'] ?? 0) === self::PART_HEADER) {
+                    $jsInline .= $jsCode;
                 } else {
-                    if ($properties['section'] === self::PART_HEADER) {
-                        $jsInline .= $jsCode;
-                    } else {
-                        $jsFooterInline .= $jsCode;
-                    }
+                    $jsFooterInline .= $jsCode;
                 }
             }
         }
@@ -2344,7 +2412,6 @@ class PageRenderer implements SingletonInterface
      */
     protected function readLLfile($fileRef)
     {
-        /** @var LocalizationFactory $languageFactory */
         $languageFactory = GeneralUtility::makeInstance(LocalizationFactory::class);
 
         if ($this->lang !== 'default') {
@@ -2396,16 +2463,16 @@ class PageRenderer implements SingletonInterface
     protected function doConcatenateJavaScript()
     {
         if ($this->concatenateJavascript) {
-            if (!empty($GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['jsConcatenateHandler'])) {
+            if (!empty($GLOBALS['TYPO3_CONF_VARS'][$this->getApplicationType()]['jsConcatenateHandler'])) {
                 // use external concatenation routine
                 $params = [
                     'jsLibs' => &$this->jsLibs,
                     'jsFiles' => &$this->jsFiles,
                     'jsFooterFiles' => &$this->jsFooterFiles,
                     'headerData' => &$this->headerData,
-                    'footerData' => &$this->footerData
+                    'footerData' => &$this->footerData,
                 ];
-                GeneralUtility::callUserFunction($GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['jsConcatenateHandler'], $params, $this);
+                GeneralUtility::callUserFunction($GLOBALS['TYPO3_CONF_VARS'][$this->getApplicationType()]['jsConcatenateHandler'], $params, $this);
             } else {
                 $this->jsLibs = $this->getCompressor()->concatenateJsFiles($this->jsLibs);
                 $this->jsFiles = $this->getCompressor()->concatenateJsFiles($this->jsFiles);
@@ -2420,15 +2487,15 @@ class PageRenderer implements SingletonInterface
     protected function doConcatenateCss()
     {
         if ($this->concatenateCss) {
-            if (!empty($GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['cssConcatenateHandler'])) {
+            if (!empty($GLOBALS['TYPO3_CONF_VARS'][$this->getApplicationType()]['cssConcatenateHandler'])) {
                 // use external concatenation routine
                 $params = [
                     'cssFiles' => &$this->cssFiles,
                     'cssLibs' => &$this->cssLibs,
                     'headerData' => &$this->headerData,
-                    'footerData' => &$this->footerData
+                    'footerData' => &$this->footerData,
                 ];
-                GeneralUtility::callUserFunction($GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['cssConcatenateHandler'], $params, $this);
+                GeneralUtility::callUserFunction($GLOBALS['TYPO3_CONF_VARS'][$this->getApplicationType()]['cssConcatenateHandler'], $params, $this);
             } else {
                 $this->cssLibs = $this->getCompressor()->concatenateCssFiles($this->cssLibs);
                 $this->cssFiles = $this->getCompressor()->concatenateCssFiles($this->cssFiles);
@@ -2451,16 +2518,16 @@ class PageRenderer implements SingletonInterface
     protected function doCompressCss()
     {
         if ($this->compressCss) {
-            if (!empty($GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['cssCompressHandler'])) {
+            if (!empty($GLOBALS['TYPO3_CONF_VARS'][$this->getApplicationType()]['cssCompressHandler'])) {
                 // Use external compression routine
                 $params = [
                     'cssInline' => &$this->cssInline,
                     'cssFiles' => &$this->cssFiles,
                     'cssLibs' => &$this->cssLibs,
                     'headerData' => &$this->headerData,
-                    'footerData' => &$this->footerData
+                    'footerData' => &$this->footerData,
                 ];
-                GeneralUtility::callUserFunction($GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['cssCompressHandler'], $params, $this);
+                GeneralUtility::callUserFunction($GLOBALS['TYPO3_CONF_VARS'][$this->getApplicationType()]['cssCompressHandler'], $params, $this);
             } else {
                 $this->cssLibs = $this->getCompressor()->compressCssFiles($this->cssLibs);
                 $this->cssFiles = $this->getCompressor()->compressCssFiles($this->cssFiles);
@@ -2474,7 +2541,7 @@ class PageRenderer implements SingletonInterface
     protected function doCompressJavaScript()
     {
         if ($this->compressJavascript) {
-            if (!empty($GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['jsCompressHandler'])) {
+            if (!empty($GLOBALS['TYPO3_CONF_VARS'][$this->getApplicationType()]['jsCompressHandler'])) {
                 // Use external compression routine
                 $params = [
                     'jsInline' => &$this->jsInline,
@@ -2483,20 +2550,14 @@ class PageRenderer implements SingletonInterface
                     'jsFiles' => &$this->jsFiles,
                     'jsFooterFiles' => &$this->jsFooterFiles,
                     'headerData' => &$this->headerData,
-                    'footerData' => &$this->footerData
+                    'footerData' => &$this->footerData,
                 ];
-                GeneralUtility::callUserFunction($GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['jsCompressHandler'], $params, $this);
+                GeneralUtility::callUserFunction($GLOBALS['TYPO3_CONF_VARS'][$this->getApplicationType()]['jsCompressHandler'], $params, $this);
             } else {
                 // Traverse the arrays, compress files
-                if (!empty($this->jsInline)) {
-                    foreach ($this->jsInline as $name => $properties) {
-                        if ($properties['compress']) {
-                            $error = '';
-                            $this->jsInline[$name]['code'] = GeneralUtility::minifyJavaScript($properties['code'], $error);
-                            if ($error) {
-                                $this->compressError .= 'Error with minify JS Inline Block "' . $name . '": ' . $error . LF;
-                            }
-                        }
+                foreach ($this->jsInline ?? [] as $name => $properties) {
+                    if ($properties['compress'] ?? false) {
+                        $this->jsInline[$name]['code'] = $this->getCompressor()->compressJavaScriptSource($properties['code'] ?? '');
                     }
                 }
                 $this->jsLibs = $this->getCompressor()->compressJsFiles($this->jsLibs);
@@ -2521,7 +2582,7 @@ class PageRenderer implements SingletonInterface
 
     /**
      * Processes a Javascript file dependent on the current context
-     *
+
      * Adds the version number for Frontend, compresses the file for Backend
      *
      * @param string $filename Filename
@@ -2532,7 +2593,7 @@ class PageRenderer implements SingletonInterface
         $filename = $this->getStreamlinedFileName($filename, false);
         if ($this->compressJavascript) {
             $filename = $this->getCompressor()->compressJsFile($filename);
-        } elseif (TYPO3_MODE === 'FE') {
+        } elseif ($this->getApplicationType() === 'FE') {
             $filename = GeneralUtility::createVersionNumberedFilename($filename);
         }
         return $this->getAbsoluteWebPath($filename);
@@ -2552,8 +2613,8 @@ class PageRenderer implements SingletonInterface
      */
     protected function getStreamlinedFileName($file, $prepareForOutput = true)
     {
-        if (strpos($file, 'EXT:') === 0) {
-            $file = GeneralUtility::getFileAbsFileName($file);
+        if (PathUtility::isExtensionPath($file)) {
+            $file = Environment::getPublicPath() . '/' . PathUtility::getPublicResourceWebPath($file, false);
             // as the path is now absolute, make it "relative" to the current script to stay compatible
             $file = PathUtility::getRelativePathTo($file) ?? '';
             $file = rtrim($file, '/');
@@ -2578,7 +2639,7 @@ class PageRenderer implements SingletonInterface
      */
     protected function getAbsoluteWebPath(string $file): string
     {
-        if (TYPO3_MODE === 'FE') {
+        if ($this->getApplicationType() === 'FE') {
             return $file;
         }
         return PathUtility::getAbsoluteWebPath($file);
@@ -2609,7 +2670,7 @@ class PageRenderer implements SingletonInterface
             'footerData' => &$this->footerData,
             'jsInline' => &$this->jsInline,
             'jsFooterInline' => &$this->jsFooterInline,
-            'cssInline' => &$this->cssInline
+            'cssInline' => &$this->cssInline,
         ];
         foreach ($hooks as $hook) {
             GeneralUtility::callUserFunction($hook, $params, $this);
@@ -2636,7 +2697,7 @@ class PageRenderer implements SingletonInterface
             'footerData' => &$this->footerData,
             'jsInline' => &$this->jsInline,
             'jsFooterInline' => &$this->jsFooterInline,
-            'cssInline' => &$this->cssInline
+            'cssInline' => &$this->cssInline,
         ];
         foreach ($hooks as $hook) {
             GeneralUtility::callUserFunction($hook, $params, $this);
@@ -2688,7 +2749,7 @@ class PageRenderer implements SingletonInterface
             'metaTags' => &$this->metaTags,
             'jsFooterInline' => &$jsFooterInline,
             'jsFooterLibs' => &$jsFooterLibs,
-            'bodyContent' => &$this->bodyContent
+            'bodyContent' => &$this->bodyContent,
         ];
         foreach ($hooks as $hook) {
             GeneralUtility::callUserFunction($hook, $params, $this);
@@ -2709,9 +2770,9 @@ class PageRenderer implements SingletonInterface
             return '';
         }
         $cssInlineFix = $this->getPathFixer()->fixRelativeUrlPaths($cssInline, '/' . PathUtility::dirname($file) . '/');
-        return '<style type="text/css"'
-            . ' media="' . htmlspecialchars($properties['media']) . '"'
-            . ($properties['title'] ? ' title="' . htmlspecialchars($properties['title']) . '"' : '')
+        return '<style'
+            . ' media="' . htmlspecialchars($properties['media'] ?? '') . '"'
+            . (($properties['title'] ?? false) ? ' title="' . htmlspecialchars($properties['title']) . '"' : '')
             . '>' . LF
             . '/*<![CDATA[*/' . LF . '<!-- ' . LF
             . $cssInlineFix
@@ -2721,5 +2782,22 @@ class PageRenderer implements SingletonInterface
     protected function getPathFixer(): RelativeCssPathFixer
     {
         return GeneralUtility::makeInstance(RelativeCssPathFixer::class);
+    }
+
+    /**
+     * String 'FE' if in FrontendApplication, 'BE' otherwise (also in CLI without request object)
+     *
+     * @internal
+     */
+    public function getApplicationType(): string
+    {
+        if (
+            ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface &&
+            ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
+        ) {
+            return 'FE';
+        }
+
+        return 'BE';
     }
 }

@@ -50,7 +50,7 @@ namespace TYPO3\CMS\Fluid\ViewHelpers\Form;
  *
  * ::
  *
- *    <f:form.checkbox property="interests" value="TYPO3" />
+ *    <f:form.checkbox property="interests" value="TYPO3" multiple="1" />
  *
  * Output::
  *
@@ -124,7 +124,7 @@ class CheckboxViewHelper extends AbstractFormFieldViewHelper
         } elseif ($multiple === true) {
             $nameAttribute .= '[]';
         } elseif ($propertyValue !== null) {
-            $checked = (boolean)$propertyValue === (boolean)$valueAttribute;
+            $checked = (bool)$propertyValue === (bool)$valueAttribute;
         }
 
         $this->registerFieldNameForFormTokenGeneration($nameAttribute);

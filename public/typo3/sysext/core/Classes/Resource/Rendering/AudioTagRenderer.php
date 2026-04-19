@@ -29,7 +29,7 @@ class AudioTagRenderer implements FileRendererInterface
      *
      * @var array
      */
-    protected $possibleMimeTypes = ['audio/mpeg', 'audio/wav', 'audio/ogg'];
+    protected $possibleMimeTypes = ['audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/ogg'];
 
     /**
      * Returns the priority of the renderer
@@ -68,7 +68,7 @@ class AudioTagRenderer implements FileRendererInterface
      */
     public function render(FileInterface $file, $width, $height, array $options = [], $usedPathsRelativeToCurrentScript = false)
     {
-
+        // TODO $usedPathsRelativeToCurrentScript here as well
         // If autoplay isn't set manually check if $file is a FileReference take autoplay from there
         if (!isset($options['autoplay']) && $file instanceof FileReference) {
             $autoplay = $file->getProperty('autoplay');
@@ -82,7 +82,7 @@ class AudioTagRenderer implements FileRendererInterface
             $additionalAttributes[] = GeneralUtility::implodeAttributes($options['additionalAttributes'], true, true);
         }
         if (isset($options['data']) && is_array($options['data'])) {
-            array_walk($options['data'], function (&$value, $key) {
+            array_walk($options['data'], static function (&$value, $key) {
                 $value = 'data-' . htmlspecialchars($key) . '="' . htmlspecialchars($value) . '"';
             });
             $additionalAttributes[] = implode(' ', $options['data']);
@@ -108,7 +108,7 @@ class AudioTagRenderer implements FileRendererInterface
         return sprintf(
             '<audio%s><source src="%s" type="%s"></audio>',
             empty($additionalAttributes) ? '' : ' ' . implode(' ', $additionalAttributes),
-            htmlspecialchars((string)$file->getPublicUrl($usedPathsRelativeToCurrentScript)),
+            htmlspecialchars((string)$file->getPublicUrl()),
             $file->getMimeType()
         );
     }

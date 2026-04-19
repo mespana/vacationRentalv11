@@ -31,10 +31,10 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class SimpleFileBackend extends AbstractBackend implements PhpCapableBackendInterface
 {
-    const SEPARATOR = '^';
-    const EXPIRYTIME_FORMAT = 'YmdHis';
-    const EXPIRYTIME_LENGTH = 14;
-    const DATASIZE_DIGITS = 10;
+    public const SEPARATOR = '^';
+    public const EXPIRYTIME_FORMAT = 'YmdHis';
+    public const EXPIRYTIME_LENGTH = 14;
+    public const DATASIZE_DIGITS = 10;
     /**
      * Directory where the files are stored
      *
@@ -116,7 +116,7 @@ class SimpleFileBackend extends AbstractBackend implements PhpCapableBackendInte
     {
         // Skip handling if directory is a stream resource
         // This is used by unit tests with vfs:// directories
-        if (strpos($cacheDirectory, '://')) {
+        if (PathUtility::hasProtocolAndScheme($cacheDirectory)) {
             $this->temporaryCacheDirectory = $cacheDirectory;
             return;
         }
@@ -144,7 +144,7 @@ class SimpleFileBackend extends AbstractBackend implements PhpCapableBackendInte
                 if ($basedir[strlen($basedir) - 1] !== '/') {
                     $basedir .= '/';
                 }
-                if (GeneralUtility::isFirstPartOfStr($cacheDirectory, $basedir)) {
+                if (str_starts_with($cacheDirectory, $basedir)) {
                     $documentRoot = $basedir;
                     $cacheDirectory = str_replace($basedir, '', $cacheDirectory);
                     $cacheDirectoryInBaseDir = true;
@@ -288,7 +288,11 @@ class SimpleFileBackend extends AbstractBackend implements PhpCapableBackendInte
         if ($entryIdentifier === '') {
             throw new \InvalidArgumentException('The specified entry identifier must not be empty.', 1334756961);
         }
-        return @unlink($this->cacheDirectory . $entryIdentifier . $this->cacheEntryFileExtension);
+        $file = $this->cacheDirectory . $entryIdentifier . $this->cacheEntryFileExtension;
+        if (file_exists($file)) {
+            return unlink($file);
+        }
+        return false;
     }
 
     /**
@@ -330,9 +334,7 @@ class SimpleFileBackend extends AbstractBackend implements PhpCapableBackendInte
     /**
      * Not necessary
      */
-    public function collectGarbage()
-    {
-    }
+    public function collectGarbage() {}
 
     /**
      * Tries to find the cache entry for the specified identifier.

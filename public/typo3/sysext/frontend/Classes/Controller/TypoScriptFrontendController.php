@@ -19,8 +19,11 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
+use Psr\Log\LogLevel;
 use TYPO3\CMS\Backend\FrontendBackendUserAuthentication;
 use TYPO3\CMS\Core\Cache\CacheManager;
+use TYPO3\CMS\Core\Cache\Frontend\AbstractFrontend;
+use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
 use TYPO3\CMS\Core\Charset\CharsetConverter;
 use TYPO3\CMS\Core\Charset\UnknownCharsetException;
 use TYPO3\CMS\Core\Compatibility\PublicPropertyDeprecationTrait;
@@ -30,7 +33,6 @@ use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\DateTimeAspect;
 use TYPO3\CMS\Core\Context\LanguageAspect;
 use TYPO3\CMS\Core\Context\LanguageAspectFactory;
-use TYPO3\CMS\Core\Context\TypoScriptAspect;
 use TYPO3\CMS\Core\Context\UserAspect;
 use TYPO3\CMS\Core\Context\VisibilityAspect;
 use TYPO3\CMS\Core\Context\WorkspaceAspect;
@@ -45,10 +47,14 @@ use TYPO3\CMS\Core\Error\Http\AbstractServerErrorException;
 use TYPO3\CMS\Core\Error\Http\PageNotFoundException;
 use TYPO3\CMS\Core\Error\Http\ShortcutTargetPageNotFoundException;
 use TYPO3\CMS\Core\Exception\Page\RootLineException;
+use TYPO3\CMS\Core\Exception\SiteNotFoundException;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Http\ImmediateResponseException;
+use TYPO3\CMS\Core\Http\NormalizedParams;
+use TYPO3\CMS\Core\Http\PropagateResponseException;
 use TYPO3\CMS\Core\Http\ServerRequestFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
-use TYPO3\CMS\Core\Localization\Locales;
+use TYPO3\CMS\Core\Localization\LanguageServiceFactory;
 use TYPO3\CMS\Core\Locking\Exception\LockAcquireWouldBlockException;
 use TYPO3\CMS\Core\Locking\LockFactory;
 use TYPO3\CMS\Core\Locking\LockingStrategyInterface;
@@ -56,12 +62,12 @@ use TYPO3\CMS\Core\Page\AssetCollector;
 use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\PageTitle\PageTitleProviderManager;
 use TYPO3\CMS\Core\Resource\Exception;
-use TYPO3\CMS\Core\Resource\StorageRepository;
 use TYPO3\CMS\Core\Routing\PageArguments;
-use TYPO3\CMS\Core\Site\Entity\Site;
 use TYPO3\CMS\Core\Site\Entity\SiteInterface;
 use TYPO3\CMS\Core\Site\Entity\SiteLanguage;
+use TYPO3\CMS\Core\Site\SiteFinder;
 use TYPO3\CMS\Core\TimeTracker\TimeTracker;
+use TYPO3\CMS\Core\Type\Bitmask\PageTranslationVisibility;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\TypoScript\Parser\TypoScriptParser;
 use TYPO3\CMS\Core\TypoScript\TemplateService;
@@ -98,18 +104,16 @@ class TypoScriptFrontendController implements LoggerAwareInterface
 {
     use LoggerAwareTrait;
     use PublicPropertyDeprecationTrait;
-
     /**
-     * @var string[]
+     * List previously publicly accessible variables
      */
-    private $deprecatedPublicProperties = [
-        'imagesOnPage' => 'Using TSFE->imagesOnPage is deprecated and will no longer work with TYPO3 v11.0. Use AssetCollector()->getMedia() instead.',
-        'lastImageInfo' => 'Using TSFE->lastImageInfo is deprecated and will no longer work with TYPO3 v11.0.'
+    private array $deprecatedPublicProperties = [
+        'ATagParams' => 'Using ATagParams will not be possible anymore in TYPO3 v12.0. Use TSFE->config[config][ATagParams] instead.',
     ];
 
     /**
      * The page id (int)
-     * @var string
+     * @var string|int
      */
     public $id = '';
 
@@ -120,7 +124,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     public $type = '';
 
     /**
-     * @var Site
+     * @var SiteInterface
      */
     protected $site;
 
@@ -128,14 +132,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @var SiteLanguage
      */
     protected $language;
-
-    /**
-     * The submitted cHash
-     * @var string
-     * @internal
-     * @deprecated will be removed in TYPO3 v11.0. don't use it anymore, as this is now within the PageArguments property.
-     */
-    protected $cHash = '';
 
     /**
      * @var PageArguments
@@ -203,14 +199,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     public $pageNotFound = 0;
 
     /**
-     * Domain start page
-     * @var int
-     * @internal
-     * @deprecated will be removed in TYPO3 v11.0. don't use it anymore, as this is now within the Site. see $this->site->getRootPageId()
-     */
-    protected $domainStartPage = 0;
-
-    /**
      * Array containing a history of why a requested page was not accessible.
      * @var array
      */
@@ -225,9 +213,9 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     /**
      * The frontend user
      *
-     * @var FrontendUserAuthentication|string
+     * @var FrontendUserAuthentication
      */
-    public $fe_user = '';
+    public $fe_user;
 
     /**
      * Shows whether logins are allowed in branch
@@ -241,16 +229,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @internal
      */
     protected $loginAllowedInBranch_mode = '';
-
-    /**
-     * Flag indication that preview is active. This is based on the login of a
-     * backend user and whether the backend user has read access to the current
-     * page.
-     * @var int
-     * @internal
-     * @deprecated will be removed in TYPO3 v11.0. don't use it anymore, as this is now within PreviewAspect
-     */
-    protected $fePreview = 0;
 
     /**
      * Value that contains the simulated usergroup if any
@@ -346,21 +324,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     protected $no_cacheBeforePageGen = false;
 
     /**
-     * Passed to TypoScript template class and tells it to force template rendering
-     * @var bool
-     * @deprecated
-     */
-    private $forceTemplateParsing = false;
-
-    /**
-     * The array which cHash_calc is based on, see PageArgumentValidator class.
-     * @var array
-     * @internal
-     * @deprecated will be removed in TYPO3 v11.0. don't use it anymore, see getRelevantParametersForCachingFromPageArguments()
-     */
-    protected $cHash_array = [];
-
-    /**
      * May be set to the pagesTSconfig
      * @var array|string
      * @internal
@@ -387,42 +350,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @var array
      */
     public $additionalFooterData = [];
-
-    /**
-     * Used to accumulate additional JavaScript-code. Works like
-     * additionalHeaderData. Reserved keys at 'openPic' and 'mouseOver'
-     *
-     * @var array
-     * @internal only used by TYPO3 Core, use AssetCollector or PageRenderer to add JavaScript
-     */
-    public $additionalJavaScript = [];
-
-    /**
-     * Used to accumulate additional Style code. Works like additionalHeaderData.
-     *
-     * @var array
-     * @internal only used by TYPO3 Core, use AssetCollector or PageRenderer to add CSS
-     */
-    public $additionalCSS = [];
-
-    /**
-     * @var string
-     * @internal only used by TYPO3 Core, use AssetCollector or PageRenderer to add inline JavaScript
-     */
-    public $JSCode;
-
-    /**
-     * @var string
-     * @internal only used by TYPO3 Core, use AssetCollector or PageRenderer to add inline JavaScript
-     */
-    public $inlineJS;
-
-    /**
-     * Used to accumulate DHTML-layers.
-     * @var string
-     * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11, use custom USER_INT objects instead.
-     */
-    public $divSection = '';
 
     /**
      * Default internal target
@@ -457,8 +384,9 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     /**
      * <A>-tag parameters
      * @var string
+     * @deprecated will be removed in TYPO3 v12.0. Use TSFE->config[config][ATagParams] directly.
      */
-    public $ATagParams = '';
+    protected $ATagParams = '';
 
     /**
      * Search word regex, calculated if there has been search-words send. This is
@@ -489,6 +417,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * If set, edit icons are rendered aside content records. Must be set only if
      * the ->beUserLogin flag is set and set_no_cache() must be called as well.
      * @var string
+     * @deprecated since v11, will be removed with v12. Drop together with editPanel removal.
      */
     public $displayEditIcons = '';
 
@@ -497,15 +426,9 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * set only if the ->beUserLogin flag is set and set_no_cache() must be called as
      * well.
      * @var string
+     * @deprecated since v11, will be removed with v12. Drop together with editIcons removal.
      */
     public $displayFieldEditIcons = '';
-
-    /**
-     * Is set to the iso code of the current language
-     * @var string
-     * @deprecated will be removed in TYPO3 v11.0. don't use it anymore, as this is now within SiteLanguage->getTwoLetterIsoCode()
-     */
-    protected $sys_language_isocode = '';
 
     /**
      * 'Global' Storage for various applications. Keys should be 'tx_'.extKey for
@@ -530,6 +453,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * Checking that the function is not called eternally. This is done by
      * interrupting at a depth of 50
      * @var int
+     * @deprecated since v11, will be removed in v12.
      */
     public $cObjectDepthCounter = 50;
 
@@ -555,22 +479,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @var array
      */
     public $accessKey = [];
-
-    /**
-     * Numerical array where image filenames are added if they are referenced in the
-     * rendered document. This includes only TYPO3 generated/inserted images.
-     * @var array
-     * @deprecated
-     */
-    private $imagesOnPage = [];
-
-    /**
-     * Is set in ContentObjectRenderer->cImage() function to the info-array of the
-     * most recent rendered image. The information is used in ImageTextContentObject
-     * @var array
-     * @deprecated
-     */
-    private $lastImageInfo = [];
 
     /**
      * Used to generate page-unique keys. Point is that uniqid() functions is very
@@ -614,6 +522,12 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     public $content = '';
 
     /**
+     * Info-array of the last resulting image resource of content object
+     * IMG_RESOURCE (if any), containing width, height and so on.
+     */
+    public ?array $lastImgResourceInfo = null;
+
+    /**
      * Output charset of the websites content. This is the charset found in the
      * header, meta tag etc. If different than utf-8 a conversion
      * happens before output to browser. Defaults to utf-8.
@@ -642,7 +556,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * The page cache object, use this to save pages to the cache and to
      * retrieve them again
      *
-     * @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface
+     * @var FrontendInterface
      */
     protected $pageCache;
 
@@ -688,42 +602,33 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     protected $context;
 
     /**
+     * If debug mode is enabled, this contains the information if a page is fetched from cache,
+     * and sent as HTTP Response Header.
+     */
+    protected string $debugInformationHeader = '';
+
+    /**
      * Since TYPO3 v10.0, TSFE is composed out of
      *  - Context
      *  - Site
      *  - SiteLanguage
      *  - PageArguments (containing ID, Type, cHash and MP arguments)
      *
-     * With TYPO3 v11, they will become mandatory and the method arguments will become strongly typed.
-     * For TYPO3 v10 this is built in a way to ensure maximum compatibility.
-     *
      * Also sets a unique string (->uniqueString) for this script instance; A md5 hash of the microtime()
      *
-     * @param Context|array|null $context the Context object to work on, previously defined to set TYPO3_CONF_VARS
-     * @param mixed|SiteInterface $siteOrId The resolved site to work on, previously this was the value of GeneralUtility::_GP('id')
-     * @param SiteLanguage|int|string $siteLanguageOrType The resolved language to work on, previously the value of GeneralUtility::_GP('type')
-     * @param bool|string|PageArguments|null $pageArguments The PageArguments object containing ID, type and GET parameters, previously unused or the value of GeneralUtility::_GP('no_cache')
-     * @param string|FrontendUserAuthentication|null $cHashOrFrontendUser FrontendUserAuthentication object, previously the value of GeneralUtility::_GP('cHash'), use the PageArguments object instead, will be removed in TYPO3 v11.0
-     * @param string|null $_2 previously was used to define the jumpURL, use the PageArguments object instead, will be removed in TYPO3 v11.0
-     * @param string|null $MP The value of GeneralUtility::_GP('MP'), use the PageArguments object instead, will be removed in TYPO3 v11.0
+     * @param Context $context the Context object to work with
+     * @param SiteInterface $site The resolved site to work with
+     * @param SiteLanguage $siteLanguage The resolved language to work with
+     * @param PageArguments $pageArguments The PageArguments object containing Page ID, type and GET parameters
+     * @param FrontendUserAuthentication $frontendUser a FrontendUserAuthentication object
      */
-    public function __construct($context = null, $siteOrId = null, $siteLanguageOrType = null, $pageArguments = null, $cHashOrFrontendUser = null, $_2 = null, $MP = null)
+    public function __construct(Context $context, SiteInterface $site, SiteLanguage $siteLanguage, PageArguments $pageArguments, FrontendUserAuthentication $frontendUser)
     {
-        $this->initializeContextWithGlobalFallback($context);
-
-        // Fetch the request for fetching data (site/language/pageArguments) for compatibility reasons, not needed
-        // in TYPO3 v11.0 anymore.
-        /** @var ServerRequestInterface $request */
-        $request = $GLOBALS['TYPO3_REQUEST'] ?? ServerRequestFactory::fromGlobals();
-
-        $this->initializeSiteWithCompatibility($siteOrId, $request);
-        $this->initializeSiteLanguageWithCompatibility($siteLanguageOrType, $request);
-        $pageArguments = $this->buildPageArgumentsWithFallback($pageArguments, $request);
-        $pageArguments = $this->initializeFrontendUserOrUpdateCHashArgument($cHashOrFrontendUser, $pageArguments);
-        $pageArguments = $this->initializeLegacyMountPointArgument($MP, $pageArguments);
-
+        $this->initializeContext($context);
+        $this->site = $site;
+        $this->language = $siteLanguage;
         $this->setPageArguments($pageArguments);
-
+        $this->fe_user = $frontendUser;
         $this->uniqueString = md5(microtime());
         $this->initPageRenderer();
         $this->initCaches();
@@ -731,153 +636,12 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         $this->setOutputLanguage();
     }
 
-    /**
-     * Various initialize methods used for fallback, which can be simplified in TYPO3 v11.0
-     */
-    /**
-     * Used to set $this->context. The first argument was $GLOBALS[TYPO3_CONF_VARS] (array) until TYPO3 v8,
-     * so no type hint possible.
-     *
-     * @param Context|array|null $context
-     */
-    private function initializeContextWithGlobalFallback($context): void
+    private function initializeContext(Context $context): void
     {
-        if ($context instanceof Context) {
-            $this->context = $context;
-        } else {
-            // Use the global context for now
-            trigger_error('TypoScriptFrontendController requires a context object as first constructor argument in TYPO3 v11.0, now falling back to the global Context. This fallback layer will be removed in TYPO3 v11.0', E_USER_DEPRECATED);
-            $this->context = GeneralUtility::makeInstance(Context::class);
-        }
+        $this->context = $context;
         if (!$this->context->hasAspect('frontend.preview')) {
             $this->context->setAspect('frontend.preview', GeneralUtility::makeInstance(PreviewAspect::class));
         }
-    }
-
-    /**
-     * Second argument of the constructor. Until TYPO3 v10, this was the Page ID (int/string) but since TYPO3 v10.0
-     * this can also be a SiteInterface object, which will be mandatory in TYPO3 v11.0. If no Site object is given,
-     * this is fetched from the given request object.
-     *
-     * @param SiteInterface|int|string $siteOrId
-     * @param ServerRequestInterface $request
-     */
-    private function initializeSiteWithCompatibility($siteOrId, ServerRequestInterface $request): void
-    {
-        if ($siteOrId instanceof SiteInterface) {
-            $this->site = $siteOrId;
-        } else {
-            trigger_error('TypoScriptFrontendController should evaluate the parameter "id" by the PageArguments object, not by a separate constructor argument. This functionality will be removed in TYPO3 v11.0', E_USER_DEPRECATED);
-            $this->id = $siteOrId;
-            if ($request->getAttribute('site') instanceof SiteInterface) {
-                $this->site = $request->getAttribute('site');
-            } else {
-                throw new \InvalidArgumentException('TypoScriptFrontendController must be constructed with a valid Site object or a resolved site in the current request as fallback. None given.', 1561583122);
-            }
-        }
-    }
-
-    /**
-     * Until TYPO3 v10.0, the third argument of the constructor was given from GET/POST "type" to define the page type
-     * Since TYPO3 v10.0, this argument is requested to be of type SiteLanguage, which will be mandatory in TYPO3 v11.0.
-     * If no SiteLanguage object is given, this is fetched from the given request object.
-     *
-     * @param SiteLanguage|int|string|null $siteLanguageOrType
-     * @param ServerRequestInterface $request
-     */
-    private function initializeSiteLanguageWithCompatibility($siteLanguageOrType, ServerRequestInterface $request): void
-    {
-        if ($siteLanguageOrType instanceof SiteLanguage) {
-            $this->language = $siteLanguageOrType;
-        } else {
-            trigger_error('TypoScriptFrontendController should evaluate the parameter "type" by the PageArguments object, not by a separate constructor argument. This functionality will be removed in TYPO3 v11.0', E_USER_DEPRECATED);
-            $this->type = (int)$siteLanguageOrType;
-            if ($request->getAttribute('language') instanceof SiteLanguage) {
-                $this->language = $request->getAttribute('language');
-            } else {
-                throw new \InvalidArgumentException('TypoScriptFrontendController must be constructed with a valid SiteLanguage object or a resolved site in the current request as fallback. None given.', 1561583127);
-            }
-        }
-    }
-
-    /**
-     * Since TYPO3 v10.0, the fourth constructor argument should be of type PageArguments. However, until TYPO3 v8,
-     * this was the GET/POST parameter "no_cache". If no PageArguments object is given, the given request is checked
-     * for the PageArguments.
-     *
-     * @param bool|string|PageArguments|null $pageArguments
-     * @param ServerRequestInterface $request
-     * @return PageArguments
-     */
-    private function buildPageArgumentsWithFallback($pageArguments, ServerRequestInterface $request): PageArguments
-    {
-        if ($pageArguments instanceof PageArguments) {
-            return $pageArguments;
-        }
-        if ($request->getAttribute('routing') instanceof PageArguments) {
-            return $request->getAttribute('routing');
-        }
-        trigger_error('TypoScriptFrontendController must be constructed with a valid PageArguments object or a resolved page argument in the current request as fallback. None given.', E_USER_DEPRECATED);
-        $queryParams = $request->getQueryParams();
-        $pageId = $this->id ?: ($queryParams['id'] ?? $request->getParsedBody()['id'] ?? 0);
-        $pageType = $this->type ?: ($queryParams['type'] ?? $request->getParsedBody()['type'] ?? 0);
-        return new PageArguments((int)$pageId, (string)$pageType, [], $queryParams);
-    }
-
-    /**
-     * Since TYPO3 v10.0, the fifth constructor argument is expected to to be of Type FrontendUserAuthentication.
-     * However, up until TYPO3 v9.5 this argument was used to define the "cHash" GET/POST parameter. In order to
-     * ensure maximum compatibility, a deprecation is triggered if an old argument is still used, and PageArguments
-     * are updated accordingly, and returned.
-     *
-     * @param string|FrontendUserAuthentication|null $cHashOrFrontendUser
-     * @param PageArguments $pageArguments
-     * @return PageArguments
-     */
-    private function initializeFrontendUserOrUpdateCHashArgument($cHashOrFrontendUser, PageArguments $pageArguments): PageArguments
-    {
-        if ($cHashOrFrontendUser === null) {
-            return $pageArguments;
-        }
-        if ($cHashOrFrontendUser instanceof FrontendUserAuthentication) {
-            $this->fe_user = $cHashOrFrontendUser;
-            return $pageArguments;
-        }
-        trigger_error('TypoScriptFrontendController should evaluate the parameter "cHash" by the PageArguments object, not by a separate constructor argument. This functionality will be removed in TYPO3 v11.0', E_USER_DEPRECATED);
-        return new PageArguments(
-            $pageArguments->getPageId(),
-            $pageArguments->getPageType(),
-            $pageArguments->getRouteArguments(),
-            array_replace_recursive($pageArguments->getStaticArguments(), ['cHash' => $cHashOrFrontendUser]),
-            $pageArguments->getDynamicArguments()
-        );
-    }
-
-    /**
-     * Since TYPO3 v10.0 the seventh constructor argument is not needed anymore, as all data is already provided by
-     * the given PageArguments object. However, if a specific MP parameter is given anyways, the PageArguments object
-     * is updated and returned.
-     *
-     * @param string|null $MP
-     * @param PageArguments $pageArguments
-     * @return PageArguments
-     */
-    private function initializeLegacyMountPointArgument(?string $MP, PageArguments $pageArguments): PageArguments
-    {
-        if ($MP === null) {
-            return $pageArguments;
-        }
-        trigger_error('TypoScriptFrontendController should evaluate the MountPoint Parameter "MP" by the PageArguments object, not by a separate constructor argument. This functionality will be removed in TYPO3 v11.0', E_USER_DEPRECATED);
-        if (!$GLOBALS['TYPO3_CONF_VARS']['FE']['enable_mount_pids']) {
-            return $pageArguments;
-        }
-        return new PageArguments(
-            $pageArguments->getPageId(),
-            $pageArguments->getPageType(),
-            $pageArguments->getRouteArguments(),
-            array_replace_recursive($pageArguments->getStaticArguments(), ['MP' => $MP]),
-            $pageArguments->getDynamicArguments()
-        );
     }
 
     /**
@@ -899,7 +663,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
 
     /**
      * @param string $contentType
-     * @internal Should only be used by TYPO3 core for now
+     * @internal Must only be used by TYPO3 core
      */
     public function setContentType($contentType)
     {
@@ -925,45 +689,8 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      */
     public function initUserGroups()
     {
-        $userGroups = [0];
-        // This affects the hidden-flag selecting the fe_groups for the user!
-        $this->fe_user->showHiddenRecords = $this->context->getPropertyFromAspect('visibility', 'includeHiddenContent', false);
-        // no matter if we have an active user we try to fetch matching groups which can be set without an user (simulation for instance!)
-        $this->fe_user->fetchGroupData();
-        $isUserAndGroupSet = is_array($this->fe_user->user) && !empty($this->fe_user->groupData['uid']);
-        if ($isUserAndGroupSet) {
-            // group -2 is not an existing group, but denotes a 'default' group when a user IS logged in.
-            // This is used to let elements be shown for all logged in users!
-            $userGroups[] = -2;
-            $groupsFromUserRecord = $this->fe_user->groupData['uid'];
-        } else {
-            // group -1 is not an existing group, but denotes a 'default' group when not logged in.
-            // This is used to let elements be hidden, when a user is logged in!
-            $userGroups[] = -1;
-            if ($this->loginAllowedInBranch) {
-                // For cases where logins are not banned from a branch usergroups can be set based on IP masks so we should add the usergroups uids.
-                $groupsFromUserRecord = $this->fe_user->groupData['uid'];
-            } else {
-                // Set to blank since we will NOT risk any groups being set when no logins are allowed!
-                $groupsFromUserRecord = [];
-            }
-        }
-        // Clean up.
-        // Make unique and sort the groups
-        $groupsFromUserRecord = array_unique($groupsFromUserRecord);
-        if (!empty($groupsFromUserRecord) && !$this->loginAllowedInBranch_mode) {
-            sort($groupsFromUserRecord);
-            $userGroups = array_merge($userGroups, array_map('intval', $groupsFromUserRecord));
-        }
-
-        $this->context->setAspect('frontend.user', GeneralUtility::makeInstance(UserAspect::class, $this->fe_user ?: null, $userGroups));
-
-        // For every 60 seconds the is_online timestamp for a logged-in user is updated
-        if ($isUserAndGroupSet) {
-            $this->fe_user->updateOnlineTimestamp();
-        }
-
-        $this->logger->debug('Valid usergroups for TSFE: ' . implode(',', $userGroups));
+        $userAspect = $this->fe_user->createUserAspect((bool)$this->loginAllowedInBranch);
+        $this->context->setAspect('frontend.user', $userAspect);
     }
 
     /**
@@ -1012,7 +739,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      *
      * @param ServerRequestInterface|null $request
      */
-    public function determineId(ServerRequestInterface $request = null)
+    public function determineId(?ServerRequestInterface $request = null)
     {
         $request = $request ?? $GLOBALS['TYPO3_REQUEST'] ?? ServerRequestFactory::fromGlobals();
         // Call pre processing function for id determination
@@ -1031,6 +758,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         $this->fetch_the_id($request);
         // Check if backend user has read access to this page. If not, recalculate the id.
         if ($this->isBackendUserLoggedIn() && $isPreview && !$this->getBackendUser()->doesUserHaveAccess($this->page, Permission::PAGE_SHOW)) {
+            $this->unsetBackendUser();
             // Resetting
             $this->clear_preview();
             $this->fe_user->user[$this->fe_user->usergroup_column] = $originalFrontendUserGroups;
@@ -1041,15 +769,12 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         $this->loginAllowedInBranch = $this->checkIfLoginAllowedInBranch();
         // Logins are not allowed, but there is a login, so will we run this.
         if (!$this->loginAllowedInBranch && $this->isUserOrGroupSet()) {
+            // Clear out user, and the group will be re-set in >initUserGroups() due to
+            // $this->loginAllowedInBranch = false
             if ($this->loginAllowedInBranch_mode === 'all') {
-                // Clear out user and group:
                 $this->fe_user->hideActiveLogin();
-                $userGroups = [0, -1];
-            } else {
-                $userGroups = [0, -2];
             }
-            $this->context->setAspect('frontend.user', GeneralUtility::makeInstance(UserAspect::class, $this->fe_user ?: null, $userGroups));
-            // Fetching the id again, now with the preview settings reset.
+            // Fetching the id again, now with the preview settings reset and respecting $this->loginAllowedInBranch = false
             $this->fetch_the_id($request);
         }
         // Final cleaning.
@@ -1057,11 +782,21 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         $this->id = ($this->contentPid = (int)$this->id);
         // Make sure it's an integer
         $this->type = (int)$this->type;
+        // Setting language and fetch translated page
+        $this->settingLanguage($request);
         // Call post processing function for id determination:
         $_params = ['pObj' => &$this];
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['determineId-PostProc'] ?? [] as $_funcRef) {
             GeneralUtility::callUserFunction($_funcRef, $_params, $this);
         }
+    }
+
+    protected function unsetBackendUser(): void
+    {
+        // Register an empty backend user as aspect
+        unset($GLOBALS['BE_USER']);
+        $this->context->setAspect('backend.user', GeneralUtility::makeInstance(UserAspect::class));
+        $this->context->setAspect('workspace', GeneralUtility::makeInstance(WorkspaceAspect::class));
     }
 
     /**
@@ -1121,7 +856,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             ->select('uid', 'hidden', 'starttime', 'endtime')
             ->from('pages')
             ->where(
-                $queryBuilder->expr()->gte('pid', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                $queryBuilder->expr()->gte('pid', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT))
             )
             ->setMaxResults(1);
 
@@ -1131,7 +866,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             $languagesToCheck = array_merge([$this->language->getLanguageId()], $this->language->getFallbackLanguageIds());
             // Check for the language and all its fallbacks
             $constraint = $queryBuilder->expr()->andX(
-                $queryBuilder->expr()->eq('l10n_parent', $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)),
+                $queryBuilder->expr()->eq('l10n_parent', $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)),
                 $queryBuilder->expr()->in('sys_language_uid', $queryBuilder->createNamedParameter(array_filter($languagesToCheck), Connection::PARAM_INT_ARRAY))
             );
             // If the fallback language Ids also contains the default language, this needs to be considered
@@ -1140,7 +875,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                     $constraint,
                     // Ensure to also fetch the default record
                     $queryBuilder->expr()->andX(
-                        $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)),
+                        $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)),
                         $queryBuilder->expr()->in('sys_language_uid', 0)
                     )
                 );
@@ -1148,11 +883,11 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             // Ensure that the translated records are shown first (maxResults is set to 1)
             $queryBuilder->orderBy('sys_language_uid', 'DESC');
         } else {
-            $constraint = $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT));
+            $constraint = $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT));
         }
         $queryBuilder->andWhere($constraint);
 
-        $page = $queryBuilder->execute()->fetch();
+        $page = $queryBuilder->executeQuery()->fetchAssociative();
 
         if ($this->whichWorkspace() > 0) {
             // Fetch overlay of page if in workspace and check if it is hidden
@@ -1228,7 +963,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @internal
      * @param ServerRequestInterface|null $request
      */
-    public function fetch_the_id(ServerRequestInterface $request = null)
+    protected function fetch_the_id(?ServerRequestInterface $request = null)
     {
         $request = $request ?? $GLOBALS['TYPO3_REQUEST'] ?? ServerRequestFactory::fromGlobals();
         $timeTracker = $this->getTimeTracker();
@@ -1288,7 +1023,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                         $this->getPageAccessFailureReasons()
                     );
             }
-            throw new ImmediateResponseException($response, 1533931329);
+            throw new PropagateResponseException($response, 1533931329);
         }
 
         $this->setRegisterValueForSysLastChanged($this->page);
@@ -1358,6 +1093,22 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                 if (!empty($hiddenField) && !$includeHiddenPages) {
                     // Page is "hidden" => 404 (deliberately done in default language, as this cascades to language overlays)
                     $rawPageRecord = $this->sys_page->getPage_noCheck($this->id);
+
+                    // If page record could not be resolved throw exception
+                    if ($rawPageRecord === []) {
+                        $message = 'The requested page does not exist!';
+                        try {
+                            $response = GeneralUtility::makeInstance(ErrorController::class)->pageNotFoundAction(
+                                $request,
+                                $message,
+                                $this->getPageAccessFailureReasons(PageAccessFailureReasons::PAGE_NOT_FOUND)
+                            );
+                            throw new PropagateResponseException($response, 1674144383);
+                        } catch (PageNotFoundException $e) {
+                            throw new PageNotFoundException($message, 1674539331);
+                        }
+                    }
+
                     $requestedPageIsHidden = (bool)$rawPageRecord[$hiddenField];
                 }
 
@@ -1392,14 +1143,15 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                         $message,
                         $this->getPageAccessFailureReasons(PageAccessFailureReasons::PAGE_NOT_FOUND)
                     );
-                    throw new ImmediateResponseException($response, 1533931330);
+                    throw new PropagateResponseException($response, 1533931330);
                 } catch (PageNotFoundException $e) {
                     throw new PageNotFoundException($message, 1301648780);
                 }
             }
         }
         // Spacer and sysfolders is not accessible in frontend
-        $isSpacerOrSysfolder = $this->page['doktype'] == PageRepository::DOKTYPE_SPACER || $this->page['doktype'] == PageRepository::DOKTYPE_SYSFOLDER;
+        $pageDoktype = (int)($this->page['doktype'] ?? 0);
+        $isSpacerOrSysfolder = $pageDoktype === PageRepository::DOKTYPE_SPACER || $pageDoktype === PageRepository::DOKTYPE_SYSFOLDER;
         // Page itself is not accessible, but the parent page is a spacer/sysfolder
         if ($isSpacerOrSysfolder && !empty($requestedPageRowWithoutGroupCheck)) {
             try {
@@ -1408,7 +1160,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                     'Subsection was found and not accessible',
                     $this->getPageAccessFailureReasons(PageAccessFailureReasons::ACCESS_DENIED_SUBSECTION_NOT_RESOLVED)
                 );
-                throw new ImmediateResponseException($response, 1633171038);
+                throw new PropagateResponseException($response, 1633171038);
             } catch (PageNotFoundException $e) {
                 throw new PageNotFoundException('Subsection was found and not accessible', 1633171172);
             }
@@ -1422,27 +1174,28 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                     $message,
                     $this->getPageAccessFailureReasons(PageAccessFailureReasons::ACCESS_DENIED_INVALID_PAGETYPE)
                 );
-                throw new ImmediateResponseException($response, 1533931343);
+                throw new PropagateResponseException($response, 1533931343);
             } catch (PageNotFoundException $e) {
                 throw new PageNotFoundException($message, 1301648781);
             }
         }
         // Is the ID a link to another page??
-        if ($this->page['doktype'] == PageRepository::DOKTYPE_SHORTCUT) {
-            // We need to clear MP if the page is a shortcut. Reason is if the short cut goes to another page, then we LEAVE the rootline which the MP expects.
+        if ($pageDoktype === PageRepository::DOKTYPE_SHORTCUT) {
+            // We need to clear MP if the page is a shortcut. Reason is if the shortcut goes to another page, then we LEAVE the rootline which the MP expects.
             $this->MP = '';
             // saving the page so that we can check later - when we know
             // about languages - whether we took the correct shortcut or
             // whether a translation of the page overwrites the shortcut
             // target and we need to follow the new target
             $this->originalShortcutPage = $this->page;
-            $this->page = $this->sys_page->getPageShortcut($this->page['shortcut'], $this->page['shortcut_mode'], $this->page['uid']);
-            $this->id = $this->page['uid'];
+            $this->page = $this->sys_page->resolveShortcutPage($this->page, true);
+            $this->id = (int)$this->page['uid'];
+            $pageDoktype = (int)($this->page['doktype'] ?? 0);
         }
         // If the page is a mountpoint which should be overlaid with the contents of the mounted page,
         // it must never be accessible directly, but only in the mountpoint context. Therefore we change
         // the current ID and the user is redirected by checkPageForMountpointRedirect().
-        if ($this->page['doktype'] == PageRepository::DOKTYPE_MOUNTPOINT && $this->page['mount_pid_ol']) {
+        if ($pageDoktype === PageRepository::DOKTYPE_MOUNTPOINT && $this->page['mount_pid_ol']) {
             $this->originalMountPointPage = $this->page;
             $this->page = $this->sys_page->getPage($this->page['mount_pid']);
             if (empty($this->page)) {
@@ -1456,7 +1209,8 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             } else {
                 $this->MP .= ',' . $this->page['uid'] . '-' . $this->originalMountPointPage['uid'];
             }
-            $this->id = $this->page['uid'];
+            $this->id = (int)$this->page['uid'];
+            $pageDoktype = (int)($this->page['doktype'] ?? 0);
         }
         // Gets the rootLine
         try {
@@ -1467,16 +1221,16 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         // If not rootline we're off...
         if (empty($this->rootLine)) {
             $message = 'The requested page didn\'t have a proper connection to the tree-root!';
-            $this->logger->error($message);
+            $this->logPageAccessFailure($message, $request);
             try {
                 $response = GeneralUtility::makeInstance(ErrorController::class)->internalErrorAction(
                     $request,
                     $message,
                     $this->getPageAccessFailureReasons(PageAccessFailureReasons::ROOTLINE_BROKEN)
                 );
-                throw new ImmediateResponseException($response, 1533931350);
+                throw new PropagateResponseException($response, 1533931350);
             } catch (AbstractServerErrorException $e) {
-                $this->logger->error($message);
+                $this->logger->error($message, ['exception' => $e]);
                 $exceptionClass = get_class($e);
                 throw new $exceptionClass($message, 1301648167);
             }
@@ -1491,7 +1245,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                         $message,
                         $this->getPageAccessFailureReasons(PageAccessFailureReasons::PAGE_NOT_FOUND)
                     );
-                    throw new ImmediateResponseException($response, 1533931351);
+                    throw new PropagateResponseException($response, 1533931351);
                 } catch (AbstractServerErrorException $e) {
                     $this->logger->warning($message);
                     $exceptionClass = get_class($e);
@@ -1526,7 +1280,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         $languageId = (int)$this->page[$GLOBALS['TCA']['pages']['ctrl']['languageField']];
         $this->page = $this->sys_page->getPage($this->page[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']]);
         $this->context->setAspect('language', GeneralUtility::makeInstance(LanguageAspect::class, $languageId));
-        $this->id = $this->page['uid'];
+        $this->id = $this->page['uid'] ?? 0;
     }
 
     /**
@@ -1581,12 +1335,12 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                         ->where(
                             $queryBuilder->expr()->eq(
                                 'uid',
-                                $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)
                             ),
                             $this->getBackendUser()->getPagePermsClause(Permission::PAGE_SHOW)
                         )
-                        ->execute()
-                        ->fetch();
+                        ->executeQuery()
+                        ->fetchAssociative();
 
                     // versionOL()?
                     if (!$row) {
@@ -1710,25 +1464,28 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @param string $failureReasonCode the error code to be attached (optional), see PageAccessFailureReasons list for details
      * @return array Summary of why page access was not allowed.
      */
-    public function getPageAccessFailureReasons(string $failureReasonCode = null)
+    public function getPageAccessFailureReasons(?string $failureReasonCode = null)
     {
         $output = [];
         if ($failureReasonCode) {
             $output['code'] = $failureReasonCode;
         }
-        $combinedRecords = array_merge(is_array($this->pageAccessFailureHistory['direct_access']) ? $this->pageAccessFailureHistory['direct_access'] : [['fe_group' => 0]], is_array($this->pageAccessFailureHistory['sub_section']) ? $this->pageAccessFailureHistory['sub_section'] : []);
+        $combinedRecords = array_merge(
+            is_array($this->pageAccessFailureHistory['direct_access'] ?? false) ? $this->pageAccessFailureHistory['direct_access'] : [['fe_group' => 0]],
+            is_array($this->pageAccessFailureHistory['sub_section'] ?? false) ? $this->pageAccessFailureHistory['sub_section'] : []
+        );
         if (!empty($combinedRecords)) {
             foreach ($combinedRecords as $k => $pagerec) {
                 // If $k=0 then it is the very first page the original ID was pointing at and that will get a full check of course
                 // If $k>0 it is parent pages being tested. They are only significant for the access to the first page IF they had the extendToSubpages flag set, hence checked only then!
                 if (!$k || $pagerec['extendToSubpages']) {
-                    if ($pagerec['hidden']) {
+                    if ($pagerec['hidden'] ?? false) {
                         $output['hidden'][$pagerec['uid']] = true;
                     }
-                    if ($pagerec['starttime'] > $GLOBALS['SIM_ACCESS_TIME']) {
+                    if (isset($pagerec['starttime']) && $pagerec['starttime'] > $GLOBALS['SIM_ACCESS_TIME']) {
                         $output['starttime'][$pagerec['uid']] = $pagerec['starttime'];
                     }
-                    if ($pagerec['endtime'] != 0 && $pagerec['endtime'] <= $GLOBALS['SIM_ACCESS_TIME']) {
+                    if (isset($pagerec['endtime']) && $pagerec['endtime'] != 0 && $pagerec['endtime'] <= $GLOBALS['SIM_ACCESS_TIME']) {
                         $output['endtime'][$pagerec['uid']] = $pagerec['endtime'];
                     }
                     if (!$this->checkPageGroupAccess($pagerec)) {
@@ -1747,24 +1504,32 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @param int $rootPageId Page uid of the page where the found site is located
      * @internal
      */
-    public function getPageAndRootlineWithDomain($rootPageId, ServerRequestInterface $request)
+    protected function getPageAndRootlineWithDomain($rootPageId, ServerRequestInterface $request)
     {
         $this->getPageAndRootline($request);
+        $rootPageId = (int)$rootPageId;
         // Checks if the $domain-startpage is in the rootLine. This is necessary so that references to page-id's via ?id=123 from other sites are not possible.
         if (is_array($this->rootLine) && $this->rootLine !== []) {
             $idFound = false;
-            foreach ($this->rootLine as $key => $val) {
-                if ($val['uid'] == $rootPageId) {
+            foreach ($this->rootLine as $pageInRootLine) {
+                if ((int)$pageInRootLine['uid'] === $rootPageId) {
                     $idFound = true;
                     break;
                 }
             }
             if (!$idFound) {
                 // Page is 'not found' in case the id was outside the domain, code 3
-                $this->pageNotFound = 3;
-                $this->id = $rootPageId;
-                // re-get the page and rootline if the id was not found.
-                $this->getPageAndRootline($request);
+                // This can only happen if there was a shortcut. So $this->page is now the shortcut target
+                // But the original page is in $this->originalShortcutPage.
+                // This only happens if people actually call TYPO3 with index.php?id=123 where 123 is in a different
+                // page tree. This is not allowed.
+                $directlyRequestedId = (int)($request->getQueryParams()['id'] ?? 0);
+                if ($directlyRequestedId && (int)($this->originalShortcutPage['uid'] ?? 0) !== $directlyRequestedId) {
+                    $this->pageNotFound = 3;
+                    $this->id = $rootPageId;
+                    // re-get the page and rootline if the id was not found.
+                    $this->getPageAndRootline($request);
+                }
             }
         }
     }
@@ -1774,36 +1539,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * Template and caching related functions.
      *
      *******************************************/
-    /**
-     * Will disable caching if the cHash value was not set when having dynamic arguments in GET query parameters.
-     * This function should be called to check the _existence_ of "&cHash" whenever a plugin generating cacheable output is using extra GET variables. If there _is_ a cHash value the validation of it automatically takes place in makeCacheHash() (see above)
-     *
-     * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11. The PSR-15 middleware PageArgumentValidator is already taking care of this.
-     */
-    public function reqCHash()
-    {
-        trigger_error('TypoScriptFrontendController->reqCHash() is not needed anymore, as all functionality is handled via the PSR-15 PageArgumentValidator middleware already.', E_USER_DEPRECATED);
-        if (!empty($this->pageArguments->getArguments()['cHash']) || empty($this->pageArguments->getDynamicArguments())) {
-            return;
-        }
-        $queryParams = $this->pageArguments->getDynamicArguments();
-        $queryParams['id'] = $this->pageArguments->getPageId();
-        $argumentsThatWouldRequireCacheHash = GeneralUtility::makeInstance(CacheHashCalculator::class)
-                ->getRelevantParameters(HttpUtility::buildQueryString($queryParams));
-        if (empty($argumentsThatWouldRequireCacheHash)) {
-            return;
-        }
-        if ($GLOBALS['TYPO3_CONF_VARS']['FE']['pageNotFoundOnCHashError']) {
-            $response = GeneralUtility::makeInstance(ErrorController::class)->pageNotFoundAction(
-                $GLOBALS['TYPO3_REQUEST'],
-                'Request parameters could not be validated (&cHash empty)',
-                ['code' => PageAccessFailureReasons::CACHEHASH_EMPTY]
-            );
-            throw new ImmediateResponseException($response, 1533931354);
-        }
-        $this->disableCache();
-        $this->getTimeTracker()->setTSlogMessage('TSFE->reqCHash(): No &cHash parameter was sent for GET vars though required so caching is disabled', 2);
-    }
 
     protected function setPageArguments(PageArguments $pageArguments): void
     {
@@ -1842,7 +1577,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @param ServerRequestInterface|null $request if given this is used to determine values in headerNoCache() instead of the superglobal $_SERVER
      * @throws \TYPO3\CMS\Core\Cache\Exception\NoSuchCacheException
      */
-    public function getFromCache(ServerRequestInterface $request = null)
+    public function getFromCache(?ServerRequestInterface $request = null)
     {
         // clearing the content-variable, which will hold the pagecontent
         $this->content = '';
@@ -1957,6 +1692,8 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         $this->config = $cachedData['cache_data'];
         // Getting the content
         $this->content = $cachedData['content'];
+        // Getting the content type
+        $this->contentType = $cachedData['contentType'] ?? $this->contentType;
         // Setting flag, so we know, that some cached content has been loaded
         $this->cacheContentFlag = true;
         $this->cacheExpires = $cachedData['expires'];
@@ -1974,10 +1711,15 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             $debugCacheTime = !empty($GLOBALS['TYPO3_CONF_VARS']['FE']['debug']);
         }
         if ($debugCacheTime) {
-            $dateFormat = $GLOBALS['TYPO3_CONF_VARS']['SYS']['ddmmyy'];
-            $timeFormat = $GLOBALS['TYPO3_CONF_VARS']['SYS']['hhmm'];
-            $this->content .= LF . '<!-- Cached page generated ' . date($dateFormat . ' ' . $timeFormat, $cachedData['tstamp']) . '. Expires ' . date($dateFormat . ' ' . $timeFormat, $cachedData['expires']) . ' -->';
+            $this->prepareDebugInformationForCachedPage($cachedData);
         }
+    }
+
+    protected function prepareDebugInformationForCachedPage(array $cachedData): void
+    {
+        $dateFormat = $GLOBALS['TYPO3_CONF_VARS']['SYS']['ddmmyy'];
+        $timeFormat = $GLOBALS['TYPO3_CONF_VARS']['SYS']['hhmm'];
+        $this->debugInformationHeader = 'Cached page generated ' . date($dateFormat . ' ' . $timeFormat, $cachedData['tstamp']) . '. Expires ' . date($dateFormat . ' ' . $timeFormat, $cachedData['expires']);
     }
 
     /**
@@ -1988,7 +1730,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @param ServerRequestInterface|null $request
      * @return bool If shift-reload in client browser has been clicked, disable getting cached page (and regenerate it).
      */
-    public function headerNoCache(ServerRequestInterface $request = null)
+    public function headerNoCache(?ServerRequestInterface $request = null)
     {
         if ($request instanceof ServerRequestInterface) {
             $serverParams = $request->getServerParams();
@@ -2014,27 +1756,27 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * This hash is unique to the template, the variables ->id, ->type, list of fe user groups, ->MP (Mount Points) and cHash array
      * Used to get and later store the cached data.
      *
-     * @return string MD5 hash of serialized hash base from createHashBase()
+     * @return string MD5 hash of serialized hash base from createHashBase(), prefixed with page id
      * @see getFromCache()
      * @see getLockHash()
      */
     protected function getHash()
     {
-        return md5($this->createHashBase(false));
+        return $this->id . '_' . md5($this->createHashBase(false));
     }
 
     /**
      * Calculates the lock-hash
      * This hash is unique to the above hash, except that it doesn't contain the template information in $this->all.
      *
-     * @return string MD5 hash
+     * @return string MD5 hash prefixed with page id
      * @see getFromCache()
      * @see getHash()
      */
     protected function getLockHash()
     {
         $lockHash = $this->createHashBase(true);
-        return md5($lockHash);
+        return $this->id . '_' . md5($lockHash);
     }
 
     /**
@@ -2073,7 +1815,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         // Call hook to influence the hash calculation
         $_params = [
             'hashParameters' => &$hashParameters,
-            'createLockHashBase' => $createLockHashBase
+            'createLockHashBase' => $createLockHashBase,
         ];
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['createHashBase'] ?? [] as $_funcRef) {
             GeneralUtility::callUserFunction($_funcRef, $_params, $this);
@@ -2088,7 +1830,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @throws \TYPO3\CMS\Core\Error\Http\InternalServerErrorException
      * @throws \TYPO3\CMS\Core\Error\Http\ServiceUnavailableException
      */
-    public function getConfigArray(ServerRequestInterface $request = null)
+    public function getConfigArray(?ServerRequestInterface $request = null)
     {
         $request = $request ?? $GLOBALS['TYPO3_REQUEST'] ?? ServerRequestFactory::fromGlobals();
         if (!$this->tmpl instanceof TemplateService) {
@@ -2108,19 +1850,19 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             if ($this->tmpl->loaded) {
                 $timeTracker->push('Setting the config-array');
                 // toplevel - objArrayName
-                $typoScriptPageTypeName = $this->tmpl->setup['types.'][$this->type];
+                $typoScriptPageTypeName = $this->tmpl->setup['types.'][$this->type] ?? '';
                 $this->sPre = $typoScriptPageTypeName;
-                $this->pSetup = $this->tmpl->setup[$typoScriptPageTypeName . '.'];
+                $this->pSetup = $this->tmpl->setup[$typoScriptPageTypeName . '.'] ?? '';
                 if (!is_array($this->pSetup)) {
-                    $message = 'The page is not configured! [type=' . $this->type . '][' . $typoScriptPageTypeName . '].';
-                    $this->logger->alert($message);
+                    $this->logger->alert('The page is not configured! [type={type}][{type_name}].', ['type' => $this->type, 'type_name' => $typoScriptPageTypeName]);
                     try {
+                        $message = 'The page is not configured! [type=' . $this->type . '][' . $typoScriptPageTypeName . '].';
                         $response = GeneralUtility::makeInstance(ErrorController::class)->internalErrorAction(
                             $request,
                             $message,
                             ['code' => PageAccessFailureReasons::RENDERING_INSTRUCTIONS_NOT_CONFIGURED]
                         );
-                        throw new ImmediateResponseException($response, 1533931374);
+                        throw new PropagateResponseException($response, 1533931374);
                     } catch (AbstractServerErrorException $e) {
                         $explanation = 'This means that there is no TypoScript object of type PAGE with typeNum=' . $this->type . ' configured.';
                         $exceptionClass = get_class($e);
@@ -2165,7 +1907,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                     if ($this->pSetup['pageHeaderFooterTemplateFile'] ?? false) {
                         try {
                             $file = GeneralUtility::makeInstance(FilePathSanitizer::class)
-                                ->sanitize((string)$this->pSetup['pageHeaderFooterTemplateFile']);
+                                ->sanitize((string)$this->pSetup['pageHeaderFooterTemplateFile'], true);
                             $this->pageRenderer->setTemplateFile($file);
                         } catch (Exception $e) {
                             // do nothing
@@ -2182,7 +1924,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                         $message,
                         ['code' => PageAccessFailureReasons::RENDERING_INSTRUCTIONS_NOT_FOUND]
                     );
-                    throw new ImmediateResponseException($response, 1533931380);
+                    throw new PropagateResponseException($response, 1533931380);
                 } catch (AbstractServerErrorException $e) {
                     $exceptionClass = get_class($e);
                     throw new $exceptionClass($message, 1294587218);
@@ -2192,7 +1934,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
 
         // No cache
         // Set $this->no_cache TRUE if the config.no_cache value is set!
-        if ($this->config['config']['no_cache']) {
+        if ($this->config['config']['no_cache'] ?? false) {
             $this->set_no_cache('config.no_cache is set', true);
         }
 
@@ -2215,12 +1957,11 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * Setting the language key that will be used by the current page.
      * In this function it should be checked, 1) that this language exists, 2) that a page_overlay_record exists, .. and if not the default language, 0 (zero), should be set.
      *
-     * @param ServerRequestInterface|null $request
+     * @param ServerRequestInterface $request
      * @internal
      */
-    public function settingLanguage(ServerRequestInterface $request = null)
+    protected function settingLanguage(ServerRequestInterface $request)
     {
-        $request = $request ?? $GLOBALS['TYPO3_REQUEST'] ?? ServerRequestFactory::fromGlobals();
         $_params = [];
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['settingLanguage_preProcess'] ?? [] as $_funcRef) {
             $ref = $this; // introduced for phpstan to not lose type information when passing $this into callUserFunction
@@ -2233,6 +1974,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         $languageId = $languageAspect->getId();
         $languageContentId = $languageAspect->getContentId();
 
+        $pageTranslationVisibility = new PageTranslationVisibility((int)($this->page['l18n_cfg'] ?? 0));
         // If sys_language_uid is set to another language than default:
         if ($languageAspect->getId() > 0) {
             // check whether a shortcut is overwritten by a translated page
@@ -2243,13 +1985,13 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             $olRec = $this->sys_page->getPageOverlay($this->id, $languageAspect->getId());
             if (empty($olRec)) {
                 // If requested translation is not available:
-                if (GeneralUtility::hideIfNotTranslated($this->page['l18n_cfg'])) {
+                if ($pageTranslationVisibility->shouldHideTranslationIfNoTranslatedRecordExists()) {
                     $response = GeneralUtility::makeInstance(ErrorController::class)->pageNotFoundAction(
                         $request,
                         'Page is not available in the requested language.',
                         ['code' => PageAccessFailureReasons::LANGUAGE_NOT_AVAILABLE]
                     );
-                    throw new ImmediateResponseException($response, 1533931388);
+                    throw new PropagateResponseException($response, 1533931388);
                 }
                 switch ((string)$languageAspect->getLegacyLanguageMode()) {
                     case 'strict':
@@ -2258,7 +2000,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                             'Page is not available in the requested language (strict).',
                             ['code' => PageAccessFailureReasons::LANGUAGE_NOT_AVAILABLE_STRICT_MODE]
                         );
-                        throw new ImmediateResponseException($response, 1533931395);
+                        throw new PropagateResponseException($response, 1533931395);
                     case 'fallback':
                     case 'content_fallback':
                         // Setting content uid (but leaving the sys_language_uid) when a content_fallback
@@ -2281,7 +2023,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                                     'Page is not available in the requested language (fallbacks did not apply).',
                                     ['code' => PageAccessFailureReasons::LANGUAGE_AND_FALLBACKS_NOT_AVAILABLE]
                                 );
-                                throw new ImmediateResponseException($response, 1533931402);
+                                throw new PropagateResponseException($response, 1533931402);
                             }
                         }
                         break;
@@ -2319,7 +2061,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         $this->sys_page = GeneralUtility::makeInstance(PageRepository::class, $this->context);
         // If default language is not available:
         if ((!$languageAspect->getContentId() || !$languageAspect->getId())
-            && GeneralUtility::hideIfDefaultLanguage($this->page['l18n_cfg'] ?? 0)
+            && $pageTranslationVisibility->shouldBeHiddenInDefaultLanguage()
         ) {
             $message = 'Page is not available in default language.';
             $response = GeneralUtility::makeInstance(ErrorController::class)->pageNotFoundAction(
@@ -2327,7 +2069,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                 $message,
                 ['code' => PageAccessFailureReasons::LANGUAGE_DEFAULT_NOT_AVAILABLE]
             );
-            throw new ImmediateResponseException($response, 1533931423);
+            throw new PropagateResponseException($response, 1533931423);
         }
 
         if ($languageAspect->getId() > 0) {
@@ -2350,19 +2092,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         } catch (RootLineException $e) {
             $this->rootLine = [];
         }
-        $this->tmpl->updateRootlineData($this->rootLine);
-    }
-
-    /**
-     * Setting locale for frontend rendering
-     * @deprecated will be removed in TYPO3 v11.0. Use Locales::setSystemLocaleFromSiteLanguage() instead.
-     */
-    public function settingLocale()
-    {
-        trigger_error('TSFE->settingLocale() will be removed in TYPO3 v11.0. Use Locales::setSystemLocaleFromSiteLanguage() instead, as this functionality is independent of TSFE.', E_USER_DEPRECATED);
-        if ($this->language->getLocale() && !Locales::setSystemLocaleFromSiteLanguage($this->language)) {
-            $this->getTimeTracker()->setTSlogMessage('Locale "' . htmlspecialchars($this->language->getLocale()) . '" not found.', 3);
-        }
     }
 
     /**
@@ -2380,7 +2109,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             if (!empty($originalShortcutPageOverlay['shortcut']) && $originalShortcutPageOverlay['shortcut'] != $this->id) {
                 // the translation of the original shortcut page has a different shortcut target!
                 // set the correct page and id
-                $shortcut = $this->sys_page->getPageShortcut($originalShortcutPageOverlay['shortcut'], $originalShortcutPageOverlay['shortcut_mode'], $originalShortcutPageOverlay['uid']);
+                $shortcut = $this->sys_page->resolveShortcutPage($originalShortcutPageOverlay, true);
                 $this->id = ($this->contentPid = $shortcut['uid']);
                 $this->page = $this->sys_page->getPage($this->id);
                 // Fix various effects on things like menus f.e.
@@ -2400,8 +2129,17 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     {
         $this->linkVars = '';
         $adminCommand = $queryParams['ADMCMD_prev'] ?? '';
+        // This allows to keep the current logged-in workspace when navigating through the Frontend from a Backend link, and keep the logged-in state
         if (($adminCommand === 'LIVE' || $adminCommand === 'IGNORE') && $this->isBackendUserLoggedIn()) {
             $this->config['config']['linkVars'] = ltrim(($this->config['config']['linkVars'] ?? '') . ',ADMCMD_prev', ',');
+        }
+        // This allows to keep the "ADMCMD_simUser" parameter when navigating through the Frontend from a Backend link, and keep the logged-in state
+        if (!empty($queryParams['ADMCMD_simUser']) && $this->isBackendUserLoggedIn()) {
+            $this->config['config']['linkVars'] = ltrim(($this->config['config']['linkVars'] ?? '') . ',ADMCMD_simUser', ',');
+        }
+        // This allows to keep the "ADMCMD_simUser" parameter when navigating through the Frontend from a Backend link, and keep the logged-in state
+        if (!empty($queryParams['ADMCMD_simTime']) && $this->isBackendUserLoggedIn()) {
+            $this->config['config']['linkVars'] = ltrim(($this->config['config']['linkVars'] ?? '') . ',ADMCMD_simTime', ',');
         }
         if (empty($this->config['config']['linkVars'])) {
             return;
@@ -2413,7 +2151,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             return;
         }
         foreach ($linkVars as $linkVar) {
-            $test = $value = '';
+            $test = '';
             if (preg_match('/^(.*)\\((.+)\\)$/', $linkVar, $match)) {
                 $linkVar = trim($match[1]);
                 $test = trim($match[2]);
@@ -2471,7 +2209,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         $tempCommaReplacementString = '###KASPER###';
 
         // replace every "," wrapped in "()" by a "unique" string
-        $string = preg_replace_callback('/\((?>[^()]|(?R))*\)/', function ($result) use ($tempCommaReplacementString) {
+        $string = preg_replace_callback('/\((?>[^()]|(?R))*\)/', static function ($result) use ($tempCommaReplacementString) {
             return str_replace(',', $tempCommaReplacementString, $result[0]);
         }, $string) ?? '';
 
@@ -2502,7 +2240,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             if (@preg_match($needle, $haystack)) {
                 $isAllowed = true;
             }
-        } elseif (strpos($needle, '-') !== false) {
+        } elseif (str_contains($needle, '-')) {
             // Range
             if (MathUtility::canBeInterpretedAsInteger($haystack)) {
                 $range = explode('-', $needle);
@@ -2510,11 +2248,11 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                     $isAllowed = true;
                 }
             }
-        } elseif (strpos($needle, '|') !== false) {
+        } elseif (str_contains($needle, '|')) {
             // List
             // Trim the input
             $haystack = str_replace(' ', '', $haystack);
-            if (strpos('|' . $needle . '|', '|' . $haystack . '|') !== false) {
+            if (str_contains('|' . $needle . '|', '|' . $haystack . '|')) {
                 $isAllowed = true;
             }
         } elseif ((string)$needle === (string)$haystack) {
@@ -2555,6 +2293,23 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     public function getRedirectUriForShortcut(ServerRequestInterface $request): ?string
     {
         if (!empty($this->originalShortcutPage) && $this->originalShortcutPage['doktype'] == PageRepository::DOKTYPE_SHORTCUT) {
+            // Check if the shortcut page is actually on the current site, if not, this is a "page not found"
+            // because the request was www.mydomain.com/?id=23 where page ID 23 (which is a shortcut) is on another domain/site.
+            if ((int)($request->getQueryParams()['id'] ?? 0) > 0) {
+                try {
+                    $site = GeneralUtility::makeInstance(SiteFinder::class)->getSiteByPageId($this->originalShortcutPage['l10n_parent'] ?: $this->originalShortcutPage['uid']);
+                } catch (SiteNotFoundException $e) {
+                    $site = null;
+                }
+                if ($site !== $this->site) {
+                    $response = GeneralUtility::makeInstance(ErrorController::class)->pageNotFoundAction(
+                        $request,
+                        'ID was outside the domain',
+                        $this->getPageAccessFailureReasons(PageAccessFailureReasons::ACCESS_DENIED_HOST_PAGE_MISMATCH)
+                    );
+                    throw new ImmediateResponseException($response, 1638022483);
+                }
+            }
             return $this->getUriToCurrentPageForRedirect($request);
         }
 
@@ -2577,8 +2332,8 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         return GeneralUtility::makeInstance(ContentObjectRenderer::class, $this)->typoLink_URL([
             'parameter' => $parameter,
             'addQueryString' => true,
-            'addQueryString.' => ['exclude' => 'id'],
-            'forceAbsoluteUrl' => true
+            'addQueryString.' => ['exclude' => 'id,type'],
+            'forceAbsoluteUrl' => true,
         ]);
     }
 
@@ -2637,13 +2392,14 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             'identifier' => $this->newHash,
             'page_id' => $this->id,
             'content' => $content,
+            'contentType' => $this->contentType,
             'cache_data' => $data,
             'expires' => $expirationTstamp,
             'tstamp' => $GLOBALS['EXEC_TIME'],
             'pageTitleInfo' => [
                 'title' => $this->page['title'],
-                'indexedDocTitle' => $this->indexedDocTitle
-            ]
+                'indexedDocTitle' => $this->indexedDocTitle,
+            ],
         ];
         $this->cacheExpires = $expirationTstamp;
         $this->pageCacheTags[] = 'pageId_' . $cacheData['page_id'];
@@ -2677,17 +2433,17 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     protected function setSysLastChanged()
     {
         // We only update the info if browsing the live workspace
-        if ($this->page['SYS_LASTCHANGED'] < (int)$this->register['SYS_LASTCHANGED'] && !$this->doWorkspacePreview()) {
+        if ($this->page['SYS_LASTCHANGED'] < (int)($this->register['SYS_LASTCHANGED'] ?? 0) && !$this->doWorkspacePreview()) {
             $connection = GeneralUtility::makeInstance(ConnectionPool::class)
                 ->getConnectionForTable('pages');
             $pageId = $this->page['_PAGES_OVERLAY_UID'] ?? $this->id;
             $connection->update(
                 'pages',
                 [
-                    'SYS_LASTCHANGED' => (int)$this->register['SYS_LASTCHANGED']
+                    'SYS_LASTCHANGED' => (int)$this->register['SYS_LASTCHANGED'],
                 ],
                 [
-                    'uid' => (int)$pageId
+                    'uid' => (int)$pageId,
                 ]
             );
         }
@@ -2803,16 +2559,12 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             $this->spamProtectEmailAddresses = MathUtility::forceIntegerInRange($this->spamProtectEmailAddresses, -10, 10, 0);
         }
         // calculate the absolute path prefix
-        if (!empty($this->config['config']['absRefPrefix'])) {
-            $absRefPrefix = trim($this->config['config']['absRefPrefix']);
-            if ($absRefPrefix === 'auto') {
+        if (!empty($this->absRefPrefix = trim($this->config['config']['absRefPrefix'] ?? ''))) {
+            if ($this->absRefPrefix === 'auto') {
                 $this->absRefPrefix = GeneralUtility::getIndpEnv('TYPO3_SITE_PATH');
-            } else {
-                $this->absRefPrefix = $absRefPrefix;
             }
-        } else {
-            $this->absRefPrefix = '';
         }
+        // @deprecated. This line can be removed with TYPO3 v12.0.
         $this->ATagParams = trim($this->config['config']['ATagParams'] ?? '') ? ' ' . trim($this->config['config']['ATagParams']) : '';
         $this->initializeSearchWordData($request->getParsedBody()['sword_list'] ?? $request->getQueryParams()['sword_list'] ?? null);
         // linkVars
@@ -2846,7 +2598,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         }
 
         // Global content object
-        $this->newCObj();
+        $this->newCObj($request);
         $this->getTimeTracker()->pull();
     }
 
@@ -2898,19 +2650,9 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                 GeneralUtility::callUserFunction($_funcRef, $_params, $this);
             }
         }
-        // Convert char-set for output: (should be BEFORE indexing of the content (changed 22/4 2005)),
-        // because otherwise indexed search might convert from the wrong charset!
-        // One thing is that the charset mentioned in the HTML header would be wrong since the output charset (metaCharset)
-        // has not been converted to from utf-8. And indexed search will internally convert from metaCharset
-        // to utf-8 so the content MUST be in metaCharset already!
+        // Convert charset for output. Any hooks before (including indexed search) will have to convert from UTF-8 to the target
+        // charset as well.
         $this->content = $this->convOutputCharset($this->content);
-        // Hook for indexing pages
-        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['pageIndexing'])) {
-            trigger_error('The hook $TYPO3_CONF_VARS[SC_OPTIONS][tslib/class.tslib_fe.php][pageIndexing] will be removed in TYPO3 v11.0. Use the contentPostProc-all hook and convert the content if the output charset does not match the internal format.', E_USER_DEPRECATED);
-        }
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['pageIndexing'] ?? [] as $className) {
-            GeneralUtility::makeInstance($className)->hook_indexContent($this);
-        }
         // Storing for cache:
         if (!$this->no_cache) {
             $this->realPageCacheContent();
@@ -2927,17 +2669,10 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      */
     public function generatePageTitle(): string
     {
-        $pageTitleSeparator = '';
-
         // Check for a custom pageTitleSeparator, and perform stdWrap on it
-        if (isset($this->config['config']['pageTitleSeparator']) && $this->config['config']['pageTitleSeparator'] !== '') {
-            $pageTitleSeparator = $this->config['config']['pageTitleSeparator'];
-
-            if (isset($this->config['config']['pageTitleSeparator.']) && is_array($this->config['config']['pageTitleSeparator.'])) {
-                $pageTitleSeparator = $this->cObj->stdWrap($pageTitleSeparator, $this->config['config']['pageTitleSeparator.']);
-            } else {
-                $pageTitleSeparator .= ' ';
-            }
+        $pageTitleSeparator = (string)$this->cObj->stdWrapValue('pageTitleSeparator', $this->config['config'] ?? []);
+        if ($pageTitleSeparator !== '' && $pageTitleSeparator === ($this->config['config']['pageTitleSeparator'] ?? '')) {
+            $pageTitleSeparator .= ' ';
         }
 
         $titleProvider = GeneralUtility::makeInstance(PageTitleProviderManager::class);
@@ -2957,10 +2692,9 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             (bool)($this->config['config']['pageTitleFirst'] ?? false),
             $pageTitleSeparator
         );
+        $this->config['config']['pageTitle'] = $titleTagContent;
         // stdWrap around the title tag
-        if (isset($this->config['config']['pageTitle.']) && is_array($this->config['config']['pageTitle.'])) {
-            $titleTagContent = $this->cObj->stdWrap($titleTagContent, $this->config['config']['pageTitle.']);
-        }
+        $titleTagContent = $this->cObj->stdWrapValue('pageTitle', $this->config['config']);
 
         // config.noPageTitle = 2 - means do not render the page title
         if (isset($this->config['config']['noPageTitle']) && (int)$this->config['config']['noPageTitle'] === 2) {
@@ -2976,10 +2710,10 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * Compiles the content for the page <title> tag.
      *
      * @param string $pageTitle The input title string, typically the "title" field of a page's record.
-     * @param bool $noTitle If set, then only the site title is outputted (from $this->setup['sitetitle'])
-     * @param bool $showTitleFirst If set, then "sitetitle" and $title is swapped
+     * @param bool $noTitle If set, then only the site title is outputted
+     * @param bool $showTitleFirst If set, then website title and $title is swapped
      * @param string $pageTitleSeparator an alternative to the ": " as the separator between site title and page title
-     * @return string The page title on the form "[sitetitle]: [input-title]". Not htmlspecialchar()'ed.
+     * @return string The page title on the form "[website title]: [input-title]". Not htmlspecialchar()'ed.
      * @see generatePageTitle()
      */
     protected function printTitle(string $pageTitle, bool $noTitle = false, bool $showTitleFirst = false, string $pageTitleSeparator = ''): string
@@ -3016,27 +2750,20 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         ) {
             return trim($this->site->getConfiguration()['websiteTitle']);
         }
-        if (!empty($this->tmpl->setup['sitetitle'])) {
-            // @deprecated since TYPO3 v10.2 and will be removed in TYPO3 v11.0
-            return trim($this->tmpl->setup['sitetitle']);
-        }
 
         return '';
     }
 
     /**
      * Processes the INTinclude-scripts
+     *
+     * @param ServerRequestInterface|null $request
      */
-    public function INTincScript()
+    public function INTincScript(?ServerRequestInterface $request = null)
     {
-        $this->additionalHeaderData = is_array($this->config['INTincScript_ext']['additionalHeaderData'] ?? false)
-            ? $this->config['INTincScript_ext']['additionalHeaderData']
-            : [];
-        $this->additionalFooterData = is_array($this->config['INTincScript_ext']['additionalFooterData'] ?? false)
-            ? $this->config['INTincScript_ext']['additionalFooterData']
-            : [];
-        $this->additionalJavaScript = $this->config['INTincScript_ext']['additionalJavaScript'] ?? null;
-        $this->additionalCSS = $this->config['INTincScript_ext']['additionalCSS'] ?? null;
+        $request = $request ?? $GLOBALS['TYPO3_REQUEST'];
+        $this->additionalHeaderData = $this->config['INTincScript_ext']['additionalHeaderData'] ?? [];
+        $this->additionalFooterData = $this->config['INTincScript_ext']['additionalFooterData'] ?? [];
         if (empty($this->config['INTincScript_ext']['pageRenderer'])) {
             $this->initPageRenderer();
         } else {
@@ -3050,7 +2777,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             GeneralUtility::makeInstance(AssetCollector::class)->updateState($assetCollector->getState());
         }
 
-        $this->recursivelyReplaceIntPlaceholdersInContent();
+        $this->recursivelyReplaceIntPlaceholdersInContent($request);
         $this->getTimeTracker()->push('Substitute header section');
         $this->INTincScript_loadJSCode();
         $this->generatePageTitle();
@@ -3067,7 +2794,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             $this->pageRenderer->renderJavaScriptAndCssForProcessingOfUncachedContentObjects($this->content, $this->config['INTincScript_ext']['divKey'])
         );
         // Replace again, because header and footer data and page renderer replacements may introduce additional placeholders (see #44825)
-        $this->recursivelyReplaceIntPlaceholdersInContent();
+        $this->recursivelyReplaceIntPlaceholdersInContent($request);
         $this->setAbsRefPrefix();
         $this->getTimeTracker()->pull();
     }
@@ -3077,11 +2804,11 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * In case the replacement adds additional placeholders, it loops
      * until no new placeholders are found any more.
      */
-    protected function recursivelyReplaceIntPlaceholdersInContent()
+    protected function recursivelyReplaceIntPlaceholdersInContent(ServerRequestInterface $request)
     {
         do {
             $nonCacheableData = $this->config['INTincScript'];
-            $this->processNonCacheableContentPartsAndSubstituteContentMarkers($nonCacheableData);
+            $this->processNonCacheableContentPartsAndSubstituteContentMarkers($nonCacheableData, $request);
             // Check if there were new items added to INTincScript during the previous execution:
             // array_diff_assoc throws notices if values are arrays but not strings. We suppress this here.
             $nonCacheableData = @array_diff_assoc($this->config['INTincScript'], $nonCacheableData);
@@ -3098,25 +2825,26 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @param array $nonCacheableData $GLOBALS['TSFE']->config['INTincScript'] or part of it
      * @see INTincScript()
      */
-    protected function processNonCacheableContentPartsAndSubstituteContentMarkers(array $nonCacheableData)
+    protected function processNonCacheableContentPartsAndSubstituteContentMarkers(array $nonCacheableData, ServerRequestInterface $request)
     {
         $timeTracker = $this->getTimeTracker();
         $timeTracker->push('Split content');
         // Splits content with the key.
         $contentSplitByUncacheableMarkers = explode('<!--INT_SCRIPT.', $this->content);
         $this->content = '';
-        $timeTracker->setTSlogMessage('Parts: ' . count($contentSplitByUncacheableMarkers));
+        $timeTracker->setTSlogMessage('Parts: ' . count($contentSplitByUncacheableMarkers), LogLevel::INFO);
         $timeTracker->pull();
         foreach ($contentSplitByUncacheableMarkers as $counter => $contentPart) {
             // If the split had a comment-end after 32 characters it's probably a split-string
             if (substr($contentPart, 32, 3) === '-->') {
                 $nonCacheableKey = 'INT_SCRIPT.' . substr($contentPart, 0, 32);
-                if (is_array($nonCacheableData[$nonCacheableKey])) {
+                if (is_array($nonCacheableData[$nonCacheableKey] ?? false)) {
                     $label = 'Include ' . $nonCacheableData[$nonCacheableKey]['type'];
                     $timeTracker->push($label);
                     $nonCacheableContent = '';
                     $contentObjectRendererForNonCacheable = unserialize($nonCacheableData[$nonCacheableKey]['cObj']);
                     /* @var ContentObjectRenderer $contentObjectRendererForNonCacheable */
+                    $contentObjectRendererForNonCacheable->setRequest($request);
                     switch ($nonCacheableData[$nonCacheableKey]['type']) {
                         case 'COA':
                             $nonCacheableContent = $contentObjectRendererForNonCacheable->cObjGetSingle('COA', $nonCacheableData[$nonCacheableKey]['conf']);
@@ -3153,51 +2881,16 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     {
         // Prepare code and placeholders for additional header and footer files (and make sure that this isn't called twice)
         if ($this->isINTincScript() && !isset($this->config['INTincScript_ext'])) {
-            // Storing the JSCode vars...
-            $this->additionalHeaderData['JSCode'] = $this->JSCode;
-            $this->config['INTincScript_ext']['divKey'] = $this->uniqueHash();
+            $substituteHash = $this->uniqueHash();
+            $this->config['INTincScript_ext']['divKey'] = $substituteHash;
             // Storing the header-data array
             $this->config['INTincScript_ext']['additionalHeaderData'] = $this->additionalHeaderData;
             // Storing the footer-data array
             $this->config['INTincScript_ext']['additionalFooterData'] = $this->additionalFooterData;
-            // Storing the JS-data array
-            $this->config['INTincScript_ext']['additionalJavaScript'] = $this->additionalJavaScript;
-            // Storing the Style-data array
-            $this->config['INTincScript_ext']['additionalCSS'] = $this->additionalCSS;
             // Clearing the array
-            $this->additionalHeaderData = ['<!--HD_' . $this->config['INTincScript_ext']['divKey'] . '-->'];
+            $this->additionalHeaderData = ['<!--HD_' . $substituteHash . '-->'];
             // Clearing the array
-            $this->additionalFooterData = ['<!--FD_' . $this->config['INTincScript_ext']['divKey'] . '-->'];
-        } else {
-            // Add javascript in a "regular" fashion
-            $jsCode = trim($this->JSCode);
-            $additionalJavaScript = is_array($this->additionalJavaScript)
-                ? implode(LF, $this->additionalJavaScript)
-                : $this->additionalJavaScript;
-            $additionalJavaScript = trim($additionalJavaScript);
-            if ($jsCode !== '' || $additionalJavaScript !== '') {
-                $doctype = $this->config['config']['doctype'] ?? 'html5';
-                $scriptAttribute = $doctype === 'html5' ? '' : ' type="text/javascript"';
-
-                $this->additionalHeaderData['JSCode'] = '
-<script' . $scriptAttribute . '>
-	/*<![CDATA[*/
-<!--
-' . $additionalJavaScript . '
-' . $jsCode . '
-// -->
-	/*]]>*/
-</script>';
-            }
-            // Add CSS
-            $additionalCss = is_array($this->additionalCSS) ? implode(LF, $this->additionalCSS) : $this->additionalCSS;
-            $additionalCss = trim($additionalCss);
-            if ($additionalCss !== '') {
-                $this->additionalHeaderData['_CSS'] = '
-<style type="text/css">
-' . $additionalCss . '
-</style>';
-            }
+            $this->additionalFooterData = ['<!--FD_' . $substituteHash . '-->'];
         }
     }
 
@@ -3211,83 +2904,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         return !empty($this->config['INTincScript']) && is_array($this->config['INTincScript']);
     }
 
-    /********************************************
-     *
-     * Finished off; outputting, storing session data, statistics...
-     *
-     *******************************************/
-    /**
-     * Determines if content should be outputted.
-     * Outputting content is done only if no URL handler is active and no hook disables the output.
-     *
-     * @param bool $isCoreCall if set to "true" no deprecation warning will be triggered, because TYPO3 keeps calling this method to keep backwards-compatibility
-     * @return bool Returns TRUE if no redirect URL is set and no hook disables the output.
-     * @deprecated will be removed in TYPO3 v11.0. Do not call this method anymore.
-     */
-    public function isOutputting(bool $isCoreCall = false)
-    {
-        if ($isCoreCall !== true) {
-            trigger_error('TypoScriptFrontendController->isOutputting will be removed in TYPO3 v11.0, do not depend on this method anymore. Definition of outputting can be configured via PSR-15 middlewares.', E_USER_DEPRECATED);
-        }
-        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['isOutputting'])) {
-            trigger_error('The hook $TYPO3_CONF_VARS[SC_OPTIONS][tslib/class.tslib_fe.php][isOutputting] will be removed in TYPO3 v11.0. This hook has various side-effects (as the method is called multiple times during one request) and the configuration if TYPO3 is outputting the content is handled via the Emitter / PSR-15 middlewares.', E_USER_DEPRECATED);
-        }
-        // Initialize by status if there is a Redirect URL
-        $enableOutput = true;
-        // Call hook for possible disabling of output:
-        $_params = ['pObj' => &$this, 'enableOutput' => &$enableOutput];
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['isOutputting'] ?? [] as $_funcRef) {
-            GeneralUtility::callUserFunction($_funcRef, $_params, $this);
-        }
-        return $enableOutput;
-    }
-
-    /**
-     * Process the output before it's actually outputted.
-     *
-     * This includes substituting the "username" comment.
-     * Works on $this->content.
-     *
-     * @param bool $isCoreCall if set to "true" no deprecation warning will be triggered, because TYPO3 keeps calling this method to keep backwards-compatibility
-     * @deprecated this method will be removed in TYPO3 v11. Use a PSR-15 middleware for processing content.
-     */
-    public function processContentForOutput(bool $isCoreCall = false)
-    {
-        if ($isCoreCall !== true) {
-            trigger_error('TypoScriptFrontendController->processContentForOutput will be removed in TYPO3 v11.0, do not depend on this method anymore. Definition of outputting can be configured via PSR-15 middlewares.', E_USER_DEPRECATED);
-        }
-        // Make substitution of eg. username/uid in content only if cache-headers for client/proxy caching is NOT sent!
-        if (!$this->isClientCachable) {
-            // Substitute various tokens in content. This should happen only if the content is not cached by proxies or client browsers.
-            $search = [];
-            $replace = [];
-            // Hook for supplying custom search/replace data
-            if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['tslib_fe-contentStrReplace'])) {
-                trigger_error('The hook $TYPO3_CONF_VARS[SC_OPTIONS][tslib/class.tslib_fe.php][tslib_fe-contentStrReplace] will be removed in TYPO3 v11.0. Use a custom PSR-15 middleware instead.', E_USER_DEPRECATED);
-            }
-            foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['tslib_fe-contentStrReplace'] ?? [] as $_funcRef) {
-                $_params = [
-                    'search' => &$search,
-                    'replace' => &$replace
-                ];
-                GeneralUtility::callUserFunction($_funcRef, $_params, $this);
-            }
-            if (!empty($search)) {
-                $this->content = str_replace($search, $replace, $this->content);
-            }
-        }
-        // Hook for supplying custom search/replace data
-        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['contentPostProc-output'])) {
-            trigger_error('The hook $TYPO3_CONF_VARS[SC_OPTIONS][tslib/class.tslib_fe.php][contentPostProc-output] will be removed in TYPO3 v11.0. Use a custom PSR-15 middleware instead.', E_USER_DEPRECATED);
-        }
-
-        // Hook for post-processing of page content before output:
-        $_params = ['pObj' => &$this];
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['contentPostProc-output'] ?? [] as $_funcRef) {
-            GeneralUtility::callUserFunction($_funcRef, $_params, $this);
-        }
-    }
-
     /**
      * Add HTTP headers to the response object.
      *
@@ -3297,14 +2913,23 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     public function applyHttpHeadersToResponse(ResponseInterface $response): ResponseInterface
     {
         // Set header for charset-encoding unless disabled
-        if (empty($this->config['config']['disableCharsetHeader'])) {
+        if (empty($this->config['config']['disableCharsetHeader']) && !str_contains($this->contentType, 'charset=')) {
             $response = $response->withHeader('Content-Type', $this->contentType . '; charset=' . trim($this->metaCharset));
+        } elseif ($this->contentType && $this->contentType !== 'text/html') {
+            // send the contentType, if defined differently than text/html
+            $response = $response->withHeader('Content-Type', $this->contentType);
         }
         // Set header for content language unless disabled
         $contentLanguage = $this->language->getTwoLetterIsoCode();
         if (empty($this->config['config']['disableLanguageHeader']) && !empty($contentLanguage)) {
             $response = $response->withHeader('Content-Language', trim($contentLanguage));
         }
+
+        // Add a Response header to show debug information if a page was fetched from cache
+        if ($this->debugInformationHeader) {
+            $response = $response->withHeader('X-TYPO3-Debug-Cache', $this->debugInformationHeader);
+        }
+
         // Set cache related headers to client (used to enable proxy / client caching!)
         if (!empty($this->config['config']['sendCacheHeaders'])) {
             $headers = $this->getCacheHeaders();
@@ -3347,12 +2972,12 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                 'ETag' => '"' . md5($this->content) . '"',
                 'Cache-Control' => 'max-age=' . ($this->cacheExpires - $GLOBALS['EXEC_TIME']),
                 // no-cache
-                'Pragma' => 'public'
+                'Pragma' => 'public',
             ];
         } else {
             // "no-store" is used to ensure that the client HAS to ask the server every time, and is not allowed to store anything at all
             $headers = [
-                'Cache-Control' => 'private, no-store'
+                'Cache-Control' => 'private, no-store',
             ];
             // Now, if a backend user is logged in, tell him in the Admin Panel log what the caching status would have been:
             if ($this->isBackendUserLoggedIn()) {
@@ -3369,7 +2994,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                     if (is_array($this->fe_user->user)) {
                         $reasonMsg[] = 'Frontend user logged in.';
                     }
-                    $this->getTimeTracker()->setTSlogMessage('Cache-headers would disable proxy caching! Reason(s): "' . implode(' ', $reasonMsg) . '"', 1);
+                    $this->getTimeTracker()->setTSlogMessage('Cache-headers would disable proxy caching! Reason(s): "' . implode(' ', $reasonMsg) . '"', LogLevel::NOTICE);
                 }
             }
         }
@@ -3400,12 +3025,12 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * Creates an instance of ContentObjectRenderer in $this->cObj
      * This instance is used to start the rendering of the TypoScript template structure
      *
-     * @see RequestHandler
+     * @param ServerRequestInterface|null $request
      */
-    public function newCObj()
+    public function newCObj(?ServerRequestInterface $request = null)
     {
         $this->cObj = GeneralUtility::makeInstance(ContentObjectRenderer::class, $this);
-        $this->cObj->start($this->page, 'pages');
+        $this->cObj->start($this->page, 'pages', $request);
     }
 
     /**
@@ -3415,38 +3040,31 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * @see \TYPO3\CMS\Frontend\Http\RequestHandler
      * @see INTincScript()
      */
-    public function setAbsRefPrefix()
+    protected function setAbsRefPrefix()
     {
         if (!$this->absRefPrefix) {
             return;
         }
+        $encodedAbsRefPrefix = htmlspecialchars($this->absRefPrefix, ENT_QUOTES | ENT_HTML5);
         $search = [
+            '"_assets/',
             '"typo3temp/',
             '"' . PathUtility::stripPathSitePrefix(Environment::getExtensionsPath()) . '/',
             '"' . PathUtility::stripPathSitePrefix(Environment::getBackendPath()) . '/ext/',
             '"' . PathUtility::stripPathSitePrefix(Environment::getFrameworkBasePath()) . '/',
         ];
         $replace = [
-            '"' . $this->absRefPrefix . 'typo3temp/',
-            '"' . $this->absRefPrefix . PathUtility::stripPathSitePrefix(Environment::getExtensionsPath()) . '/',
-            '"' . $this->absRefPrefix . PathUtility::stripPathSitePrefix(Environment::getBackendPath()) . '/ext/',
-            '"' . $this->absRefPrefix . PathUtility::stripPathSitePrefix(Environment::getFrameworkBasePath()) . '/',
+            '"' . $encodedAbsRefPrefix . '_assets/',
+            '"' . $encodedAbsRefPrefix . 'typo3temp/',
+            '"' . $encodedAbsRefPrefix . PathUtility::stripPathSitePrefix(Environment::getExtensionsPath()) . '/',
+            '"' . $encodedAbsRefPrefix . PathUtility::stripPathSitePrefix(Environment::getBackendPath()) . '/ext/',
+            '"' . $encodedAbsRefPrefix . PathUtility::stripPathSitePrefix(Environment::getFrameworkBasePath()) . '/',
         ];
-        /** @var StorageRepository $storageRepository */
-        $storageRepository = GeneralUtility::makeInstance(StorageRepository::class);
-        $storages = $storageRepository->findAll();
-        foreach ($storages as $storage) {
-            if ($storage->getDriverType() === 'Local' && $storage->isPublic() && $storage->isOnline()) {
-                $folder = $storage->getPublicUrl($storage->getRootLevelFolder(), true);
-                $search[] = '"' . $folder;
-                $replace[] = '"' . $this->absRefPrefix . $folder;
-            }
-        }
         // Process additional directories
         $directories = GeneralUtility::trimExplode(',', $GLOBALS['TYPO3_CONF_VARS']['FE']['additionalAbsRefPrefixDirectories'], true);
         foreach ($directories as $directory) {
             $search[] = '"' . $directory;
-            $replace[] = '"' . $this->absRefPrefix . $directory;
+            $replace[] = '"' . $encodedAbsRefPrefix . $directory;
         }
         $this->content = str_replace(
             $search,
@@ -3484,7 +3102,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     public function logDeprecatedTyposcript($typoScriptProperty, $explanation = '')
     {
         $explanationText = $explanation !== '' ? ' - ' . $explanation : '';
-        $this->getTimeTracker()->setTSlogMessage($typoScriptProperty . ' is deprecated.' . $explanationText, 2);
+        $this->getTimeTracker()->setTSlogMessage($typoScriptProperty . ' is deprecated.' . $explanationText, LogLevel::WARNING);
         trigger_error('TypoScript property ' . $typoScriptProperty . ' is deprecated' . $explanationText, E_USER_DEPRECATED);
     }
 
@@ -3544,26 +3162,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     }
 
     /**
-     * Sets JavaScript code in the additionalJavaScript array
-     *
-     * @param string $key is the key in the array, for num-key let the value be empty. Note reserved key: 'openPic'
-     * @param string $content is the content if you want any
-     * @see ContentObjectRenderer::imageLinkWrap()
-     * @internal only used by TYPO3 Core, use PageRenderer or AssetCollector API instead.
-     */
-    public function setJS($key, $content = '')
-    {
-        if ($key === 'openPic') {
-            $this->additionalJavaScript[$key] = '	function openPic(url, winName, winParams) {
-                var theWindow = window.open(url, winName, winParams);
-                if (theWindow)	{theWindow.focus();}
-            }';
-        } elseif ($key) {
-            $this->additionalJavaScript[$key] = $content;
-        }
-    }
-
-    /**
      * Returns a unique md5 hash.
      * There is no special magic in this, the only point is that you don't have to call md5(uniqid()) which is slow and by this you are sure to get a unique string each time in a little faster way.
      *
@@ -3579,12 +3177,14 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      * Sets the cache-flag to 1. Could be called from user-included php-files in order to ensure that a page is not cached.
      *
      * @param string $reason An optional reason to be written to the log.
-     * @param bool $internal Whether the call is done from core itself (should only be used by core).
+     * @param bool $internalRequest Whether the request is internal or not (true should only be used by core calls).
      */
-    public function set_no_cache($reason = '', $internal = false)
+    public function set_no_cache($reason = '', $internalRequest = false)
     {
+        $context = [];
         if ($reason !== '') {
-            $warning = '$TSFE->set_no_cache() was triggered. Reason: ' . $reason . '.';
+            $warning = '$TSFE->set_no_cache() was triggered. Reason: {reason}.';
+            $context['reason'] = $reason;
         } else {
             $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 1);
             // This is a hack to work around ___FILE___ resolving symbolic links
@@ -3595,22 +3195,18 @@ class TypoScriptFrontendController implements LoggerAwareInterface
             } else {
                 $file = str_replace(Environment::getPublicPath() . '/', '', $file);
             }
-            $line = $trace[0]['line'];
-            $trigger = $file . ' on line ' . $line;
-            $warning = '$GLOBALS[\'TSFE\']->set_no_cache() was triggered by ' . $trigger . '.';
+            $warning = '$GLOBALS[\'TSFE\']->set_no_cache() was triggered by {file} on line {line}.';
+            $context['file'] = $file;
+            $context['line'] = $trace[0]['line'];
         }
-        if (!$internal && $GLOBALS['TYPO3_CONF_VARS']['FE']['disableNoCacheParameter']) {
+        if (!$internalRequest && $GLOBALS['TYPO3_CONF_VARS']['FE']['disableNoCacheParameter']) {
             $warning .= ' However, $TYPO3_CONF_VARS[\'FE\'][\'disableNoCacheParameter\'] is set, so it will be ignored!';
-            $this->getTimeTracker()->setTSlogMessage($warning, 2);
+            $this->getTimeTracker()->setTSlogMessage($warning, LogLevel::NOTICE);
         } else {
             $warning .= ' Caching is disabled!';
             $this->disableCache();
         }
-        if ($internal && ($this->isBackendUserLoggedIn() || $this->isInPreviewMode())) {
-            $this->logger->notice($warning);
-        } else {
-            $this->logger->warning($warning);
-        }
+        $this->logger->notice($warning, $context);
     }
 
     /**
@@ -3643,7 +3239,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      */
     public function get_cache_timeout()
     {
-        /** @var \TYPO3\CMS\Core\Cache\Frontend\AbstractFrontend $runtimeCache */
+        /** @var AbstractFrontend $runtimeCache */
         $runtimeCache = GeneralUtility::makeInstance(CacheManager::class)->getCache('runtime');
         $cachedCacheLifetimeIdentifier = 'core-tslib_fe-get_cache_timeout';
         $cachedCacheLifetime = $runtimeCache->get($cachedCacheLifetimeIdentifier);
@@ -3701,7 +3297,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      */
     protected function setOutputLanguage()
     {
-        $this->languageService = LanguageService::createFromSiteLanguage($this->language);
+        $this->languageService = GeneralUtility::makeInstance(LanguageServiceFactory::class)->createFromSiteLanguage($this->language);
         // Always disable debugging for TSFE
         $this->languageService->debugKey = false;
     }
@@ -3716,7 +3312,6 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     public function convOutputCharset($content)
     {
         if ($this->metaCharset !== 'utf-8') {
-            /** @var CharsetConverter $charsetConverter */
             $charsetConverter = GeneralUtility::makeInstance(CharsetConverter::class);
             try {
                 $content = $charsetConverter->conv($content, 'utf-8', $this->metaCharset);
@@ -3812,7 +3407,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                         . 'CASE WHEN '
                         . $queryBuilder->expr()->lte(
                             $timeFields[$field],
-                            $queryBuilder->createNamedParameter($now, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($now, Connection::PARAM_INT)
                         )
                         . ' THEN NULL ELSE ' . $queryBuilder->quoteIdentifier($timeFields[$field]) . ' END'
                         . ') AS ' . $queryBuilder->quoteIdentifier($timeFields[$field])
@@ -3820,7 +3415,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                 $timeConditions->add(
                     $queryBuilder->expr()->gt(
                         $timeFields[$field],
-                        $queryBuilder->createNamedParameter($now, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($now, Connection::PARAM_INT)
                     )
                 );
             }
@@ -3834,12 +3429,12 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'pid',
-                        $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)
                     ),
                     $timeConditions
                 )
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
             if ($row) {
                 foreach ($timeFields as $timeField => $_) {
@@ -3986,7 +3581,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
                 'header' => $header,
                 // "replace existing headers" is turned on by default, unless turned off
                 'replace' => ($options['replace'] ?? '') !== '0',
-                'statusCode' => (int)($options['httpResponseCode'] ?? 0) ?: null
+                'statusCode' => (int)($options['httpResponseCode'] ?? 0) ?: null,
             ];
         }
         return $additionalHeaders;
@@ -4001,13 +3596,28 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     }
 
     /**
+     * Log the page access failure with additional request information
+     *
+     * @param string $message
+     * @param ServerRequestInterface $request
+     */
+    protected function logPageAccessFailure(string $message, ServerRequestInterface $request): void
+    {
+        $context = ['pageId' => $this->id];
+        if (($normalizedParams = $request->getAttribute('normalizedParams')) instanceof NormalizedParams) {
+            $context['requestUrl'] = $normalizedParams->getRequestUrl();
+        }
+        $this->logger->error($message, $context);
+    }
+
+    /**
      * Returns the current BE user.
      *
-     * @return \TYPO3\CMS\Backend\FrontendBackendUserAuthentication
+     * @return FrontendBackendUserAuthentication|null
      */
     protected function getBackendUser()
     {
-        return $GLOBALS['BE_USER'];
+        return $GLOBALS['BE_USER'] ?? null;
     }
 
     /**
@@ -4031,11 +3641,13 @@ class TypoScriptFrontendController implements LoggerAwareInterface
      */
     public static function getGlobalInstance(): ?self
     {
-        if ($GLOBALS['TSFE'] instanceof self) {
+        if (($GLOBALS['TSFE'] ?? null) instanceof self) {
             return $GLOBALS['TSFE'];
         }
 
-        if (!(TYPO3_REQUESTTYPE & TYPO3_REQUESTTYPE_FE)) {
+        if (!($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            || !ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
+        ) {
             // Return null for now (together with shared: false in Services.yaml) as TSFE might not be available in backend context
             // That's not an error then
             return null;
@@ -4049,7 +3661,7 @@ class TypoScriptFrontendController implements LoggerAwareInterface
         return $this->language;
     }
 
-    public function getSite(): Site
+    public function getSite(): SiteInterface
     {
         return $this->site;
     }
@@ -4062,167 +3674,5 @@ class TypoScriptFrontendController implements LoggerAwareInterface
     public function getPageArguments(): PageArguments
     {
         return $this->pageArguments;
-    }
-
-    /**
-     * Deprecation messages for TYPO3 10 - public properties of TSFE which have been (re)moved
-     */
-    /**
-     * Checks if the property of the given name is set.
-     *
-     * Unmarked protected properties must return false as usual.
-     * Marked properties are evaluated by isset().
-     *
-     * This method is not called for public properties.
-     *
-     * @param string $propertyName
-     * @return bool
-     */
-    public function __isset(string $propertyName)
-    {
-        switch ($propertyName) {
-            case 'domainStartPage':
-                trigger_error('Property $TSFE->domainStartPage is not in use anymore as this information is now stored within the Site object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                return  true;
-            case 'cHash':
-                trigger_error('Property $TSFE->cHash is not in use anymore as this information is now stored within the PageArguments object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                return isset($this->pageArguments->getArguments()['cHash']);
-            case 'cHash_array':
-                trigger_error('Property $TSFE->cHash_array is not in use anymore as this information is now stored within the PageArguments object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                $value = $this->getRelevantParametersForCachingFromPageArguments($this->pageArguments);
-                return !empty($value);
-            case 'sys_language_isocode':
-                trigger_error('Property $TSFE->sys_language_isocode is not in use anymore as this information is now stored within the SiteLanguage object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                return isset($this->$propertyName);
-            case 'divSection':
-                trigger_error('Property $TSFE->divSection is not in use anymore. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                return isset($this->$propertyName);
-            case 'fePreview':
-                trigger_error('Property $TSFE->fePreview is not in use anymore as this information is now stored within the FrontendPreview aspect.', E_USER_DEPRECATED);
-                return $this->context->hasAspect('frontend.preview');
-            case 'forceTemplateParsing':
-                trigger_error('Property $TSFE->forceTemplateParsing is not in use anymore as this information is now stored within the TypoScript aspect.', E_USER_DEPRECATED);
-                return $this->context->hasAspect('typoscript') && $this->context->getPropertyFromAspect('typoscript', 'forcedTemplateParsing');
-        }
-        return false;
-    }
-
-    /**
-     * Gets the value of the property of the given name if tagged.
-     *
-     * The evaluation is done in the assumption that this method is never
-     * reached for a public property.
-     *
-     * @param string $propertyName
-     * @return mixed
-     */
-    public function __get(string $propertyName)
-    {
-        switch ($propertyName) {
-            case 'domainStartPage':
-                trigger_error('Property $TSFE->domainStartPage is not in use anymore as this information is now stored within the Site object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                return $this->site->getRootPageId();
-            case 'cHash':
-                trigger_error('Property $TSFE->cHash is not in use anymore as this information is now stored within the PageArguments object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                return $this->pageArguments->getArguments()['cHash'] ?? false;
-            case 'cHash_array':
-                trigger_error('Property $TSFE->cHash_array is not in use anymore as this information is now stored within the PageArguments object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                return $this->getRelevantParametersForCachingFromPageArguments($this->pageArguments);
-            case 'sys_language_isocode':
-                trigger_error('Property $TSFE->sys_language_isocode is not in use anymore as this information is now stored within the SiteLanguage object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                return $this->sys_language_isocode ?? $this->language->getTwoLetterIsoCode();
-            case 'divSection':
-                trigger_error('Property $TSFE->divSection is not in use anymore. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'fePreview':
-                trigger_error('Property $TSFE->fePreview is not in use anymore as this information is now stored within the FrontendPreview aspect.', E_USER_DEPRECATED);
-                if ($this->context->hasAspect('frontend.preview')) {
-                    return $this->context->getPropertyFromAspect('frontend.preview', 'isPreview');
-                }
-                break;
-            case 'forceTemplateParsing':
-                trigger_error('Property $TSFE->forceTemplateParsing is not in use anymore as this information is now stored within the TypoScript aspect.', E_USER_DEPRECATED);
-                if ($this->context->hasAspect('typoscript')) {
-                    return $this->context->getPropertyFromAspect('typoscript', 'forcedTemplateParsing');
-                }
-                break;
-        }
-        return $this->$propertyName;
-    }
-
-    /**
-     * Sets the property of the given name if tagged.
-     *
-     * Additionally it's allowed to set unknown properties.
-     *
-     * The evaluation is done in the assumption that this method is never
-     * reached for a public property.
-     *
-     * @param string $propertyName
-     * @param mixed $propertyValue
-     */
-    public function __set(string $propertyName, $propertyValue)
-    {
-        switch ($propertyName) {
-            case 'domainStartPage':
-                trigger_error('Property $TSFE->domainStartPage is not in use anymore as this information is now stored within the Site object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'cHash':
-                trigger_error('Property $TSFE->cHash is not in use anymore as this information is now stored within the PageArguments object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'cHash_array':
-                trigger_error('Property $TSFE->cHash_array is not in use anymore as this information is now stored within the PageArguments object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'sys_language_isocode':
-                trigger_error('Property $TSFE->sys_language_isocode is not in use anymore as this information is now stored within the SiteLanguage object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'divSection':
-                trigger_error('Property $TSFE->divSection is not in use anymore. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'fePreview':
-                trigger_error('Property $TSFE->fePreview is not in use anymore as this information is now stored within the FrontendPreview aspect.', E_USER_DEPRECATED);
-                $this->context->setAspect('frontend.preview', GeneralUtility::makeInstance(PreviewAspect::class, (bool)$propertyValue));
-                break;
-            case 'forceTemplateParsing':
-                trigger_error('Property $TSFE->forceTemplateParsing is not in use anymore as this information is now stored within the TypoScript aspect.', E_USER_DEPRECATED);
-                $this->context->setAspect('typoscript', GeneralUtility::makeInstance(TypoScriptAspect::class, (bool)$propertyValue));
-                break;
-        }
-        $this->$propertyName = $propertyValue;
-    }
-
-    /**
-     * Unsets the property of the given name if tagged.
-     *
-     * @param string $propertyName
-     */
-    public function __unset(string $propertyName)
-    {
-        switch ($propertyName) {
-            case 'domainStartPage':
-                trigger_error('Property $TSFE->domainStartPage is not in use anymore as this information is now stored within the Site object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'cHash':
-                trigger_error('Property $TSFE->cHash is not in use anymore as this information is now stored within the PageArguments object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'cHash_array':
-                trigger_error('Property $TSFE->cHash_array is not in use anymore as this information is now stored within the PageArguments object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'sys_language_isocode':
-                trigger_error('Property $TSFE->sys_language_isocode is not in use anymore as this information is now stored within the SiteLanguage object. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'divSection':
-                trigger_error('Property $TSFE->divSection is not in use anymore. Will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-                break;
-            case 'fePreview':
-                trigger_error('Property $TSFE->fePreview is not in use anymore as this information is now stored within the FrontendPreview aspect.', E_USER_DEPRECATED);
-                $this->context->setAspect('frontend.preview', GeneralUtility::makeInstance(PreviewAspect::class, false));
-                break;
-            case 'forceTemplateParsing':
-                trigger_error('Property $TSFE->forceTemplateParsing is not in use anymore as this information is now stored within the TypoScript aspect.', E_USER_DEPRECATED);
-                $this->context->setAspect('typoscript', GeneralUtility::makeInstance(TypoScriptAspect::class, false));
-                break;
-        }
-        unset($this->$propertyName);
     }
 }

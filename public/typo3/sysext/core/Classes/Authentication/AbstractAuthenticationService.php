@@ -17,6 +17,7 @@ namespace TYPO3\CMS\Core\Authentication;
 
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
@@ -65,13 +66,6 @@ class AbstractAuthenticationService implements LoggerAwareInterface
     public $db_user = [];
 
     /**
-     * Usergroups db table definition
-     *
-     * @var array
-     */
-    public $db_groups = [];
-
-    /**
      * If the writelog() functions is called if a login-attempt has be tried without success
      *
      * @var bool
@@ -99,7 +93,6 @@ class AbstractAuthenticationService implements LoggerAwareInterface
         $this->login = $loginData;
         $this->authInfo = $authInfo;
         $this->db_user = $this->getServiceOption('db_user', $authInfo['db_user'] ?? [], false);
-        $this->db_groups = $this->getServiceOption('db_groups', $authInfo['db_groups'] ?? [], false);
         $this->writeAttemptLog = $this->pObj->writeAttemptLog ?? true;
     }
 
@@ -129,7 +122,7 @@ class AbstractAuthenticationService implements LoggerAwareInterface
      * @param string $username User name
      * @param string $extraWhere Additional WHERE clause: " AND ...
      * @param array|string $dbUserSetup User db table definition, or empty string for $this->db_user
-     * @return mixed User array or FALSE
+     * @return array<string, mixed>|false User array or FALSE
      */
     public function fetchUserRecord($username, $extraWhere = '', $dbUserSetup = '')
     {
@@ -149,15 +142,15 @@ class AbstractAuthenticationService implements LoggerAwareInterface
                     $constraints,
                     $query->expr()->eq(
                         $dbUser['username_column'],
-                        $query->createNamedParameter($username, \PDO::PARAM_STR)
+                        $query->createNamedParameter($username, Connection::PARAM_STR)
                     )
                 );
             }
             $user = $query->select('*')
                 ->from($dbUser['table'])
                 ->where(...$constraints)
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
         }
         return $user;
     }

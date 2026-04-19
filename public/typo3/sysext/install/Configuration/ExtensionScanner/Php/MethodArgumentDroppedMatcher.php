@@ -83,21 +83,21 @@ return [
         'maximumNumberOfArguments' => 1,
         'restFiles' => [
             'Breaking-80700-DeprecatedFunctionalityRemoved.rst',
-            'Deprecation-71917-DeprecateTheArgumentHscForGetLLGetLLLAndSL.rst'
+            'Deprecation-71917-DeprecateTheArgumentHscForGetLLGetLLLAndSL.rst',
         ],
     ],
     'TYPO3\CMS\Lang\LanguageService->getLLL' => [
         'maximumNumberOfArguments' => 2,
         'restFiles' => [
             'Breaking-80700-DeprecatedFunctionalityRemoved.rst',
-            'Deprecation-71917-DeprecateTheArgumentHscForGetLLGetLLLAndSL.rst'
+            'Deprecation-71917-DeprecateTheArgumentHscForGetLLGetLLLAndSL.rst',
         ],
     ],
     'TYPO3\CMS\Lang\LanguageService->sL' => [
         'maximumNumberOfArguments' => 1,
         'restFiles' => [
             'Breaking-80700-DeprecatedFunctionalityRemoved.rst',
-            'Deprecation-71917-DeprecateTheArgumentHscForGetLLGetLLLAndSL.rst'
+            'Deprecation-71917-DeprecateTheArgumentHscForGetLLGetLLLAndSL.rst',
         ],
     ],
     'TYPO3\CMS\Frontend\Page\PageRepository->getRawRecord' => [
@@ -228,6 +228,7 @@ return [
         'maximumNumberOfArguments' => 1,
         'restFiles' => [
             'Deprecation-88567-GLOBALS_LOCAL_LANG.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\IndexedSearch\Indexer->backend_initIndexer' => [
@@ -240,6 +241,126 @@ return [
         'maximumNumberOfArguments' => 1,
         'restFiles' => [
             'Breaking-88758-SelectiveConcatenationOfCSSFilesInResourceCompressorRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Backend\Utility\BackendUtility->wrapClickMenuOnIcon' => [
+        'maximumNumberOfArguments' => 4,
+        'restFiles' => [
+            'Deprecation-92583-DeprecateLastArgumentsOfWrapClickMenuOnIcon.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer->getQueryArguments' => [
+        'maximumNumberOfArguments' => 1,
+        'restFiles' => [
+            'Breaking-93041-RemoveTypoScriptOptionAddQueryStringmethod.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\AbstractFile->getPublicUrl' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\File->getPublicUrl' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\FileInterface->getPublicUrl' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\FileReference->getPublicUrl' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\Folder->getPublicUrl' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\InaccessibleFolder->getPublicUrl' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\ProcessedFile->getPublicUrl' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\ResourceStorage->getPublicUrl' => [
+        'maximumNumberOfArguments' => 1,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\OnlineMedia\Helpers\OnlineMediaHelperInterface->getPublicUrl' => [
+        'maximumNumberOfArguments' => 1,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\OnlineMedia\Helpers\YouTubeHelper->getPublicUrl' => [
+        'maximumNumberOfArguments' => 1,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Resource\OnlineMedia\Helpers\VimeoHelper->getPublicUrl' => [
+        'maximumNumberOfArguments' => 1,
+        'restFiles' => [
+            'Deprecation-94193-PublicUrlWithRelativePathsInFALAPI.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Core\ApplicationInterface->run' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-94272-DeprecatedApplication-runCallback.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->writeForeignField' => [
+        'maximumNumberOfArguments' => 3,
+        'restFiles' => [
+            'Deprecation-95062-SkipSortingArgumentOfRelationHandler-writeForeignField.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer->getATagParams' => [
+        'maximumNumberOfArguments' => 1,
+        'restFiles' => [
+            'Deprecation-95219-TypoScriptFrontendController-ATagParams.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->writeUC' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-95320-VariousMethodArgumentsInAuthenticationObjects.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->unpack_uc' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-95320-VariousMethodArgumentsInAuthenticationObjects.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\BackendUserAuthentication->backendCheckLogin' => [
+        'maximumNumberOfArguments' => 0,
+        'restFiles' => [
+            'Deprecation-95320-VariousMethodArgumentsInAuthenticationObjects.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\BackendUserAuthentication->isInWebMount' => [
+        'maximumNumberOfArguments' => 2,
+        'restFiles' => [
+            'Deprecation-95320-VariousMethodArgumentsInAuthenticationObjects.rst',
         ],
     ],
 ];

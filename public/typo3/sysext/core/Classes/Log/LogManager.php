@@ -16,8 +16,11 @@
 namespace TYPO3\CMS\Core\Log;
 
 use Psr\Log\InvalidArgumentException;
+use Psr\Log\LoggerInterface;
 use TYPO3\CMS\Core\Log\Exception\InvalidLogProcessorConfigurationException;
 use TYPO3\CMS\Core\Log\Exception\InvalidLogWriterConfigurationException;
+use TYPO3\CMS\Core\Log\Processor\ProcessorInterface;
+use TYPO3\CMS\Core\Log\Writer\WriterInterface;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
@@ -31,33 +34,27 @@ class LogManager implements SingletonInterface, LogManagerInterface
     /**
      * @var string
      */
-    const CONFIGURATION_TYPE_WRITER = 'writer';
+    public const CONFIGURATION_TYPE_WRITER = 'writer';
 
     /**
      * @var string
      */
-    const CONFIGURATION_TYPE_PROCESSOR = 'processor';
+    public const CONFIGURATION_TYPE_PROCESSOR = 'processor';
 
     /**
      * Loggers to retrieve them for repeated use.
-     *
-     * @var array
      */
-    protected $loggers = [];
+    protected array $loggers = [];
 
     /**
      * Default / global / root logger.
-     *
-     * @var \TYPO3\CMS\Core\Log\Logger
      */
-    protected $rootLogger;
+    protected Logger $rootLogger;
 
     /**
      * Unique ID of the request
-     *
-     * @var string
      */
-    protected $requestId = '';
+    protected string $requestId = '';
 
     /**
      * Constructor
@@ -89,25 +86,25 @@ class LogManager implements SingletonInterface, LogManagerInterface
      * as parameter.
      *
      * @param string $name Logger name, empty to get the global "root" logger.
-     * @return \TYPO3\CMS\Core\Log\Logger Logger with name $name
+     * @return Logger Logger with name $name
      */
-    public function getLogger($name = '')
+    public function getLogger(string $name = ''): LoggerInterface
     {
-        /** @var \TYPO3\CMS\Core\Log\Logger $logger */
-        $logger = null;
         // Transform namespaces and underscore class names to the dot-name style
         $separators = ['_', '\\'];
         $name = str_replace($separators, '.', $name);
-        if (isset($this->loggers[$name])) {
-            $logger = $this->loggers[$name];
-        } else {
-            // Lazy instantiation
-            /** @var \TYPO3\CMS\Core\Log\Logger $logger */
-            $logger = GeneralUtility::makeInstance(Logger::class, $name, $this->requestId);
-            $this->loggers[$name] = $logger;
-            $this->setWritersForLogger($logger);
-            $this->setProcessorsForLogger($logger);
-        }
+
+        return $this->loggers[$name] ??= $this->makeLogger($name, $this->requestId);
+    }
+
+    /**
+     * Instantiates a new logger object, with the appropriate attached writers and processors.
+     */
+    protected function makeLogger(string $name, string $requestId): Logger
+    {
+        $logger = GeneralUtility::makeInstance(Logger::class, $name, $requestId);
+        $this->setWritersForLogger($logger);
+        $this->setProcessorsForLogger($logger);
         return $logger;
     }
 
@@ -140,17 +137,19 @@ class LogManager implements SingletonInterface, LogManagerInterface
     {
         $configuration = $this->getConfigurationForLogger(self::CONFIGURATION_TYPE_WRITER, $logger->getName());
         foreach ($configuration as $severityLevel => $writer) {
+            $writer = array_filter($writer, static fn(array $options) => !($options['disabled'] ?? false));
             foreach ($writer as $logWriterClassName => $logWriterOptions) {
-                if ($logWriterOptions['disabled'] ?? false) {
-                    continue;
-                }
-                unset($logWriterOptions['disabled']);
                 try {
-                    /** @var \TYPO3\CMS\Core\Log\Writer\WriterInterface $logWriter */
+                    unset($logWriterOptions['disabled']);
+                    /** @var WriterInterface $logWriter */
                     $logWriter = GeneralUtility::makeInstance($logWriterClassName, $logWriterOptions);
                     $logger->addWriter($severityLevel, $logWriter);
                 } catch (InvalidArgumentException|InvalidLogWriterConfigurationException $e) {
-                    $logger->warning('Instantiation of LogWriter "' . $logWriterClassName . '" failed for logger ' . $logger->getName() . ' (' . $e->getMessage() . ')');
+                    $logger->warning('Instantiation of LogWriter "{class_name}" failed for logger {name}', [
+                        'class_name' => $logWriterClassName,
+                        'name' => $logger->getName(),
+                        'exception' => $e,
+                    ]);
                 }
             }
         }
@@ -167,11 +166,15 @@ class LogManager implements SingletonInterface, LogManagerInterface
         foreach ($configuration as $severityLevel => $processor) {
             foreach ($processor as $logProcessorClassName => $logProcessorOptions) {
                 try {
-                    /** @var \TYPO3\CMS\Core\Log\Processor\ProcessorInterface $logProcessor */
+                    /** @var ProcessorInterface $logProcessor */
                     $logProcessor = GeneralUtility::makeInstance($logProcessorClassName, $logProcessorOptions);
                     $logger->addProcessor($severityLevel, $logProcessor);
                 } catch (InvalidArgumentException|InvalidLogProcessorConfigurationException $e) {
-                    $logger->warning('Instantiation of LogProcessor "' . $logProcessorClassName . '" failed for logger ' . $logger->getName() . ' (' . $e->getMessage() . ')');
+                    $logger->warning('Instantiation of LogProcessor "{class_name}" failed for logger {name}', [
+                        'class_name' => $logProcessorClassName,
+                        'name' => $logger->getName(),
+                        'exception' => $e,
+                    ]);
                 }
             }
         }
@@ -193,7 +196,7 @@ class LogManager implements SingletonInterface, LogManagerInterface
         // Search in the $TYPO3_CONF_VARS['LOG'] array
         // for these keys, for example "writerConfiguration"
         $configurationKey = $configurationType . 'Configuration';
-        $configuration = $GLOBALS['TYPO3_CONF_VARS']['LOG'];
+        $configuration = $GLOBALS['TYPO3_CONF_VARS']['LOG'] ?? [];
         $result = $configuration[$configurationKey] ?? [];
         // Walk from general to special (t3lib, t3lib.db, t3lib.db.foo)
         // and search for the most specific configuration

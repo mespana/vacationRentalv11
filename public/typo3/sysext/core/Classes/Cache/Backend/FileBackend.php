@@ -28,10 +28,10 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class FileBackend extends SimpleFileBackend implements FreezableBackendInterface, TaggableBackendInterface
 {
-    const SEPARATOR = '^';
-    const EXPIRYTIME_FORMAT = 'YmdHis';
-    const EXPIRYTIME_LENGTH = 14;
-    const DATASIZE_DIGITS = 10;
+    public const SEPARATOR = '^';
+    public const EXPIRYTIME_FORMAT = 'YmdHis';
+    public const EXPIRYTIME_LENGTH = 14;
+    public const DATASIZE_DIGITS = 10;
     /**
      * A file extension to use for each cache entry.
      *
@@ -218,23 +218,10 @@ class FileBackend extends SimpleFileBackend implements FreezableBackendInterface
      */
     public function remove($entryIdentifier)
     {
-        if ($entryIdentifier !== PathUtility::basename($entryIdentifier)) {
-            throw new \InvalidArgumentException('The specified entry identifier must not contain a path segment.', 1282073035);
-        }
-        if ($entryIdentifier === '') {
-            throw new \InvalidArgumentException('The specified entry identifier must not be empty.', 1298114279);
-        }
         if ($this->frozen === true) {
             throw new \RuntimeException(sprintf('Cannot remove cache entry because the backend of cache "%s" is frozen.', $this->cacheIdentifier), 1323344193);
         }
-        $pathAndFilename = $this->cacheDirectory . $entryIdentifier . $this->cacheEntryFileExtension;
-        if (file_exists($pathAndFilename) === false) {
-            return false;
-        }
-        if (@unlink($pathAndFilename) === false) {
-            return false;
-        }
-        return true;
+        return parent::remove($entryIdentifier);
     }
 
     /**

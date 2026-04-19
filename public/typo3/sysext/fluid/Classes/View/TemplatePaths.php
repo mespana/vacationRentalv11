@@ -15,12 +15,14 @@
 
 namespace TYPO3\CMS\Fluid\View;
 
+use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
+use TYPO3\CMS\Extbase\Configuration\ConfigurationManager;
 use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
 
 /**
  * Class TemplatePaths
@@ -57,13 +59,11 @@ class TemplatePaths extends \TYPO3Fluid\Fluid\View\TemplatePaths
     }
 
     /**
-     * @return ConfigurationManagerInterface
+     * @return ConfigurationManager
      */
     protected function getConfigurationManager()
     {
-        $objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        $configurationManager = $objectManager->get(ConfigurationManagerInterface::class);
-        return $configurationManager;
+        return GeneralUtility::makeInstance(ConfigurationManager::class);
     }
 
     /**
@@ -80,7 +80,7 @@ class TemplatePaths extends \TYPO3Fluid\Fluid\View\TemplatePaths
         $paths = [
             self::CONFIG_TEMPLATEROOTPATHS => [$resources . 'Templates/'],
             self::CONFIG_PARTIALROOTPATHS => [$resources . 'Partials/'],
-            self::CONFIG_LAYOUTROOTPATHS => [$resources . 'Layouts/']
+            self::CONFIG_LAYOUTROOTPATHS => [$resources . 'Layouts/'],
         ];
 
         $configuredPaths = [];
@@ -109,7 +109,11 @@ class TemplatePaths extends \TYPO3Fluid\Fluid\View\TemplatePaths
 
         foreach ($paths as $name => $defaultPaths) {
             if (!empty($configuredPaths[$name])) {
-                $paths[$name] = array_merge($defaultPaths, ArrayUtility::sortArrayWithIntegerKeys((array)$configuredPaths[$name]));
+                $configured = ArrayUtility::sortArrayWithIntegerKeys((array)$configuredPaths[$name]);
+                // calculate implicit default paths which have not been explicitly configured
+                $implicitDefaultPaths = array_diff($defaultPaths, $configured);
+                // prepend implicit default paths (which have not been found in configured paths), as fallbacks
+                $paths[$name] = array_merge($implicitDefaultPaths, $configured);
             }
         }
 
@@ -165,18 +169,6 @@ class TemplatePaths extends \TYPO3Fluid\Fluid\View\TemplatePaths
     }
 
     /**
-     * Public API for currently protected method. Can be dropped when switching to
-     * Fluid 1.1.0 or above.
-     *
-     * @param string $partialName
-     * @return string
-     */
-    public function getPartialPathAndFilename($partialName)
-    {
-        return parent::getPartialPathAndFilename($partialName);
-    }
-
-    /**
      * Get absolute path to template file
      *
      * @return string Returns the absolute path to a Fluid template file
@@ -209,16 +201,18 @@ class TemplatePaths extends \TYPO3Fluid\Fluid\View\TemplatePaths
     /**
      * @return bool
      */
-    protected function isBackendMode()
+    protected function isBackendMode(): bool
     {
-        return TYPO3_MODE === 'BE';
+        return ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend();
     }
 
     /**
      * @return bool
      */
-    protected function isFrontendMode()
+    protected function isFrontendMode(): bool
     {
-        return TYPO3_MODE === 'FE';
+        return ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend();
     }
 }

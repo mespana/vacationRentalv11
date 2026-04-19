@@ -22,9 +22,9 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class State
 {
-    const STATE_CUSTOM = 'custom';
-    const STATE_PARENT = 'parent';
-    const STATE_SOURCE = 'source';
+    public const STATE_CUSTOM = 'custom';
+    public const STATE_PARENT = 'parent';
+    public const STATE_SOURCE = 'source';
 
     /**
      * @param string $tableName
@@ -47,7 +47,7 @@ class State
      * @param string|null $json
      * @return State|null
      */
-    public static function fromJSON(string $tableName, string $json = null)
+    public static function fromJSON(string $tableName, ?string $json = null)
     {
         if (!static::isApplicable($tableName)) {
             return null;
@@ -84,7 +84,7 @@ class State
         return array_keys(
             array_filter(
                 $GLOBALS['TCA'][$tableName]['columns'] ?? [],
-                function (array $fieldConfiguration) {
+                static function (array $fieldConfiguration) {
                     return !empty(
                         $fieldConfiguration['config']
                             ['behaviour']['allowLanguageSynchronization']
@@ -309,7 +309,7 @@ class State
         $fieldNames = static::getFieldNames($this->tableName);
         return array_intersect_key(
             $states,
-            array_combine($fieldNames, $fieldNames)
+            array_combine($fieldNames, $fieldNames) ?: []
         );
     }
 

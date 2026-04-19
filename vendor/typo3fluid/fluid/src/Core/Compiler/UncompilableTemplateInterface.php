@@ -1,4 +1,10 @@
 <?php
+
+/*
+ * This file belongs to the package "TYPO3 Fluid".
+ * See LICENSE.txt that was shipped with this package.
+ */
+
 namespace TYPO3Fluid\Fluid\Core\Compiler;
 
 /**
@@ -13,6 +19,4 @@ namespace TYPO3Fluid\Fluid\Core\Compiler;
  * The result is that the template parser will always parse the
  * original template.
  */
-interface UncompilableTemplateInterface
-{
-}
+interface UncompilableTemplateInterface {}

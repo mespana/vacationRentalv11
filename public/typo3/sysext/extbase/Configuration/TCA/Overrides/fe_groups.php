@@ -1,6 +1,6 @@
 <?php
 
-defined('TYPO3_MODE') or die();
+defined('TYPO3') or die();
 
 if (!isset($GLOBALS['TCA']['fe_groups']['ctrl']['type'])) {
     $tca = [
@@ -16,13 +16,12 @@ if (!isset($GLOBALS['TCA']['fe_groups']['ctrl']['type'])) {
                     'renderType' => 'selectSingle',
                     'items' => [
                         ['LLL:EXT:extbase/Resources/Private/Language/locallang_db.xlf:fe_groups.tx_extbase_type.0', '0'],
-                        ['LLL:EXT:extbase/Resources/Private/Language/locallang_db.xlf:fe_groups.tx_extbase_type.Tx_Extbase_Domain_Model_FrontendUserGroup', 'Tx_Extbase_Domain_Model_FrontendUserGroup']
+                        ['LLL:EXT:extbase/Resources/Private/Language/locallang_db.xlf:fe_groups.tx_extbase_type.Tx_Extbase_Domain_Model_FrontendUserGroup', 'Tx_Extbase_Domain_Model_FrontendUserGroup'],
                     ],
-                    'size' => 1,
                     'maxitems' => 1,
-                    'default' => 0
-                ]
-            ]
+                    'default' => 0,
+                ],
+            ],
         ],
         'types' => [
             'Tx_Extbase_Domain_Model_FrontendUserGroup' => $GLOBALS['TCA']['fe_groups']['types']['0'],

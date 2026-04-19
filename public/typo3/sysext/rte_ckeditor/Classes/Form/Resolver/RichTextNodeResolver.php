@@ -47,24 +47,20 @@ class RichTextNodeResolver implements NodeResolverInterface
     /**
      * Returns RichTextElement as class name if RTE widget should be rendered.
      *
-     * @return string|void New class name or void if this resolver does not change current class name.
+     * @return string|null New class name or null if this resolver does not change current class name.
      */
     public function resolve()
     {
         $parameterArray = $this->data['parameterArray'];
         $backendUser = $this->getBackendUserAuthentication();
-        if (// This field is not read only
-            !$parameterArray['fieldConf']['config']['readOnly']
-            // If RTE is generally enabled by user settings and RTE object registry can return something valid
-            && $backendUser->isRTE()
+        if (// If RTE is generally enabled by user settings and RTE object registry can return something valid
+            $backendUser->isRTE()
             // If RTE is enabled for field
-            && isset($parameterArray['fieldConf']['config']['enableRichtext'])
-            && (bool)$parameterArray['fieldConf']['config']['enableRichtext'] === true
+            && (bool)($parameterArray['fieldConf']['config']['enableRichtext'] ?? false) === true
             // If RTE config is found (prepared by TcaText data provider)
-            && isset($parameterArray['fieldConf']['config']['richtextConfiguration'])
-            && is_array($parameterArray['fieldConf']['config']['richtextConfiguration'])
+            && is_array($parameterArray['fieldConf']['config']['richtextConfiguration'] ?? null)
             // If RTE is not disabled on configuration level
-            && !$parameterArray['fieldConf']['config']['richtextConfiguration']['disabled']
+            && !($parameterArray['fieldConf']['config']['richtextConfiguration']['disabled'] ?? false)
         ) {
             return RichTextElement::class;
         }

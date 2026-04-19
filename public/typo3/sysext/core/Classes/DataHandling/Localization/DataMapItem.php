@@ -24,13 +24,13 @@ use TYPO3\CMS\Core\Utility\MathUtility;
  */
 class DataMapItem
 {
-    const TYPE_PARENT = 'parent';
-    const TYPE_DIRECT_CHILD = 'directChild';
-    const TYPE_GRAND_CHILD = 'grandChild';
+    public const TYPE_PARENT = 'parent';
+    public const TYPE_DIRECT_CHILD = 'directChild';
+    public const TYPE_GRAND_CHILD = 'grandChild';
 
-    const SCOPE_PARENT = State::STATE_PARENT;
-    const SCOPE_SOURCE = State::STATE_SOURCE;
-    const SCOPE_EXCLUDE = 'exclude';
+    public const SCOPE_PARENT = State::STATE_PARENT;
+    public const SCOPE_SOURCE = State::STATE_SOURCE;
+    public const SCOPE_EXCLUDE = 'exclude';
 
     /**
      * @var string
@@ -68,7 +68,7 @@ class DataMapItem
     protected $type;
 
     /**
-     * @var State
+     * @var State|null
      */
     protected $state;
 
@@ -101,7 +101,7 @@ class DataMapItem
      * @param array $suggestedValues
      * @param array $persistedValues
      * @param array $configurationFieldNames
-     * @return object|DataMapItem
+     * @return DataMapItem
      */
     public static function build(
         string $tableName,
@@ -119,10 +119,10 @@ class DataMapItem
             $configurationFieldNames
         );
 
-        $item->language = (int)($suggestedValues[$item->getLanguageFieldName()] ?? $persistedValues[$item->getLanguageFieldName()]);
-        $item->setParent($suggestedValues[$item->getParentFieldName()] ?? $persistedValues[$item->getParentFieldName()]);
+        $item->language = (int)($suggestedValues[$item->getLanguageFieldName()] ?? $persistedValues[$item->getLanguageFieldName()] ?? 0);
+        $item->setParent($suggestedValues[$item->getParentFieldName()] ?? $persistedValues[$item->getParentFieldName()] ?? '');
         if ($item->getSourceFieldName() !== null) {
-            $item->setSource($suggestedValues[$item->getSourceFieldName()] ?? $persistedValues[$item->getSourceFieldName()]);
+            $item->setSource($suggestedValues[$item->getSourceFieldName()] ?? $persistedValues[$item->getSourceFieldName()] ?? '');
         }
 
         return $item;
@@ -224,7 +224,7 @@ class DataMapItem
      */
     public function getSourceFieldName()
     {
-        return $this->configurationFieldNames['source'];
+        return $this->configurationFieldNames['source'] ?? null;
     }
 
     /**
@@ -283,9 +283,9 @@ class DataMapItem
     }
 
     /**
-     * @return State
+     * @return State|null
      */
-    public function getState(): State
+    public function getState(): ?State
     {
         if ($this->state === null && !$this->isParentType()) {
             $this->state = $this->buildState();
@@ -410,11 +410,12 @@ class DataMapItem
         if (MathUtility::canBeInterpretedAsInteger($idValue)) {
             return $idValue;
         }
+        $idValue = (string)$idValue;
         if (strpos($idValue, 'NEW') === 0) {
             return $idValue;
         }
         // @todo Handle if $tableName does not match $this->tableName
-        [$tableName, $id] = BackendUtility::splitTable_Uid($idValue);
+        $id = BackendUtility::splitTable_Uid($idValue)[1];
         return $id;
     }
 

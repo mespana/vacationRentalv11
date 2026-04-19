@@ -17,6 +17,7 @@ namespace TYPO3\CMS\Fluid\ViewHelpers;
 
 use TYPO3\CMS\Core\Imaging\ImageManipulation\CropVariantCollection;
 use TYPO3\CMS\Core\Resource\Exception\ResourceDoesNotExistException;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Service\ImageService;
 use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractTagBasedViewHelper;
 use TYPO3Fluid\Fluid\Core\ViewHelper\Exception;
@@ -94,17 +95,12 @@ class ImageViewHelper extends AbstractTagBasedViewHelper
      */
     protected $tagName = 'img';
 
-    /**
-     * @var \TYPO3\CMS\Extbase\Service\ImageService
-     */
-    protected $imageService;
+    protected ImageService $imageService;
 
-    /**
-     * @param \TYPO3\CMS\Extbase\Service\ImageService $imageService
-     */
-    public function injectImageService(ImageService $imageService)
+    public function __construct()
     {
-        $this->imageService = $imageService;
+        parent::__construct();
+        $this->imageService = GeneralUtility::makeInstance(ImageService::class);
     }
 
     /**
@@ -119,11 +115,12 @@ class ImageViewHelper extends AbstractTagBasedViewHelper
         $this->registerTagAttribute('longdesc', 'string', 'Specifies the URL to a document that contains a long description of an image', false);
         $this->registerTagAttribute('usemap', 'string', 'Specifies an image as a client-side image-map', false);
         $this->registerTagAttribute('loading', 'string', 'Native lazy-loading for images property. Can be "lazy", "eager" or "auto"', false);
+        $this->registerTagAttribute('decoding', 'string', 'Provides an image decoding hint to the browser. Can be "sync", "async" or "auto"', false);
 
         $this->registerArgument('src', 'string', 'a path to a file, a combined FAL identifier or an uid (int). If $treatIdAsReference is set, the integer is considered the uid of the sys_file_reference record. If you already got a FAL object, consider using the $image parameter instead', false, '');
         $this->registerArgument('treatIdAsReference', 'bool', 'given src argument is a sys_file_reference record', false, false);
-        $this->registerArgument('image', 'object', 'a FAL object');
-        $this->registerArgument('crop', 'string|bool', 'overrule cropping of image (setting to FALSE disables the cropping set in FileReference)');
+        $this->registerArgument('image', 'object', 'a FAL object (\\TYPO3\\CMS\\Core\\Resource\\File or \\TYPO3\\CMS\\Core\\Resource\\FileReference)');
+        $this->registerArgument('crop', 'string|bool|array', 'overrule cropping of image (setting to FALSE disables the cropping set in FileReference)');
         $this->registerArgument('cropVariant', 'string', 'select a cropping variant, in case multiple croppings have been specified or stored in FileReference', false, 'default');
         $this->registerArgument('fileExtension', 'string', 'Custom file extension to use');
 
@@ -151,72 +148,71 @@ class ImageViewHelper extends AbstractTagBasedViewHelper
             throw new Exception('You must either specify a string src or a File object.', 1382284106);
         }
 
-        // A URL was given as src, this is kept as is, and we can only scale
-        if ($src !== '' && preg_match('/^(https?:)?\/\//', $src)) {
-            $this->tag->addAttribute('src', $src);
-            if (isset($this->arguments['width'])) {
-                $this->tag->addAttribute('width', $this->arguments['width']);
-            }
-            if (isset($this->arguments['height'])) {
-                $this->tag->addAttribute('height', $this->arguments['height']);
-            }
-        } else {
-            try {
-                $image = $this->imageService->getImage($src, $this->arguments['image'], (bool)$this->arguments['treatIdAsReference']);
-                $cropString = $this->arguments['crop'];
-                if ($cropString === null && $image->hasProperty('crop') && $image->getProperty('crop')) {
-                    $cropString = $image->getProperty('crop');
-                }
-                $cropVariantCollection = CropVariantCollection::create((string)$cropString);
-                $cropVariant = $this->arguments['cropVariant'] ?: 'default';
-                $cropArea = $cropVariantCollection->getCropArea($cropVariant);
-                $processingInstructions = [
-                    'width' => $this->arguments['width'],
-                    'height' => $this->arguments['height'],
-                    'minWidth' => $this->arguments['minWidth'],
-                    'minHeight' => $this->arguments['minHeight'],
-                    'maxWidth' => $this->arguments['maxWidth'],
-                    'maxHeight' => $this->arguments['maxHeight'],
-                    'crop' => $cropArea->isEmpty() ? null : $cropArea->makeAbsoluteBasedOnFile($image),
-                ];
-                if (!empty($this->arguments['fileExtension'] ?? '')) {
-                    $processingInstructions['fileExtension'] = $this->arguments['fileExtension'];
-                }
-                $processedImage = $this->imageService->applyProcessingInstructions($image, $processingInstructions);
-                $imageUri = $this->imageService->getImageUri($processedImage, $this->arguments['absolute']);
+        if ((string)$this->arguments['fileExtension'] && !GeneralUtility::inList($GLOBALS['TYPO3_CONF_VARS']['GFX']['imagefile_ext'], (string)$this->arguments['fileExtension'])) {
+            throw new Exception('The extension ' . $this->arguments['fileExtension'] . ' is not specified in $GLOBALS[\'TYPO3_CONF_VARS\'][\'GFX\'][\'imagefile_ext\'] as a valid image file extension and can not be processed.', 1618989190);
+        }
 
-                if (!$this->tag->hasAttribute('data-focus-area')) {
-                    $focusArea = $cropVariantCollection->getFocusArea($cropVariant);
-                    if (!$focusArea->isEmpty()) {
-                        $this->tag->addAttribute('data-focus-area', $focusArea->makeAbsoluteBasedOnFile($image));
-                    }
-                }
-                $this->tag->addAttribute('src', $imageUri);
-                $this->tag->addAttribute('width', $processedImage->getProperty('width'));
-                $this->tag->addAttribute('height', $processedImage->getProperty('height'));
-
-                // The alt-attribute is mandatory to have valid html-code, therefore add it even if it is empty
-                if (empty($this->arguments['alt'])) {
-                    $this->tag->addAttribute('alt', $image->hasProperty('alternative') ? $image->getProperty('alternative') : '');
-                }
-                // Add title-attribute from property if not already set and the property is not an empty string
-                $title = (string)($image->hasProperty('title') ? $image->getProperty('title') : '');
-                if (empty($this->arguments['title']) && $title !== '') {
-                    $this->tag->addAttribute('title', $title);
-                }
-            } catch (ResourceDoesNotExistException $e) {
-                // thrown if file does not exist
-                throw new Exception($e->getMessage(), 1509741911, $e);
-            } catch (\UnexpectedValueException $e) {
-                // thrown if a file has been replaced with a folder
-                throw new Exception($e->getMessage(), 1509741912, $e);
-            } catch (\RuntimeException $e) {
-                // RuntimeException thrown if a file is outside of a storage
-                throw new Exception($e->getMessage(), 1509741913, $e);
-            } catch (\InvalidArgumentException $e) {
-                // thrown if file storage does not exist
-                throw new Exception($e->getMessage(), 1509741914, $e);
+        try {
+            $image = $this->imageService->getImage($src, $this->arguments['image'], (bool)$this->arguments['treatIdAsReference']);
+            $cropString = $this->arguments['crop'];
+            if ($cropString === null && $image->hasProperty('crop') && $image->getProperty('crop')) {
+                $cropString = $image->getProperty('crop');
             }
+
+            // CropVariantCollection needs a string, but this VH could also receive an array
+            if (is_array($cropString)) {
+                $cropString = json_encode($cropString);
+            }
+
+            $cropVariantCollection = CropVariantCollection::create((string)$cropString);
+            $cropVariant = $this->arguments['cropVariant'] ?: 'default';
+            $cropArea = $cropVariantCollection->getCropArea($cropVariant);
+            $processingInstructions = [
+                'width' => $this->arguments['width'],
+                'height' => $this->arguments['height'],
+                'minWidth' => $this->arguments['minWidth'],
+                'minHeight' => $this->arguments['minHeight'],
+                'maxWidth' => $this->arguments['maxWidth'],
+                'maxHeight' => $this->arguments['maxHeight'],
+                'crop' => $cropArea->isEmpty() ? null : $cropArea->makeAbsoluteBasedOnFile($image),
+            ];
+            if (!empty($this->arguments['fileExtension'] ?? '')) {
+                $processingInstructions['fileExtension'] = $this->arguments['fileExtension'];
+            }
+            $processedImage = $this->imageService->applyProcessingInstructions($image, $processingInstructions);
+            $imageUri = $this->imageService->getImageUri($processedImage, $this->arguments['absolute']);
+
+            if (!$this->tag->hasAttribute('data-focus-area')) {
+                $focusArea = $cropVariantCollection->getFocusArea($cropVariant);
+                if (!$focusArea->isEmpty()) {
+                    $this->tag->addAttribute('data-focus-area', $focusArea->makeAbsoluteBasedOnFile($image));
+                }
+            }
+            $this->tag->addAttribute('src', $imageUri);
+            $this->tag->addAttribute('width', $processedImage->getProperty('width'));
+            $this->tag->addAttribute('height', $processedImage->getProperty('height'));
+
+            // The alt-attribute is mandatory to have valid html-code, therefore add it even if it is empty
+            if (empty($this->arguments['alt'])) {
+                $this->tag->addAttribute('alt', $image->hasProperty('alternative') ? $image->getProperty('alternative') : '');
+            }
+            // Add title-attribute from property if not already set and the property is not an empty string
+            $title = (string)($image->hasProperty('title') ? $image->getProperty('title') : '');
+            if (empty($this->arguments['title']) && $title !== '') {
+                $this->tag->addAttribute('title', $title);
+            }
+        } catch (ResourceDoesNotExistException $e) {
+            // thrown if file does not exist
+            throw new Exception($e->getMessage(), 1509741911, $e);
+        } catch (\UnexpectedValueException $e) {
+            // thrown if a file has been replaced with a folder
+            throw new Exception($e->getMessage(), 1509741912, $e);
+        } catch (\RuntimeException $e) {
+            // RuntimeException thrown if a file is outside of a storage
+            throw new Exception($e->getMessage(), 1509741913, $e);
+        } catch (\InvalidArgumentException $e) {
+            // thrown if file storage does not exist
+            throw new Exception($e->getMessage(), 1509741914, $e);
         }
         return $this->tag->render();
     }

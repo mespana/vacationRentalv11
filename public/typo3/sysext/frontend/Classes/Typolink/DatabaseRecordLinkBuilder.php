@@ -29,13 +29,13 @@ class DatabaseRecordLinkBuilder extends AbstractTypolinkBuilder
     /**
      * @inheritdoc
      */
-    public function build(array &$linkDetails, string $linkText, string $target, array $conf): array
+    public function build(array &$linkDetails, string $linkText, string $target, array $conf)
     {
         $tsfe = $this->getTypoScriptFrontendController();
         $pageTsConfig = $tsfe->getPagesTSconfig();
         $configurationKey = $linkDetails['identifier'] . '.';
-        $configuration = $tsfe->tmpl->setup['config.']['recordLinks.'];
-        $linkHandlerConfiguration = $pageTsConfig['TCEMAIN.']['linkHandler.'];
+        $configuration = $tsfe->tmpl->setup['config.']['recordLinks.'] ?? [];
+        $linkHandlerConfiguration = $pageTsConfig['TCEMAIN.']['linkHandler.'] ?? [];
 
         if (!isset($configuration[$configurationKey], $linkHandlerConfiguration[$configurationKey])) {
             throw new UnableToLinkException(
@@ -47,11 +47,28 @@ class DatabaseRecordLinkBuilder extends AbstractTypolinkBuilder
         }
         $typoScriptConfiguration = $configuration[$configurationKey]['typolink.'];
         $linkHandlerConfiguration = $linkHandlerConfiguration[$configurationKey]['configuration.'];
+        $databaseTable = $linkHandlerConfiguration['table'];
 
-        if ($configuration[$configurationKey]['forceLink']) {
-            $record = $tsfe->sys_page->getRawRecord($linkHandlerConfiguration['table'], $linkDetails['uid']);
+        if ($configuration[$configurationKey]['forceLink'] ?? false) {
+            $record = $tsfe->sys_page->getRawRecord($databaseTable, $linkDetails['uid']);
         } else {
-            $record = $tsfe->sys_page->checkRecord($linkHandlerConfiguration['table'], $linkDetails['uid']);
+            $record = $tsfe->sys_page->checkRecord($databaseTable, $linkDetails['uid']);
+            $languageAspect = $tsfe->getContext()->getAspect('language');
+            $languageField = (string)($GLOBALS['TCA'][$databaseTable]['ctrl']['languageField'] ?? '');
+
+            if (is_array($record) && $languageField !== '') {
+                $languageIdOfRecord = $record[$languageField];
+                // If a record is already in a localized version OR if the record is set to "All Languages"
+                // we allow the generation of the link
+                if ($languageIdOfRecord === 0 && $languageAspect->doOverlays()) {
+                    $overlay = $tsfe->sys_page->getLanguageOverlay($databaseTable, $record);
+                    // If the record is not translated (overlays enabled), even though it should have been done
+                    // We avoid linking to it
+                    if (empty($overlay['_LOCALIZED_UID'])) {
+                        $record = 0;
+                    }
+                }
+            }
         }
         if ($record === 0) {
             throw new UnableToLinkException(
@@ -67,9 +84,9 @@ class DatabaseRecordLinkBuilder extends AbstractTypolinkBuilder
         unset($conf['parameter.']);
 
         $typoLinkCodecService = GeneralUtility::makeInstance(TypoLinkCodecService::class);
-        $parameterFromDb = $typoLinkCodecService->decode($conf['parameter']);
+        $parameterFromDb = $typoLinkCodecService->decode($conf['parameter'] ?? '');
         unset($parameterFromDb['url']);
-        $parameterFromTypoScript = $typoLinkCodecService->decode($typoScriptConfiguration['parameter']);
+        $parameterFromTypoScript = $typoLinkCodecService->decode($typoScriptConfiguration['parameter'] ?? '');
         $parameter = array_replace_recursive($parameterFromTypoScript, array_filter($parameterFromDb));
         $typoScriptConfiguration['parameter'] = $typoLinkCodecService->encode($parameter);
 
@@ -78,16 +95,17 @@ class DatabaseRecordLinkBuilder extends AbstractTypolinkBuilder
         if (!empty($linkDetails['fragment'])) {
             $typoScriptConfiguration['section'] = $linkDetails['fragment'];
         }
-
         // Build the full link to the record
+        $request = $this->contentObjectRenderer->getRequest();
         $localContentObjectRenderer = GeneralUtility::makeInstance(ContentObjectRenderer::class);
-        $localContentObjectRenderer->start($record, $linkHandlerConfiguration['table']);
+        $localContentObjectRenderer->start($record, $databaseTable, $request);
         $localContentObjectRenderer->parameters = $this->contentObjectRenderer->parameters;
         $link = $localContentObjectRenderer->typoLink($linkText, $typoScriptConfiguration);
 
         $this->contentObjectRenderer->lastTypoLinkLD = $localContentObjectRenderer->lastTypoLinkLD;
         $this->contentObjectRenderer->lastTypoLinkUrl = $localContentObjectRenderer->lastTypoLinkUrl;
         $this->contentObjectRenderer->lastTypoLinkTarget = $localContentObjectRenderer->lastTypoLinkTarget;
+        $this->contentObjectRenderer->lastTypoLinkResult = $localContentObjectRenderer->lastTypoLinkResult;
 
         // nasty workaround so typolink stops putting a link together, there is a link already built
         throw new UnableToLinkException(

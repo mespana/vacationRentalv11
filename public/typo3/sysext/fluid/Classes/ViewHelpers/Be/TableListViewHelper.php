@@ -16,6 +16,7 @@
 namespace TYPO3\CMS\Fluid\ViewHelpers\Be;
 
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
@@ -126,19 +127,23 @@ class TableListViewHelper extends AbstractBackendViewHelper
         $enableControlPanels = $this->arguments['enableControlPanels'];
 
         $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Recordlist/Recordlist');
+        $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Recordlist/RecordDownloadButton');
         $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/ActionDispatcher');
         if ($enableControlPanels === true) {
+            $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/MultiRecordSelection');
             $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/ContextMenu');
         }
+        // We need to include the language file, since DatabaseRecordList is heavily using ->getLL
+        $this->getLanguageService()->includeLLFile('EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf');
 
-        $pageinfo = BackendUtility::readPageAccess(GeneralUtility::_GP('id'), $GLOBALS['BE_USER']->getPagePermsClause(Permission::PAGE_SHOW));
-        /** @var \TYPO3\CMS\Recordlist\RecordList\DatabaseRecordList $dblist */
+        $pageinfo = BackendUtility::readPageAccess(GeneralUtility::_GP('id'), $GLOBALS['BE_USER']->getPagePermsClause(Permission::PAGE_SHOW)) ?: [];
         $dblist = GeneralUtility::makeInstance(DatabaseRecordList::class);
         $dblist->pageRow = $pageinfo;
-        if ($readOnly === false) {
-            $dblist->calcPerms = $GLOBALS['BE_USER']->calcPerms($pageinfo);
+        if ($readOnly) {
+            $dblist->setIsEditable(false);
+        } else {
+            $dblist->calcPerms = new Permission($GLOBALS['BE_USER']->calcPerms($pageinfo));
         }
-        $dblist->showClipboard = false;
         $dblist->disableSingleTableView = true;
         $dblist->clickTitleMode = $clickTitleMode;
         $dblist->clickMenuEnabled = $enableClickMenu;
@@ -147,19 +152,17 @@ class TableListViewHelper extends AbstractBackendViewHelper
             $storagePid = $frameworkConfiguration['persistence']['storagePid'];
         }
         $dblist->start($storagePid, $tableName, (int)GeneralUtility::_GP('pointer'), $filter, $levels, $recordsPerPage);
-        $dblist->allFields = true;
-        $dblist->dontShowClipControlPanels = true;
-        $dblist->displayFields = false;
+        // Column selector is disabled since fields are defined by the "fieldList" argument
+        $dblist->displayColumnSelector = false;
         $dblist->setFields = [$tableName => $fieldList];
         $dblist->noControlPanels = !$enableControlPanels;
         $dblist->sortField = $sortField;
         $dblist->sortRev = $sortDescending;
-        $dblist->script = $_SERVER['REQUEST_URI'];
-        $dblist->generateList();
+        return $dblist->generateList();
+    }
 
-        $js = '// @deprecated' . CRLF . 'var T3_THIS_LOCATION = ' . GeneralUtility::quoteJSvalue(rawurlencode(GeneralUtility::getIndpEnv('REQUEST_URI')));
-        $html = GeneralUtility::wrapJS($js) . $dblist->HTMLcode;
-
-        return $html;
+    protected function getLanguageService(): LanguageService
+    {
+        return $GLOBALS['LANG'];
     }
 }

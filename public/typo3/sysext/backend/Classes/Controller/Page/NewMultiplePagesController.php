@@ -19,9 +19,12 @@ namespace TYPO3\CMS\Backend\Controller\Page;
 
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Backend\Routing\PreviewUriBuilder;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\DataHandling\DataHandler;
@@ -48,14 +51,13 @@ class NewMultiplePagesController
      */
     protected $moduleTemplate;
 
-    /**
-     * Constructor Method
-     *
-     * @var ModuleTemplate $moduleTemplate
-     */
-    public function __construct(ModuleTemplate $moduleTemplate = null)
+    protected IconFactory $iconFactory;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
+
+    public function __construct(IconFactory $iconFactory, ModuleTemplateFactory $moduleTemplateFactory)
     {
-        $this->moduleTemplate = $moduleTemplate ?? GeneralUtility::makeInstance(ModuleTemplate::class);
+        $this->iconFactory = $iconFactory;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
     }
 
     /**
@@ -66,6 +68,7 @@ class NewMultiplePagesController
      */
     public function mainAction(ServerRequestInterface $request): ResponseInterface
     {
+        $this->moduleTemplate = $this->moduleTemplateFactory->create($request);
         $backendUser = $this->getBackendUser();
         $pageUid = (int)$request->getQueryParams()['id'];
 
@@ -78,21 +81,20 @@ class NewMultiplePagesController
         }
 
         // Doc header handling
-        $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
         $this->moduleTemplate->getDocHeaderComponent()->setMetaInformation($pageRecord);
         $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
         $cshButton = $buttonBar->makeHelpButton()
             ->setModuleName('pages_new')
             ->setFieldName('pages_new');
+        $previewDataAttributes = PreviewUriBuilder::create($pageUid)
+            ->withRootLine(BackendUtility::BEgetRootLine($pageUid))
+            ->buildDispatcherDataAttributes();
         $viewButton = $buttonBar->makeLinkButton()
-            ->setOnClick(BackendUtility::viewOnClick($pageUid, '', BackendUtility::BEgetRootLine($pageUid)))
+            ->setDataAttributes($previewDataAttributes ?? [])
             ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage'))
-            ->setIcon($iconFactory->getIcon('actions-view-page', Icon::SIZE_SMALL))
+            ->setIcon($this->iconFactory->getIcon('actions-view-page', Icon::SIZE_SMALL))
             ->setHref('#');
-        $shortcutButton = $buttonBar->makeShortcutButton()
-            ->setModuleName('pages_new')
-            ->setGetVariables(['id']);
-        $buttonBar->addButton($cshButton)->addButton($viewButton)->addButton($shortcutButton);
+        $buttonBar->addButton($cshButton)->addButton($viewButton);
 
         // Main view setup
         $view = GeneralUtility::makeInstance(StandaloneView::class);
@@ -100,15 +102,15 @@ class NewMultiplePagesController
             'EXT:backend/Resources/Private/Templates/Page/NewPages.html'
         ));
 
-        $calculatedPermissions = $backendUser->calcPerms($pageRecord);
-        $canCreateNew = $backendUser->isAdmin() || $calculatedPermissions & Permission::PAGE_NEW;
+        $calculatedPermissions = new Permission($backendUser->calcPerms($pageRecord));
+        $canCreateNew = $backendUser->isAdmin() || $calculatedPermissions->createPagePermissionIsGranted();
 
         $view->assign('canCreateNew', $canCreateNew);
         $view->assign('maxTitleLength', $backendUser->uc['titleLen'] ?? 20);
         $view->assign('pageUid', $pageUid);
 
         if ($canCreateNew) {
-            $newPagesData = (array)$request->getParsedBody()['pages'];
+            $newPagesData = (array)($request->getParsedBody()['pages'] ?? []);
             if (!empty($newPagesData)) {
                 $hasNewPagesData = true;
                 $afterExisting = isset($request->getParsedBody()['createInListEnd']);
@@ -119,8 +121,8 @@ class NewMultiplePagesController
                 $subPages = $this->getSubPagesOfPage($pageUid);
                 $visiblePages = [];
                 foreach ($subPages as $page) {
-                    $calculatedPermissions = $backendUser->calcPerms($page);
-                    if ($backendUser->isAdmin() || $calculatedPermissions & Permission::PAGE_SHOW) {
+                    $calculatedPermissions = new Permission($backendUser->calcPerms($page));
+                    if ($backendUser->isAdmin() || $calculatedPermissions->showPagePermissionIsGranted()) {
                         $visiblePages[] = $page;
                     }
                 }
@@ -254,16 +256,16 @@ class NewMultiplePagesController
             ->where(
                 $queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($pageUid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pageUid, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     $GLOBALS['TCA']['pages']['ctrl']['languageField'],
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                 )
             )
             ->orderBy('sorting')
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
     }
 
     /**

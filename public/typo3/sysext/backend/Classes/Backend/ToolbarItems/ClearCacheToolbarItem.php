@@ -15,6 +15,8 @@
 
 namespace TYPO3\CMS\Backend\Backend\ToolbarItems;
 
+use Psr\EventDispatcher\EventDispatcherInterface;
+use TYPO3\CMS\Backend\Backend\Event\ModifyClearCacheActionsEvent;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Toolbar\ClearCacheActionsHookInterface;
 use TYPO3\CMS\Backend\Toolbar\ToolbarItemInterface;
@@ -44,21 +46,23 @@ class ClearCacheToolbarItem implements ToolbarItemInterface
     /**
      * @throws \UnexpectedValueException
      */
-    public function __construct()
-    {
-        $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/Toolbar/ClearCacheMenu');
+    public function __construct(
+        PageRenderer $pageRenderer,
+        UriBuilder $uriBuilder,
+        EventDispatcherInterface $eventDispatcher
+    ) {
+        $pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Toolbar/ClearCacheMenu');
         $isAdmin = $this->getBackendUser()->isAdmin();
         $userTsConfig = $this->getBackendUser()->getTSConfig();
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
 
         // Clear all page-related caches
-        if ($isAdmin || $userTsConfig['options.']['clearCache.']['pages'] ?? false) {
+        if ($isAdmin || ($userTsConfig['options.']['clearCache.']['pages'] ?? false)) {
             $this->cacheActions[] = [
                 'id' => 'pages',
                 'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:flushPageCachesTitle',
                 'description' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:flushPageCachesDescription',
                 'href' => (string)$uriBuilder->buildUriFromRoute('tce_db', ['cacheCmd' => 'pages']),
-                'iconIdentifier' => 'actions-system-cache-clear-impact-low'
+                'iconIdentifier' => 'actions-system-cache-clear-impact-low',
             ];
             $this->optionValues[] = 'pages';
         }
@@ -74,12 +78,20 @@ class ClearCacheToolbarItem implements ToolbarItemInterface
                 'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:flushAllCachesTitle2',
                 'description' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:flushAllCachesDescription2',
                 'href' => (string)$uriBuilder->buildUriFromRoute('tce_db', ['cacheCmd' => 'all']),
-                'iconIdentifier' => 'actions-system-cache-clear-impact-high'
+                'iconIdentifier' => 'actions-system-cache-clear-impact-high',
             ];
             $this->optionValues[] = 'all';
         }
 
+        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['additionalBackendItems']['cacheActions'])) {
+            trigger_error(
+                'The hook $TYPO3_CONF_VARS[SC_OPTIONS][additionalBackendItems][cacheActions] is deprecated and will stop working in TYPO3 v12.0. Use the ModifyClearCacheActionsEvent instead.',
+                E_USER_DEPRECATED
+            );
+        }
+
         // Hook for manipulating cacheActions
+        // @deprecated will be removed in TYPO3 v12.0.
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['additionalBackendItems']['cacheActions'] ?? [] as $cacheAction) {
             $hookObject = GeneralUtility::makeInstance($cacheAction);
             if (!$hookObject instanceof ClearCacheActionsHookInterface) {
@@ -87,6 +99,11 @@ class ClearCacheToolbarItem implements ToolbarItemInterface
             }
             $hookObject->manipulateCacheActions($this->cacheActions, $this->optionValues);
         }
+
+        $event = new ModifyClearCacheActionsEvent($this->cacheActions, $this->optionValues);
+        $event = $eventDispatcher->dispatch($event);
+        $this->cacheActions = $event->getCacheActions();
+        $this->optionValues = $event->getCacheActionIdentifiers();
     }
 
     /**
@@ -121,10 +138,10 @@ class ClearCacheToolbarItem implements ToolbarItemInterface
         $view = $this->getFluidTemplateObject('ClearCacheToolbarItemSingle.html');
         $cacheAction = end($this->cacheActions);
         $view->assignMultiple([
-                'link'  => $cacheAction['href'],
-                'title' => $cacheAction['title'],
-                'iconIdentifier'  => $cacheAction['iconIdentifier'],
-            ]);
+            'link'  => $cacheAction['href'],
+            'title' => $cacheAction['title'],
+            'iconIdentifier'  => $cacheAction['iconIdentifier'],
+        ]);
         return $view->render();
     }
 
@@ -178,14 +195,6 @@ class ClearCacheToolbarItem implements ToolbarItemInterface
     protected function getBackendUser()
     {
         return $GLOBALS['BE_USER'];
-    }
-
-    /**
-     * @return PageRenderer
-     */
-    protected function getPageRenderer()
-    {
-        return GeneralUtility::makeInstance(PageRenderer::class);
     }
 
     /**

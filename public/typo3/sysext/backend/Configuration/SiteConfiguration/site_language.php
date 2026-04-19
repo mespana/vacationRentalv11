@@ -15,13 +15,7 @@ return [
             'config' => [
                 'type' => 'select',
                 'renderType' => 'selectSingle',
-                'items' => [
-                    ['Default Language', 0],
-                ],
-                'foreign_table' => 'sys_language',
-                'size' => 1,
-                'min' => 1,
-                'max' => 1,
+                'itemsProcFunc' => \TYPO3\CMS\Backend\Configuration\TCA\ItemsProcessorFunctions::class . '->populateAvailableLanguagesFromSites',
             ],
         ],
         'title' => [
@@ -68,8 +62,12 @@ return [
             'config' => [
                 'type' => 'input',
                 'eval' => 'required, trim',
-                'size' => 10,
+                'size' => 20,
                 'placeholder' => 'en_US.UTF-8',
+                'valuePicker' => [
+                    'mode' => '',
+                    'items' => \TYPO3\CMS\Backend\Configuration\TCA\UserFunctions::getAllSystemLocales(),
+                ],
             ],
         ],
         'iso-639-1' => [
@@ -98,12 +96,6 @@ return [
                 'type' => 'check',
                 'renderType' => 'checkboxToggle',
                 'default' => 1,
-                'items' => [
-                    [
-                        0 => '',
-                        1 => ''
-                    ]
-                ]
             ],
         ],
         'direction' => [
@@ -113,9 +105,9 @@ return [
                 'type' => 'select',
                 'renderType' => 'selectSingle',
                 'items' => [
-                    ['None', '', ''],
-                    ['Left to Right', 'ltr', ''],
-                    ['Right to Left', 'rtl', ''],
+                    ['LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site_language.direction.none', '', ''],
+                    ['LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site_language.direction.leftToRight', 'ltr', ''],
+                    ['LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site_language.direction.rightToLeft', 'rtl', ''],
                 ],
             ],
         ],
@@ -127,7 +119,7 @@ return [
                 'renderType' => 'selectSingle',
                 // Fed by data provider
                 'items' => [],
-                'default' => 'default'
+                'default' => 'default',
             ],
         ],
         'flag' => [
@@ -208,6 +200,7 @@ return [
                     ['eh', 'eh', 'flags-eh'],
                     ['en-us-gb', 'en-us-gb', 'flags-en-us-gb'],
                     ['gb-eng', 'gb-eng', 'flags-gb-eng'],
+                    ['gb-wls', 'gb-wls', 'flags-gb-wls'],
                     ['er', 'er', 'flags-er'],
                     ['es', 'es', 'flags-es'],
                     ['et', 'et', 'flags-et'],
@@ -389,7 +382,6 @@ return [
                     ['vi', 'vi', 'flags-vi'],
                     ['vn', 'vn', 'flags-vn'],
                     ['vu', 'vu', 'flags-vu'],
-                    ['gb-wls', 'gb-wls', 'flags-gb-wls'],
                     ['wf', 'wf', 'flags-wf'],
                     ['ws', 'ws', 'flags-ws'],
                     ['ye', 'ye', 'flags-ye'],
@@ -398,8 +390,6 @@ return [
                     ['zm', 'zm', 'flags-zm'],
                     ['zw', 'zw', 'flags-zw'],
                 ],
-                'size' => 1,
-                'minitems' => 0,
                 'maxitems' => 1,
                 'fieldWizard' => [
                     'selectIcons' => [
@@ -415,9 +405,9 @@ return [
                 'type' => 'select',
                 'renderType' => 'selectSingle',
                 'items' => [
-                    ['Strict: Show only translated content, based on overlays', 'strict'],
-                    ['Fallback: Show default language if no translation exists', 'fallback'],
-                    ['Free mode: Ignore translation and overlay concept, only show data from selected language', 'free'],
+                    ['LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site_language.fallbackType.strict', 'strict'],
+                    ['LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site_language.fallbackType.fallback', 'fallback'],
+                    ['LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site_language.fallbackType.free', 'free'],
                 ],
             ],
         ],
@@ -427,10 +417,7 @@ return [
             'config' => [
                 'type' => 'select',
                 'renderType' => 'selectMultipleSideBySide',
-                'items' => [
-                    ['Default Language', 0],
-                ],
-                'foreign_table' => 'sys_language',
+                'itemsProcFunc' => \TYPO3\CMS\Backend\Configuration\TCA\ItemsProcessorFunctions::class . '->populateFallbackLanguages',
                 'size' => 5,
                 'min' => 0,
             ],
@@ -443,7 +430,7 @@ return [
     ],
     'palettes' => [
         'default' => [
-            'showitem' => 'title, enabled, --linebreak--, base'
+            'showitem' => 'title, enabled, --linebreak--, base',
         ],
         'languageIdPalette' => [
             'showitem' => 'languageId',
@@ -451,11 +438,11 @@ return [
         ],
         'locale-related' => [
             'label' => 'LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site_language.palette.locales',
-            'showitem' => 'typo3Language, locale, iso-639-1'
+            'showitem' => 'typo3Language, locale, iso-639-1',
         ],
         'rendering-related' => [
             'label' => 'LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site_language.palette.frontend',
-            'showitem' => 'websiteTitle, --linebreak--, navigationTitle, hreflang, direction, --linebreak--, fallbackType, --linebreak--, fallbacks'
-        ]
-    ]
+            'showitem' => 'websiteTitle, --linebreak--, navigationTitle, hreflang, direction, --linebreak--, fallbackType, --linebreak--, fallbacks',
+        ],
+    ],
 ];

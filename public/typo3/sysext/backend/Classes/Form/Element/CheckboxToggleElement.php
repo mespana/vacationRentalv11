@@ -17,9 +17,6 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Backend\Form\Element;
 
-use TYPO3\CMS\Backend\Form\NodeFactory;
-use TYPO3\CMS\Core\Imaging\IconRegistry;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
 
 /**
@@ -27,11 +24,6 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class CheckboxToggleElement extends AbstractFormElement
 {
-    /**
-     * @var IconRegistry
-     */
-    private $iconRegistry;
-
     /**
      * Default field information enabled for this element.
      *
@@ -55,7 +47,7 @@ class CheckboxToggleElement extends AbstractFormElement
         'otherLanguageContent' => [
             'renderType' => 'otherLanguageContent',
             'after' => [
-                'localizationStateSelector'
+                'localizationStateSelector',
             ],
         ],
         'defaultLanguageDifferences' => [
@@ -65,16 +57,6 @@ class CheckboxToggleElement extends AbstractFormElement
             ],
         ],
     ];
-
-    /**
-     * @param NodeFactory $nodeFactory
-     * @param array $data
-     */
-    public function __construct(NodeFactory $nodeFactory, array $data)
-    {
-        parent::__construct($nodeFactory, $data);
-        $this->iconRegistry = GeneralUtility::makeInstance(IconRegistry::class);
-    }
 
     /**
      * This will render a checkbox or an array of checkboxes
@@ -87,7 +69,7 @@ class CheckboxToggleElement extends AbstractFormElement
 
         $elementHtml = '';
         $disabled = false;
-        if ($this->data['parameterArray']['fieldConf']['config']['readOnly']) {
+        if ($this->data['parameterArray']['fieldConf']['config']['readOnly'] ?? false) {
             $disabled = true;
         }
         // Traversing the array of items
@@ -98,8 +80,9 @@ class CheckboxToggleElement extends AbstractFormElement
             $items[] = ['', ''];
             $numberOfItems = 1;
         }
-        $formElementValue = (int)$this->data['parameterArray']['itemFormElValue'];
-        $cols = (int)$this->data['parameterArray']['fieldConf']['config']['cols'];
+        // The values in the array may be numeric strings, but we need real ints.
+        $formElementValue = (int)($this->data['parameterArray']['itemFormElValue'] ?? 0);
+        $cols = (int)($this->data['parameterArray']['fieldConf']['config']['cols'] ?? 0);
         if ($cols > 1) {
             [$colClass, $colClear] = $this->calculateColumnMarkup($cols);
             $elementHtml .= '<div class="checkbox-row row">';
@@ -181,21 +164,22 @@ class CheckboxToggleElement extends AbstractFormElement
             $formElementValue,
             $itemCounter,
             $numberOfItems,
-            implode('', $additionalInformation['fieldChangeFunc'])
+            $additionalInformation['fieldChangeFunc'] ?? [],
+            $invert
         );
         $uniqueId = StringUtility::getUniqueId('_');
         $checkboxId = $additionalInformation['itemFormElID'] . '_' . $itemCounter . $uniqueId;
         return '
-            <div class="checkbox checkbox-type-toggle' . ($invert ? ' checkbox-invert' : '') . ($inline ? ' checkbox-inline' : '') . (!$disabled ? '' : ' disabled') . '">
+            <div class="form-check form-switch' . ($inline ? ' form-check-inline' : '') . (!$disabled ? '' : ' disabled') . '">
                 <input type="checkbox"
-                    class="checkbox-input"
+                    class="form-check-input"
                     value="1"
                     data-formengine-input-name="' . htmlspecialchars($additionalInformation['itemFormElName']) . '"
                     ' . $checkboxParameters . '
                     ' . (!$disabled ? '' : ' disabled="disabled"') . '
                     id="' . $checkboxId . '" />
-                <label class="checkbox-label" for="' . $checkboxId . '">
-                    <span class="checkbox-label-text">' . $this->appendValueToLabelInDebugMode(($label ? htmlspecialchars($label) : '&nbsp;'), $formElementValue) . '</span>
+                <label class="form-check-label" for="' . $checkboxId . '">
+                    <span class="form-check-label-text">' . $this->appendValueToLabelInDebugMode(($label ? htmlspecialchars($label) : '&nbsp;'), $formElementValue) . '</span>
                 </label>
             </div>';
     }

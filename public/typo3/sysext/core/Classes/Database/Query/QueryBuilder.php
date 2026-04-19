@@ -17,13 +17,18 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Database\Query;
 
-use Doctrine\DBAL\Driver\Statement;
+use Doctrine\DBAL\DBALException;
+use Doctrine\DBAL\Driver\Statement as DriverStatement;
+use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\MySqlPlatform;
 use Doctrine\DBAL\Platforms\OraclePlatform;
-use Doctrine\DBAL\Platforms\PostgreSqlPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQL94Platform as PostgreSqlPlatform;
 use Doctrine\DBAL\Platforms\SqlitePlatform;
-use Doctrine\DBAL\Platforms\SQLServerPlatform;
+use Doctrine\DBAL\Platforms\SQLServer2012Platform as SQLServerPlatform;
 use Doctrine\DBAL\Query\Expression\CompositeExpression;
+use Doctrine\DBAL\Result;
+use Doctrine\DBAL\Statement;
+use Doctrine\DBAL\Types\Type;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\Query\Expression\ExpressionBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\DefaultRestrictionContainer;
@@ -31,6 +36,7 @@ use TYPO3\CMS\Core\Database\Query\Restriction\LimitToTablesRestrictionContainer;
 use TYPO3\CMS\Core\Database\Query\Restriction\QueryRestrictionContainerInterface;
 use TYPO3\CMS\Core\Database\Query\Restriction\QueryRestrictionInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Utility\MathUtility;
 
 /**
  * Object oriented approach to building SQL queries.
@@ -93,9 +99,9 @@ class QueryBuilder
      */
     public function __construct(
         Connection $connection,
-        QueryRestrictionContainerInterface $restrictionContainer = null,
-        \Doctrine\DBAL\Query\QueryBuilder $concreteQueryBuilder = null,
-        array $additionalRestrictions = null
+        ?QueryRestrictionContainerInterface $restrictionContainer = null,
+        ?\Doctrine\DBAL\Query\QueryBuilder $concreteQueryBuilder = null,
+        ?array $additionalRestrictions = null
     ) {
         $this->connection = $connection;
         $this->additionalRestrictions = $additionalRestrictions ?: $GLOBALS['TYPO3_CONF_VARS']['DB']['additionalQueryRestrictions'] ?? [];
@@ -106,7 +112,7 @@ class QueryBuilder
     /**
      * @return QueryRestrictionContainerInterface
      */
-    public function getRestrictions()
+    public function getRestrictions(): QueryRestrictionContainerInterface
     {
         return $this->restrictionContainer;
     }
@@ -114,7 +120,7 @@ class QueryBuilder
     /**
      * @param QueryRestrictionContainerInterface $restrictionContainer
      */
-    public function setRestrictions(QueryRestrictionContainerInterface $restrictionContainer)
+    public function setRestrictions(QueryRestrictionContainerInterface $restrictionContainer): void
     {
         foreach ($this->additionalRestrictions as $restrictionClass => $options) {
             if (empty($options['disabled'])) {
@@ -139,7 +145,7 @@ class QueryBuilder
     /**
      * Re-apply default restrictions
      */
-    public function resetRestrictions()
+    public function resetRestrictions(): void
     {
         $this->setRestrictions(GeneralUtility::makeInstance(DefaultRestrictionContainer::class));
     }
@@ -202,26 +208,125 @@ class QueryBuilder
     }
 
     /**
+     * Create prepared statement out of QueryBuilder instance.
+     *
+     * doctrine/dbal does not provide support for prepared statement
+     * in QueryBuilder, but as TYPO3 uses the API throughout the code
+     * via QueryBuilder, so the functionality of
+     * prepared statements for multiple executions is added.
+     *
+     * You should be aware that this method will throw a named
+     * 'UnsupportedPreparedStatementParameterTypeException()'
+     * exception, if 'PARAM_INT_ARRAY' or 'PARAM_STR_ARRAY' is set,
+     * as this is not supported for prepared statements directly.
+     *
+     * NamedPlaceholder are not supported, and if one or
+     * more are set a 'NamedParameterNotSupportedForPreparedStatementException'
+     * will be thrown.
+     *
+     * @return Statement
+     */
+    public function prepare(): Statement
+    {
+        $connection = $this->getConnection();
+
+        $originalWhereConditions = null;
+        if ($this->getType() === \Doctrine\DBAL\Query\QueryBuilder::SELECT) {
+            $originalWhereConditions = $this->addAdditionalWhereConditions();
+        }
+
+        $sql = $this->concreteQueryBuilder->getSQL();
+        $params = $this->concreteQueryBuilder->getParameters();
+        $types = $this->concreteQueryBuilder->getParameterTypes();
+        $this->throwExceptionOnInvalidPreparedStatementParamArrayType($types);
+        $this->throwExceptionOnNamedParameterForPreparedStatement($params);
+        $statement = $connection->prepare($sql);
+        $this->bindTypedValues($statement, $params, $types);
+
+        if ($originalWhereConditions !== null) {
+            $this->concreteQueryBuilder->add('where', $originalWhereConditions, false);
+        }
+
+        return $statement;
+    }
+
+    /**
      * Executes this query using the bound parameters and their types.
      *
-     * @return Statement|\Doctrine\DBAL\ForwardCompatibility\Result|\Doctrine\DBAL\Driver\ResultStatement|int
+     * doctrine/dbal decided to split execute() into executeQuery() and
+     * executeStatement() for doctrine/dbal:^3.0, like it was done on
+     * connection level already, thus these methods are added to this
+     * decorator class also as preparation for extension authors, that
+     * they are able to write code which is compatible across two core
+     * versions and avoid deprecation warning. Additional this will ease
+     * backports without the need to switch between execute() and executeQuery().
+     *
+     * It is recommended to use directly executeQuery() for 'SELECT' and
+     * executeStatement() for 'INSERT', 'UPDATE' and 'DELETE' queries.
+     *
+     * @return Result|int
+     * @throws DBALException
+     * @todo Deprecate in v12 along with raise to min doctrine/dbal:^3.2 to align with doctrine/dbal deprecation.
      */
     public function execute()
     {
         if ($this->getType() !== \Doctrine\DBAL\Query\QueryBuilder::SELECT) {
-            return $this->concreteQueryBuilder->execute();
+            return $this->executeStatement();
         }
 
+        return $this->executeQuery();
+    }
+
+    /**
+     * Executes an SQL query (SELECT) and returns a Result.
+     *
+     * doctrine/dbal decided to split execute() into executeQuery() and
+     * executeStatement() for doctrine/dbal:^3.0, like it was done on
+     * connection level already, thus these methods are added to this
+     * decorator class also as preparation for extension authors, that
+     * they are able to write code which is compatible across two core
+     * versions and avoid deprecation warning. Additional this will ease
+     * backport without the need to switch if execute() is not used anymore.
+     *
+     * @throws DBALException
+     */
+    public function executeQuery(): Result
+    {
         // Set additional query restrictions
         $originalWhereConditions = $this->addAdditionalWhereConditions();
 
-        $result = $this->concreteQueryBuilder->execute();
+        // @todo Call $this->concreteQueryBuilder->executeQuery()
+        //        directly with doctrine/dbal:^3.2 raise in v12.
+        $return = $this->concreteQueryBuilder->execute();
 
         // Restore the original query conditions in case the user keeps
         // on modifying the state.
         $this->concreteQueryBuilder->add('where', $originalWhereConditions, false);
 
-        return $result;
+        return $return;
+    }
+
+    /**
+     * Executes an SQL statement (INSERT, UPDATE and DELETE) and returns
+     * the number of affected rows.
+     *
+     * doctrine/dbal decided to split execute() into executeQuery() and
+     * executeStatement() for doctrine/dbal:^3.0, like it was done on
+     * connection level already, thus these methods are added to this
+     * decorator class also as preparation for extension authors, that
+     * they are able to write code which is compatible across two core
+     * versions and avoid deprecation warning. Additional this will ease
+     * backport without the need to switch if execute() is not used anymore.
+     *
+     * @return int The number of affected rows.
+     *
+     * @throws DBALException
+     */
+    public function executeStatement(): int
+    {
+        // @todo Call $this->concreteQueryBuilder->executeStatement()
+        //        directly with doctrine/dbal:^3.2 raise in v12.
+        return $this->concreteQueryBuilder->execute();
     }
 
     /**
@@ -259,7 +364,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function setParameter($key, $value, int $type = null): QueryBuilder
+    public function setParameter($key, $value, ?int $type = null): QueryBuilder
     {
         $this->concreteQueryBuilder->setParameter($key, $value, $type);
 
@@ -426,6 +531,16 @@ class QueryBuilder
     }
 
     /**
+     * Specifies that this query should be DISTINCT.
+     */
+    public function distinct(): QueryBuilder
+    {
+        $this->concreteQueryBuilder->distinct();
+
+        return $this;
+    }
+
+    /**
      * Adds an item that is to be returned in the query result.
      *
      * @param string ...$selects
@@ -480,7 +595,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function delete(string $delete, string $alias = null): QueryBuilder
+    public function delete(string $delete, ?string $alias = null): QueryBuilder
     {
         $this->concreteQueryBuilder->delete(
             $this->quoteIdentifier($delete),
@@ -499,7 +614,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function update(string $update, string $alias = null): QueryBuilder
+    public function update(string $update, ?string $alias = null): QueryBuilder
     {
         $this->concreteQueryBuilder->update(
             $this->quoteIdentifier($update),
@@ -533,7 +648,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function from(string $from, string $alias = null): QueryBuilder
+    public function from(string $from, ?string $alias = null): QueryBuilder
     {
         $this->concreteQueryBuilder->from(
             $this->quoteIdentifier($from),
@@ -553,7 +668,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function join(string $fromAlias, string $join, string $alias, string $condition = null): QueryBuilder
+    public function join(string $fromAlias, string $join, string $alias, ?string $condition = null): QueryBuilder
     {
         $this->concreteQueryBuilder->innerJoin(
             $this->quoteIdentifier($fromAlias),
@@ -575,7 +690,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function innerJoin(string $fromAlias, string $join, string $alias, string $condition = null): QueryBuilder
+    public function innerJoin(string $fromAlias, string $join, string $alias, ?string $condition = null): QueryBuilder
     {
         $this->concreteQueryBuilder->innerJoin(
             $this->quoteIdentifier($fromAlias),
@@ -597,7 +712,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function leftJoin(string $fromAlias, string $join, string $alias, string $condition = null): QueryBuilder
+    public function leftJoin(string $fromAlias, string $join, string $alias, ?string $condition = null): QueryBuilder
     {
         $condition = $this->expr()->andX(
             $condition,
@@ -625,7 +740,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function rightJoin(string $fromAlias, string $join, string $alias, string $condition = null): QueryBuilder
+    public function rightJoin(string $fromAlias, string $join, string $alias, ?string $condition = null): QueryBuilder
     {
         $fromTable = $fromAlias;
         // find the table belonging to the $fromAlias, if it's an alias at all
@@ -656,7 +771,7 @@ class QueryBuilder
      * Sets a new value for a column in a bulk update query.
      *
      * @param string $key The column to set.
-     * @param string $value The value, expression, placeholder, etc.
+     * @param mixed $value The value, expression, placeholder, etc.
      * @param bool $createNamedParameter Automatically create a named parameter for the value
      * @param int $type
      *
@@ -676,11 +791,17 @@ class QueryBuilder
      * Specifies one or more restrictions to the query result.
      * Replaces any previously specified restrictions, if any.
      *
-     * @param array<int,mixed>|CompositeExpression $predicates
+     * @param string|CompositeExpression ...$predicates
      * @return QueryBuilder This QueryBuilder instance.
      */
     public function where(...$predicates): QueryBuilder
     {
+        // Doctrine DBAL 3.x requires a non-empty $predicate, however TYPO3 uses static values
+        // such as PageRepository->$where_hid_del which could be empty
+        $predicates = array_filter($predicates);
+        if (empty($predicates)) {
+            return $this;
+        }
         $this->concreteQueryBuilder->where(...$predicates);
 
         return $this;
@@ -690,7 +811,7 @@ class QueryBuilder
      * Adds one or more restrictions to the query results, forming a logical
      * conjunction with any previously specified restrictions.
      *
-     * @param array<int,string>|CompositeExpression $where The query restrictions.
+     * @param string|CompositeExpression ...$where The query restrictions.
      *
      * @return QueryBuilder This QueryBuilder instance.
      *
@@ -698,6 +819,12 @@ class QueryBuilder
      */
     public function andWhere(...$where): QueryBuilder
     {
+        // Doctrine DBAL 3.x requires a non-empty $predicate, however TYPO3 uses static values
+        // such as PageRepository->$where_hid_del which could be empty
+        $where = array_filter($where);
+        if (empty($where)) {
+            return $this;
+        }
         $this->concreteQueryBuilder->andWhere(...$where);
 
         return $this;
@@ -707,7 +834,7 @@ class QueryBuilder
      * Adds one or more restrictions to the query results, forming a logical
      * disjunction with any previously specified restrictions.
      *
-     * @param array<int,string>|CompositeExpression $where The WHERE statement.
+     * @param string|CompositeExpression ...$where The WHERE statement.
      *
      * @return QueryBuilder This QueryBuilder instance.
      *
@@ -715,6 +842,12 @@ class QueryBuilder
      */
     public function orWhere(...$where): QueryBuilder
     {
+        // Doctrine DBAL 3.x requires a non-empty $predicate, however TYPO3 uses static values
+        // such as PageRepository->$where_hid_del which could be empty
+        $where = array_filter($where);
+        if (empty($where)) {
+            return $this;
+        }
         $this->concreteQueryBuilder->orWhere(...$where);
 
         return $this;
@@ -724,7 +857,7 @@ class QueryBuilder
      * Specifies a grouping over the results of the query.
      * Replaces any previously specified groupings, if any.
      *
-     * @param array<int,string> $groupBy The grouping expression.
+     * @param string ...$groupBy The grouping expression.
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
@@ -738,7 +871,7 @@ class QueryBuilder
     /**
      * Adds a grouping expression to the query.
      *
-     * @param array<int,string> $groupBy The grouping expression.
+     * @param string ...$groupBy The grouping expression.
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
@@ -753,7 +886,7 @@ class QueryBuilder
      * Sets a value for a column in an insert query.
      *
      * @param string $column The column into which the value should be inserted.
-     * @param string $value The value that should be inserted into the column.
+     * @param mixed $value The value that should be inserted into the column.
      * @param bool $createNamedParameter Automatically create a named parameter for the value
      *
      * @return QueryBuilder This QueryBuilder instance.
@@ -794,7 +927,7 @@ class QueryBuilder
      * Specifies a restriction over the groups of the query.
      * Replaces any previous having restrictions, if any.
      *
-     * @param array<int,string>|CompositeExpression $having The restriction over the groups.
+     * @param mixed ...$having The restriction over the groups.
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
@@ -808,7 +941,7 @@ class QueryBuilder
      * Adds a restriction over the groups of the query, forming a logical
      * conjunction with any existing having restrictions.
      *
-     * @param array<int,string>|CompositeExpression $having The restriction to append.
+     * @param mixed ...$having The restriction to append.
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
@@ -823,7 +956,7 @@ class QueryBuilder
      * Adds a restriction over the groups of the query, forming a logical
      * disjunction with any existing having restrictions.
      *
-     * @param array<int,string>|CompositeExpression $having The restriction to add.
+     * @param mixed ...$having The restriction to add.
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
@@ -843,7 +976,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function orderBy(string $fieldName, string $order = null): QueryBuilder
+    public function orderBy(string $fieldName, ?string $order = null): QueryBuilder
     {
         $this->concreteQueryBuilder->orderBy($this->connection->quoteIdentifier($fieldName), $order);
 
@@ -858,7 +991,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function addOrderBy(string $fieldName, string $order = null): QueryBuilder
+    public function addOrderBy(string $fieldName, ?string $order = null): QueryBuilder
     {
         $this->concreteQueryBuilder->addOrderBy($this->connection->quoteIdentifier($fieldName), $order);
 
@@ -894,7 +1027,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function resetQueryParts(array $queryPartNames = null): QueryBuilder
+    public function resetQueryParts(?array $queryPartNames = null): QueryBuilder
     {
         $this->concreteQueryBuilder->resetQueryParts($queryPartNames);
 
@@ -908,7 +1041,7 @@ class QueryBuilder
      *
      * @return QueryBuilder This QueryBuilder instance.
      */
-    public function resetQueryPart($queryPartName): QueryBuilder
+    public function resetQueryPart(string $queryPartName): QueryBuilder
     {
         $this->concreteQueryBuilder->resetQueryPart($queryPartName);
 
@@ -943,7 +1076,7 @@ class QueryBuilder
      *
      * @return string the placeholder name used.
      */
-    public function createNamedParameter($value, int $type = \PDO::PARAM_STR, string $placeHolder = null): string
+    public function createNamedParameter($value, int $type = \PDO::PARAM_STR, ?string $placeHolder = null): string
     {
         return $this->concreteQueryBuilder->createNamedParameter($value, $type, $placeHolder);
     }
@@ -975,7 +1108,7 @@ class QueryBuilder
      */
     public function escapeLikeWildcards(string $value): string
     {
-        return addcslashes($value, '_%');
+        return $this->connection->escapeLikeWildcards($value);
     }
 
     /**
@@ -983,11 +1116,13 @@ class QueryBuilder
      *
      * @param mixed $input The parameter to be quoted.
      * @param int|null $type The type of the parameter.
-     *
      * @return mixed Often string, but also int or float or similar depending on $input and platform
+     * @todo: Change signature to quote($input, int $type = \PDO::PARAM_STR) - not nullable anymore, as breaking change in v12.
      */
-    public function quote($input, int $type = null)
+    public function quote($input, ?int $type = \PDO::PARAM_STR)
     {
+        // @todo: drop this line together with signature change in v12
+        $type = $type ?? Connection::PARAM_STR;
         return $this->getConnection()->quote($input, $type);
     }
 
@@ -1083,6 +1218,74 @@ class QueryBuilder
     public function quoteColumnValuePairs(array $input): array
     {
         return $this->getConnection()->quoteColumnValuePairs($input);
+    }
+
+    /**
+     * Implode array to comma separated list with database int-quoted values to be used as direct
+     * value list for database 'in(...)' or  'notIn(...') expressions. Empty array will return 'NULL'
+     * as string to avoid database query failure, as 'IN()' is invalid, but 'IN(NULL)' is fine.
+     *
+     * This method should be used with care, the preferred way is to use placeholders. It is however
+     * useful when dealing with potentially many values, which could reach placeholder limit quickly.
+     *
+     * When working with prepared statement from QueryBuilder, use this method to proper quote array
+     * with integer values.
+     *
+     * The method can not be used in queries that re-bind a prepared statement to change values for
+     * subsequent execution due to a PDO limitation.
+     *
+     * Return value should only be used as value list for database queries 'in()' and 'notIn()' .
+     */
+    public function quoteArrayBasedValueListToIntegerList(array $values): string
+    {
+        if (empty($values)) {
+            return 'NULL';
+        }
+
+        // Ensure values are all integer
+        $values = GeneralUtility::intExplode(',', implode(',', $values));
+
+        // Ensure all values are quoted as int for used dbms
+        $connection = $this;
+        array_walk($values, static function (&$value) use ($connection) {
+            $value = $connection->quote($value, Connection::PARAM_INT);
+        });
+
+        return implode(',', $values);
+    }
+
+    /**
+     * Implode array to comma separated list with database string-quoted values to be used as direct
+     * value list for database 'in(...)' or  'notIn(...') expressions. Empty array will return 'NULL'
+     * as string to avoid database query failure, as 'IN()' is invalid, but 'IN(NULL)' is fine.
+     *
+     * This method should be used with care, the preferred way is to use placeholders. It is however
+     * useful when dealing with potentially many values, which could reach placeholder limit quickly.
+     *
+     * When working with prepared statement from QueryBuilder, use this method to proper quote array
+     * with integer values.
+     *
+     * The method can not be used in queries that re-bind a prepared statement to change values for
+     * subsequent execution due to a PDO limitation.
+     *
+     * Return value should only be used as value list for database queries 'in()' and 'notIn()' .
+     */
+    public function quoteArrayBasedValueListToStringList(array $values): string
+    {
+        if (empty($values)) {
+            return 'NULL';
+        }
+
+        // Ensure values are all strings
+        $values = GeneralUtility::trimExplode(',', implode(',', $values));
+
+        // Ensure all values are quoted as string values for used dbmns
+        $connection = $this;
+        array_walk($values, static function (&$value) use ($connection) {
+            $value = $connection->quote($value, Connection::PARAM_STR);
+        });
+
+        return implode(',', $values);
     }
 
     /**
@@ -1218,5 +1421,102 @@ class QueryBuilder
     {
         $this->concreteQueryBuilder = clone $this->concreteQueryBuilder;
         $this->restrictionContainer = clone $this->restrictionContainer;
+    }
+
+    private function throwExceptionOnInvalidPreparedStatementParamArrayType(array $types): void
+    {
+        $invalidTypeMap = [
+            Connection::PARAM_INT_ARRAY => 'PARAM_INT_ARRAY',
+            Connection::PARAM_STR_ARRAY => 'PARAM_STR_ARRAY',
+        ];
+        foreach ($types as $type) {
+            if ($invalidTypeMap[$type] ?? false) {
+                throw UnsupportedPreparedStatementParameterTypeException::new($invalidTypeMap[$type]);
+            }
+        }
+    }
+
+    private function throwExceptionOnNamedParameterForPreparedStatement(array $params): void
+    {
+        foreach ($params as $key => $value) {
+            if (is_string($key) && !MathUtility::canBeInterpretedAsInteger($key)) {
+                throw NamedParameterNotSupportedForPreparedStatementException::new($key);
+            }
+        }
+    }
+
+    /**
+     * Binds a set of parameters, some or all of which are typed with a PDO binding type
+     * or DBAL mapping type, to a given statement.
+     *
+     * Cloned from doctrine/dbal connection, as we need to call from external
+     * to support and work with prepared statement from QueryBuilder instance
+     * directly.
+     *
+     * This needs to be checked with each doctrine/dbal release raise.
+     *
+     * @param DriverStatement                                                      $stmt   Prepared statement
+     * @param list<mixed>|array<string, mixed>                                     $params Statement parameters
+     * @param array<int, int|string|Type|null>|array<string, int|string|Type|null> $types  Parameter types
+     */
+    private function bindTypedValues(DriverStatement $stmt, array $params, array $types): void
+    {
+        // Check whether parameters are positional or named. Mixing is not allowed.
+        if (is_int(key($params))) {
+            $bindIndex = 1;
+
+            foreach ($params as $key => $value) {
+                if (isset($types[$key])) {
+                    $type                  = $types[$key];
+                    [$value, $bindingType] = $this->getBindingInfo($value, $type);
+                    $stmt->bindValue($bindIndex, $value, $bindingType);
+                } else {
+                    $stmt->bindValue($bindIndex, $value);
+                }
+
+                ++$bindIndex;
+            }
+        } else {
+            // Named parameters
+            foreach ($params as $name => $value) {
+                if (isset($types[$name])) {
+                    $type                  = $types[$name];
+                    [$value, $bindingType] = $this->getBindingInfo($value, $type);
+                    $stmt->bindValue($name, $value, $bindingType);
+                } else {
+                    $stmt->bindValue($name, $value);
+                }
+            }
+        }
+    }
+
+    /**
+     * Gets the binding type of a given type.
+     *
+     * Cloned from doctrine/dbal connection, as we need to call from external
+     * to support and work with prepared statement from QueryBuilder instance
+     * directly.
+     *
+     * This needs to be checked with each doctrine/dbal release raise.
+     *
+     * @param mixed                $value The value to bind.
+     * @param int|string|Type|null $type  The type to bind (PDO or DBAL).
+     *
+     * @return array{mixed, int} [0] => the (escaped) value, [1] => the binding type.
+     */
+    private function getBindingInfo($value, $type): array
+    {
+        if (is_string($type)) {
+            $type = Type::getType($type);
+        }
+
+        if ($type instanceof Type) {
+            $value       = $type->convertToDatabaseValue($value, $this->getConnection()->getDatabasePlatform());
+            $bindingType = $type->getBindingType();
+        } else {
+            $bindingType = $type ?? ParameterType::STRING;
+        }
+
+        return [$value, $bindingType];
     }
 }

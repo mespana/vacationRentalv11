@@ -82,7 +82,7 @@ class Check implements CheckInterface
     protected $suggestedPhpExtensions = [
         'fileinfo' => 'This extension is used for proper file type detection in the File Abstraction Layer.',
         'intl' => 'This extension is used for correct language and locale handling.',
-        'openssl' => 'This extension is used for sending SMTP mails over an encrypted channel endpoint, and for extensions such as "rsaauth".'
+        'openssl' => 'This extension is used for sending SMTP mails over an encrypted channel endpoint.',
     ];
 
     public function __construct()
@@ -268,7 +268,7 @@ class Check implements CheckInterface
      */
     protected function checkPhpVersion()
     {
-        $minimumPhpVersion = '7.2.0';
+        $minimumPhpVersion = '7.4.0';
         $currentPhpVersion = PHP_VERSION;
         if (version_compare($currentPhpVersion, $minimumPhpVersion) < 0) {
             $this->messageQueue->enqueue(new FlashMessage(
@@ -383,7 +383,7 @@ class Check implements CheckInterface
         ];
         foreach ($disabledFunctionsArray as $key => $disabledFunction) {
             foreach ($findStrings as $findString) {
-                if (strpos($disabledFunction, $findString) !== false) {
+                if (str_contains($disabledFunction, $findString)) {
                     unset($disabledFunctionsArray[$key]);
                 }
             }
@@ -642,7 +642,7 @@ class Check implements CheckInterface
     {
         if (function_exists('imagecreatetruecolor')) {
             $imageResource = @imagecreatetruecolor(50, 100);
-            if (is_resource($imageResource)) {
+            if ($this->checkImageResource($imageResource)) {
                 imagedestroy($imageResource);
                 $this->messageQueue->enqueue(new FlashMessage(
                     '',
@@ -676,7 +676,7 @@ class Check implements CheckInterface
         ) {
             // Do not use data:// wrapper to be independent of allow_url_fopen
             $imageResource = @imagecreatefromgif(__DIR__ . '/../../Resources/Public/Images/TestInput/Test.gif');
-            if (is_resource($imageResource)) {
+            if ($this->checkImageResource($imageResource)) {
                 imagedestroy($imageResource);
                 $this->messageQueue->enqueue(new FlashMessage(
                     '',
@@ -731,7 +731,7 @@ class Check implements CheckInterface
         ) {
             // Do not use data:// wrapper to be independent of allow_url_fopen
             $imageResource = @imagecreatefrompng(__DIR__ . '/../../Resources/Public/Images/TestInput/Test.png');
-            if (is_resource($imageResource)) {
+            if ($this->checkImageResource($imageResource)) {
                 imagedestroy($imageResource);
                 $this->messageQueue->enqueue(new FlashMessage(
                     '',
@@ -846,5 +846,10 @@ class Check implements CheckInterface
             $bytes *= 1024;
         }
         return (int)$bytes;
+    }
+
+    private function checkImageResource($imageResource): bool
+    {
+        return is_resource($imageResource) || (PHP_MAJOR_VERSION >= 8 && $imageResource instanceof \GdImage);
     }
 }

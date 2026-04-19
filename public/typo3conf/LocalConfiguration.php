@@ -4,7 +4,6 @@ return [
         'debug' => false,
         'explicitADmode' => 'explicitAllow',
         'installToolPassword' => '$argon2i$v=19$m=65536,t=16,p=1$M09wODVRYmxpLnk2RmRhUw$wZvCtQMIwuXXkTWtMEzqgqt0Xr8MZP5b14+aW0FXX6s',
-        'loginSecurityLevel' => 'normal',
         'passwordHashing' => [
             'className' => 'TYPO3\\CMS\\Core\\Crypto\\PasswordHashing\\Argon2iPasswordHash',
             'options' => [],

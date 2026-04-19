@@ -19,19 +19,21 @@
 		"sort-packages": true
 	},
 	"require": {
-		"doctrine/dbal": "~2.10.0 || ~2.11.2 || ~2.13.1",
-		"nikic/php-parser": "^4.10.4",
-		"symfony/finder": "^4.4 || ^5.0",
-		"typo3/cms-core": "10.4.23",
-		"typo3/cms-extbase": "10.4.23",
-		"typo3/cms-fluid": "10.4.23"
+		"doctrine/dbal": "^2.13.8",
+		"guzzlehttp/promises": "^1.5.2 || ^2.0",
+		"nikic/php-parser": "^4.13.2",
+		"symfony/finder": "^5.4",
+		"symfony/http-foundation": "^5.4",
+		"typo3/cms-core": "11.5.41",
+		"typo3/cms-extbase": "11.5.41",
+		"typo3/cms-fluid": "11.5.41"
 	},
 	"conflict": {
 		"typo3/cms": "*"
 	},
 	"extra": {
 		"branch-alias": {
-			"dev-master": "10.4.x-dev"
+			"dev-master": "11.5.x-dev"
 		},
 		"typo3/cms": {
 			"Package": {
@@ -46,11 +48,6 @@
 	"autoload": {
 		"psr-4": {
 			"TYPO3\\CMS\\Install\\": "Classes/"
-		}
-	},
-	"autoload-dev": {
-		"psr-4": {
-			"TYPO3\\CMS\\Install\\Tests\\": "Tests/"
 		}
 	}
 }

@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Parser;
 
 use TYPO3Fluid\Fluid\Core\Compiler\StopCompilingException;
 use TYPO3Fluid\Fluid\Core\Compiler\UncompilableTemplateInterface;
@@ -24,23 +25,27 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\ArgumentDefinition;
 use TYPO3Fluid\Fluid\Core\ViewHelper\ViewHelperInterface;
 
 /**
- * Template parser building up an object syntax tree
+ * Template parser building up an object syntax tree.
+ *
+ * @internal Nobody should need to override this class. There
+ *           are various different ways to extend Fluid, the main
+ *           syntax tree should not be tampered with.
+ * @todo: Declare final with next major.
  */
 class TemplateParser
 {
-
     /**
      * The following two constants are used for tracking whether we are currently
      * parsing ViewHelper arguments or not. This is used to parse arrays only as
      * ViewHelper argument.
      */
-    const CONTEXT_INSIDE_VIEWHELPER_ARGUMENTS = 1;
-    const CONTEXT_OUTSIDE_VIEWHELPER_ARGUMENTS = 2;
+    public const CONTEXT_INSIDE_VIEWHELPER_ARGUMENTS = 1;
+    public const CONTEXT_OUTSIDE_VIEWHELPER_ARGUMENTS = 2;
 
     /**
      * Whether or not the escaping interceptors are active
      *
-     * @var boolean
+     * @var bool
      */
     protected $escapingEnabled = true;
 
@@ -60,19 +65,19 @@ class TemplateParser
     protected $renderingContext;
 
     /**
-     * @var integer
+     * @var int
      */
     protected $pointerLineNumber = 1;
 
     /**
-     * @var integer
+     * @var int
      */
     protected $pointerLineCharacter = 1;
 
     /**
      * @var string
      */
-    protected $pointerTemplateCode = null;
+    protected $pointerTemplateCode;
 
     /**
      * @var ParsedTemplateInterface[]
@@ -81,7 +86,6 @@ class TemplateParser
 
     /**
      * @param RenderingContextInterface $renderingContext
-     * @return void
      */
     public function setRenderingContext(RenderingContextInterface $renderingContext)
     {
@@ -101,7 +105,7 @@ class TemplateParser
     }
 
     /**
-     * @return boolean
+     * @return bool
      */
     public function isEscapingEnabled()
     {
@@ -109,12 +113,11 @@ class TemplateParser
     }
 
     /**
-     * @param boolean $escapingEnabled
-     * @return void
+     * @param bool $escapingEnabled
      */
     public function setEscapingEnabled($escapingEnabled)
     {
-        $this->escapingEnabled = (boolean) $escapingEnabled;
+        $this->escapingEnabled = (bool)$escapingEnabled;
     }
 
     /**
@@ -156,7 +159,7 @@ class TemplateParser
      */
     public function createParsingRelatedExceptionWithContext(\Exception $error, $templateIdentifier)
     {
-        list ($line, $character, $templateCode) = $this->getCurrentParsingPointers();
+        list($line, $character, $templateCode) = $this->getCurrentParsingPointers();
         $exceptionClass = get_class($error);
         return new $exceptionClass(
             sprintf(
@@ -166,10 +169,10 @@ class TemplateParser
                 $character,
                 $error->getMessage(),
                 $error->getCode(),
-                $templateCode
+                $templateCode,
             ),
             $error->getCode(),
-            $error
+            $error,
         );
     }
 
@@ -210,7 +213,7 @@ class TemplateParser
     {
         $parsedTemplate = $this->parse(
             $templateSourceClosure($this, $this->renderingContext->getTemplatePaths()),
-            $templateIdentifier
+            $templateIdentifier,
         );
         $parsedTemplate->setIdentifier($templateIdentifier);
         $this->parsedTemplates[$templateIdentifier] = $parsedTemplate;
@@ -234,8 +237,6 @@ class TemplateParser
 
     /**
      * Resets the parser to its default values.
-     *
-     * @return void
      */
     protected function reset()
     {
@@ -259,7 +260,7 @@ class TemplateParser
      * Build object tree from the split template
      *
      * @param array $splitTemplate The split template, so that every tag with a namespace declaration is already a seperate array element.
-     * @param integer $context one of the CONTEXT_* constants, defining whether we are inside or outside of ViewHelper arguments currently.
+     * @param int $context one of the CONTEXT_* constants, defining whether we are inside or outside of ViewHelper arguments currently.
      * @return ParsingState
      * @throws Exception
      */
@@ -288,26 +289,26 @@ class TemplateParser
                         $matchedVariables['MethodIdentifier'],
                         $matchedVariables['Attributes'],
                         ($matchedVariables['Selfclosing'] === '' ? false : true),
-                        $templateElement
+                        $templateElement,
                     )) {
                         continue;
                     }
                 } catch (\TYPO3Fluid\Fluid\Core\ViewHelper\Exception $error) {
                     $this->textHandler(
                         $state,
-                        $this->renderingContext->getErrorHandler()->handleViewHelperError($error)
+                        $this->renderingContext->getErrorHandler()->handleViewHelperError($error),
                     );
                 } catch (Exception $error) {
                     $this->textHandler(
                         $state,
-                        $this->renderingContext->getErrorHandler()->handleParserError($error)
+                        $this->renderingContext->getErrorHandler()->handleParserError($error),
                     );
                 }
             } elseif (preg_match(Patterns::$SCAN_PATTERN_TEMPLATE_CLOSINGVIEWHELPERTAG, $templateElement, $matchedVariables) > 0) {
                 if ($this->closingViewHelperTagHandler(
                     $state,
                     $matchedVariables['NamespaceIdentifier'],
-                    $matchedVariables['MethodIdentifier']
+                    $matchedVariables['MethodIdentifier'],
                 )) {
                     continue;
                 }
@@ -318,7 +319,7 @@ class TemplateParser
         if ($state->countNodeStack() !== 1) {
             throw new Exception(
                 'Not all tags were closed!',
-                1238169398
+                1238169398,
             );
         }
         return $state;
@@ -330,7 +331,7 @@ class TemplateParser
      * @param string $namespaceIdentifier Namespace identifier - being looked up in $this->namespaces
      * @param string $methodIdentifier Method identifier
      * @param string $arguments Arguments string, not yet parsed
-     * @param boolean $selfclosing true, if the tag is a self-closing tag.
+     * @param bool $selfclosing true, if the tag is a self-closing tag.
      * @param string $templateElement The template code containing the ViewHelper call
      * @return NodeInterface|null
      */
@@ -345,22 +346,20 @@ class TemplateParser
         }
 
         $viewHelper = $viewHelperResolver->createViewHelperInstance($namespaceIdentifier, $methodIdentifier);
-        $argumentDefinitions = $viewHelper->prepareArguments();
+        // @todo: Is this call needed?
+        $viewHelper->prepareArguments();
         $viewHelperNode = $this->initializeViewHelperAndAddItToStack(
             $state,
             $namespaceIdentifier,
             $methodIdentifier,
-            $this->parseArguments($arguments, $viewHelper)
+            $this->parseArguments($arguments, $viewHelper),
         );
 
-        if ($viewHelperNode) {
-            $viewHelperNode->setPointerTemplateCode($templateElement);
-            if ($selfclosing === true) {
-                $state->popNodeFromStack();
-                $this->callInterceptor($viewHelperNode, InterceptorInterface::INTERCEPT_CLOSING_VIEWHELPER, $state);
-                // This needs to be called here because closingViewHelperTagHandler() is not triggered for self-closing tags
-                $state->getNodeFromStack()->addChildNode($viewHelperNode);
-            }
+        if ($viewHelperNode && $selfclosing === true) {
+            $state->popNodeFromStack();
+            $this->callInterceptor($viewHelperNode, InterceptorInterface::INTERCEPT_CLOSING_VIEWHELPER, $state);
+            // This needs to be called here because closingViewHelperTagHandler() is not triggered for self-closing tags
+            $state->getNodeFromStack()->addChildNode($viewHelperNode);
         }
 
         return $viewHelperNode;
@@ -374,7 +373,7 @@ class TemplateParser
      * @param string $namespaceIdentifier Namespace identifier - being looked up in $this->namespaces
      * @param string $methodIdentifier Method identifier
      * @param array $argumentsObjectTree Arguments object tree
-     * @return null|NodeInterface An instance of ViewHelperNode if identity was valid - NULL if the namespace/identity was not registered
+     * @return NodeInterface|null An instance of ViewHelperNode if identity was valid - null if the namespace/identity was not registered
      * @throws Exception
      */
     protected function initializeViewHelperAndAddItToStack(ParsingState $state, $namespaceIdentifier, $methodIdentifier, $argumentsObjectTree)
@@ -392,7 +391,6 @@ class TemplateParser
                 $namespaceIdentifier,
                 $methodIdentifier,
                 $argumentsObjectTree,
-                $state
             );
 
             $this->callInterceptor($currentViewHelperNode, InterceptorInterface::INTERCEPT_OPENING_VIEWHELPER, $state);
@@ -403,12 +401,12 @@ class TemplateParser
         } catch (\TYPO3Fluid\Fluid\Core\ViewHelper\Exception $error) {
             $this->textHandler(
                 $state,
-                $this->renderingContext->getErrorHandler()->handleViewHelperError($error)
+                $this->renderingContext->getErrorHandler()->handleViewHelperError($error),
             );
         } catch (Exception $error) {
             $this->textHandler(
                 $state,
-                $this->renderingContext->getErrorHandler()->handleParserError($error)
+                $this->renderingContext->getErrorHandler()->handleParserError($error),
             );
         }
         return null;
@@ -420,7 +418,7 @@ class TemplateParser
      * @param ParsingState $state The current parsing state
      * @param string $namespaceIdentifier Namespace identifier for the closing tag.
      * @param string $methodIdentifier Method identifier.
-     * @return boolean whether the viewHelper was found and added to the stack or not
+     * @return bool whether the viewHelper was found and added to the stack or not
      * @throws Exception
      */
     protected function closingViewHelperTagHandler(ParsingState $state, $namespaceIdentifier, $methodIdentifier)
@@ -442,7 +440,7 @@ class TemplateParser
             throw new Exception(
                 'Templating tags not properly nested. Expected: ' . $expectedViewHelperClassName . '; Actual: ' .
                 $actualViewHelperClassName,
-                1224485398
+                1224485398,
             );
         }
         $this->callInterceptor($lastStackElement, InterceptorInterface::INTERCEPT_CLOSING_VIEWHELPER, $state);
@@ -462,7 +460,6 @@ class TemplateParser
      * @param string $delimiter
      * @param string $viewHelperString
      * @param string $additionalViewHelpersString
-     * @return void
      */
     protected function objectAccessorHandler(ParsingState $state, $objectAccessorString, $delimiter, $viewHelperString, $additionalViewHelpersString)
     {
@@ -497,7 +494,7 @@ class TemplateParser
                     $state,
                     $singleMatch['NamespaceIdentifier'],
                     $singleMatch['MethodIdentifier'],
-                    $arguments
+                    $arguments,
                 );
                 if ($viewHelperNode) {
                     $numberOfViewHelpers++;
@@ -524,23 +521,22 @@ class TemplateParser
      * Call all interceptors registered for a given interception point.
      *
      * @param NodeInterface $node The syntax tree node which can be modified by the interceptors.
-     * @param integer $interceptionPoint the interception point. One of the \TYPO3Fluid\Fluid\Core\Parser\InterceptorInterface::INTERCEPT_* constants.
+     * @param int $interceptionPoint the interception point. One of the \TYPO3Fluid\Fluid\Core\Parser\InterceptorInterface::INTERCEPT_* constants.
      * @param ParsingState $state the parsing state
-     * @return void
      */
-    protected function callInterceptor(NodeInterface & $node, $interceptionPoint, ParsingState $state)
+    protected function callInterceptor(NodeInterface &$node, $interceptionPoint, ParsingState $state)
     {
         if ($this->configuration === null) {
             return;
         }
         if ($this->escapingEnabled) {
-            /** @var $interceptor InterceptorInterface */
+            /** @var InterceptorInterface $interceptor */
             foreach ($this->configuration->getEscapingInterceptors($interceptionPoint) as $interceptor) {
                 $node = $interceptor->process($node, $interceptionPoint, $state);
             }
         }
 
-        /** @var $interceptor InterceptorInterface */
+        /** @var InterceptorInterface $interceptor */
         foreach ($this->configuration->getInterceptors($interceptionPoint) as $interceptor) {
             $node = $interceptor->process($node, $interceptionPoint, $state);
         }
@@ -587,13 +583,13 @@ class TemplateParser
         return $argumentsObjectTree + $undeclaredArguments;
     }
 
-    protected function isArgumentEscaped(ViewHelperInterface $viewHelper, ArgumentDefinition $argumentDefinition = null)
+    protected function isArgumentEscaped(ViewHelperInterface $viewHelper, ?ArgumentDefinition $argumentDefinition = null)
     {
         $hasDefinition = $argumentDefinition instanceof ArgumentDefinition;
         $isBoolean = $hasDefinition && ($argumentDefinition->getType() === 'boolean' || $argumentDefinition->getType() === 'bool');
         $escapingEnabled = $this->configuration->isViewHelperArgumentEscapingEnabled();
         $isArgumentEscaped = $hasDefinition && $argumentDefinition->getEscape() === true;
-        $isContentArgument = $hasDefinition && method_exists($viewHelper, 'resolveContentArgumentName') && $argumentDefinition->getName() === $viewHelper->resolveContentArgumentName();
+        $isContentArgument = $hasDefinition && $argumentDefinition->getName() === $viewHelper->getContentArgumentName();
         if ($isContentArgument) {
             return !$isBoolean && ($viewHelper->isChildrenEscapingEnabled() || $isArgumentEscaped);
         }
@@ -653,8 +649,7 @@ class TemplateParser
      *
      * @param ParsingState $state Current parsing state
      * @param string $text Text to process
-     * @param integer $context one of the CONTEXT_* constants, defining whether we are inside or outside of ViewHelper arguments currently.
-     * @return void
+     * @param int $context one of the CONTEXT_* constants, defining whether we are inside or outside of ViewHelper arguments currently.
      */
     protected function textAndShorthandSyntaxHandler(ParsingState $state, $text, $context)
     {
@@ -673,7 +668,7 @@ class TemplateParser
                     $matchedVariables['Object'],
                     $matchedVariables['Delimiter'],
                     (isset($matchedVariables['ViewHelper']) ? $matchedVariables['ViewHelper'] : ''),
-                    (isset($matchedVariables['AdditionalViewHelpers']) ? $matchedVariables['AdditionalViewHelpers'] : '')
+                    (isset($matchedVariables['AdditionalViewHelpers']) ? $matchedVariables['AdditionalViewHelpers'] : ''),
                 );
             } elseif ($context === self::CONTEXT_INSIDE_VIEWHELPER_ARGUMENTS
                 && preg_match(Patterns::$SCAN_PATTERN_SHORTHANDSYNTAX_ARRAYS, $section, $matchedVariables) > 0
@@ -713,7 +708,7 @@ class TemplateParser
                             } catch (ExpressionException $error) {
                                 $this->textHandler(
                                     $state,
-                                    $this->renderingContext->getErrorHandler()->handleExpressionError($error)
+                                    $this->renderingContext->getErrorHandler()->handleExpressionError($error),
                                 );
                             }
                         }
@@ -734,7 +729,6 @@ class TemplateParser
      *
      * @param ParsingState $state The current parsing state
      * @param NodeInterface[] $arrayText The array as string.
-     * @return void
      */
     protected function arrayHandler(ParsingState $state, $arrayText)
     {
@@ -758,7 +752,7 @@ class TemplateParser
      * @return NodeInterface[] the array node built up
      * @throws Exception
      */
-    protected function recursiveArrayHandler(ParsingState $state, $arrayText, ViewHelperInterface $viewHelper = null)
+    protected function recursiveArrayHandler(ParsingState $state, $arrayText, ?ViewHelperInterface $viewHelper = null)
     {
         $undeclaredArguments = [];
         $argumentDefinitions = [];
@@ -817,7 +811,6 @@ class TemplateParser
      *
      * @param ParsingState $state
      * @param string $text
-     * @return void
      */
     protected function textHandler(ParsingState $state, $text)
     {

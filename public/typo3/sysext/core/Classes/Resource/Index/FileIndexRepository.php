@@ -26,10 +26,7 @@ use TYPO3\CMS\Core\Resource\Event\AfterFileUpdatedInIndexEvent;
 use TYPO3\CMS\Core\Resource\File;
 use TYPO3\CMS\Core\Resource\FileInterface;
 use TYPO3\CMS\Core\Resource\Folder;
-use TYPO3\CMS\Core\Resource\ResourceFactory;
 use TYPO3\CMS\Core\Resource\ResourceStorage;
-use TYPO3\CMS\Core\Resource\Search\FileSearchDemand;
-use TYPO3\CMS\Core\Resource\Search\FileSearchQuery;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
@@ -60,44 +57,24 @@ class FileIndexRepository implements SingletonInterface
      */
     protected $fields = [
         'uid', 'pid', 'missing', 'type', 'storage', 'identifier', 'identifier_hash', 'extension',
-        'mime_type', 'name', 'sha1', 'size', 'creation_date', 'modification_date', 'folder_hash'
+        'mime_type', 'name', 'sha1', 'size', 'creation_date', 'modification_date', 'folder_hash',
     ];
-
-    /**
-     * Gets the Resource Factory
-     *
-     * @return ResourceFactory
-     */
-    protected function getResourceFactory()
-    {
-        return GeneralUtility::makeInstance(ResourceFactory::class);
-    }
 
     /**
      * Returns an Instance of the Repository
      *
      * @return FileIndexRepository
+     * @deprecated will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.
      */
     public static function getInstance()
     {
+        trigger_error(__CLASS__ . '::getInstance() will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.', E_USER_DEPRECATED);
         return GeneralUtility::makeInstance(self::class);
     }
 
     public function __construct(EventDispatcherInterface $eventDispatcher)
     {
         $this->eventDispatcher = $eventDispatcher;
-    }
-
-    /**
-     * Retrieves Index record for a given $combinedIdentifier
-     *
-     * @param string $combinedIdentifier
-     * @return array|bool
-     */
-    public function findOneByCombinedIdentifier($combinedIdentifier)
-    {
-        [$storageUid, $identifier] = GeneralUtility::trimExplode(':', $combinedIdentifier, false, 2);
-        return $this->findOneByStorageUidAndIdentifier((int)$storageUid, $identifier);
     }
 
     /**
@@ -115,27 +92,12 @@ class FileIndexRepository implements SingletonInterface
             ->select(...$this->fields)
             ->from($this->table)
             ->where(
-                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($fileUid, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($fileUid, Connection::PARAM_INT))
             )
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
 
         return is_array($row) ? $row : false;
-    }
-
-    /**
-     * Retrieves Index record for a given $storageUid and $identifier
-     *
-     * @param int $storageUid
-     * @param string $identifier
-     * @return array|bool
-     *
-     * @internal only for use from FileRepository
-     */
-    public function findOneByStorageUidAndIdentifier($storageUid, $identifier)
-    {
-        $identifierHash = $this->getResourceFactory()->getStorageObject($storageUid)->hashFileIdentifier($identifier);
-        return $this->findOneByStorageUidAndIdentifierHash($storageUid, $identifierHash);
     }
 
     /**
@@ -156,13 +118,28 @@ class FileIndexRepository implements SingletonInterface
             ->select(...$this->fields)
             ->from($this->table)
             ->where(
-                $queryBuilder->expr()->eq('storage', $queryBuilder->createNamedParameter($storageUid, \PDO::PARAM_INT)),
+                $queryBuilder->expr()->eq('storage', $queryBuilder->createNamedParameter($storageUid, Connection::PARAM_INT)),
                 $queryBuilder->expr()->eq('identifier_hash', $queryBuilder->createNamedParameter($identifierHash))
             )
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
 
         return is_array($row) ? $row : false;
+    }
+
+    /**
+     * Retrieves Index record for a given $storageUid and $identifier
+     *
+     * @param ResourceStorage $storage
+     * @param string $identifier
+     * @return array|bool
+     *
+     * @internal only for use from FileRepository
+     */
+    public function findOneByStorageAndIdentifier(ResourceStorage $storage, $identifier)
+    {
+        $identifierHash = $storage->hashFileIdentifier($identifier);
+        return $this->findOneByStorageUidAndIdentifierHash($storage->getUid(), $identifierHash);
     }
 
     /**
@@ -175,9 +152,7 @@ class FileIndexRepository implements SingletonInterface
      */
     public function findOneByFileObject(FileInterface $fileObject)
     {
-        $storageUid = $fileObject->getStorage()->getUid();
-        $identifierHash = $fileObject->getHashedIdentifier();
-        return $this->findOneByStorageUidAndIdentifierHash($storageUid, $identifierHash);
+        return $this->findOneByStorageAndIdentifier($fileObject->getStorage(), $fileObject->getIdentifier());
     }
 
     /**
@@ -200,10 +175,10 @@ class FileIndexRepository implements SingletonInterface
             ->select(...$this->fields)
             ->from($this->table)
             ->where(
-                $queryBuilder->expr()->eq('sha1', $queryBuilder->createNamedParameter($hash, \PDO::PARAM_STR))
+                $queryBuilder->expr()->eq('sha1', $queryBuilder->createNamedParameter($hash, Connection::PARAM_STR))
             )
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         return $resultRows;
     }
@@ -225,17 +200,17 @@ class FileIndexRepository implements SingletonInterface
             ->where(
                 $queryBuilder->expr()->eq(
                     'folder_hash',
-                    $queryBuilder->createNamedParameter($folder->getHashedIdentifier(), \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($folder->getHashedIdentifier(), Connection::PARAM_STR)
                 ),
                 $queryBuilder->expr()->eq(
                     'storage',
-                    $queryBuilder->createNamedParameter($folder->getStorage()->getUid(), \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($folder->getStorage()->getUid(), Connection::PARAM_INT)
                 )
             )
-            ->execute();
+            ->executeQuery();
 
         $resultRows = [];
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             $resultRows[$row['identifier']] = $row;
         }
 
@@ -284,7 +259,7 @@ class FileIndexRepository implements SingletonInterface
             );
 
         if (isset($fileName)) {
-            $nameParts = str_getcsv($fileName, ' ');
+            $nameParts = str_getcsv($fileName, ' ', '"', '\\');
             foreach ($nameParts as $part) {
                 $part = trim($part);
                 if ($part !== '') {
@@ -293,7 +268,7 @@ class FileIndexRepository implements SingletonInterface
                             'name',
                             $queryBuilder->createNamedParameter(
                                 '%' . $queryBuilder->escapeLikeWildcards($part) . '%',
-                                \PDO::PARAM_STR
+                                Connection::PARAM_STR
                             )
                         )
                     );
@@ -302,13 +277,13 @@ class FileIndexRepository implements SingletonInterface
         }
 
         if (!$includeMissing) {
-            $queryBuilder->andWhere($queryBuilder->expr()->eq('missing', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)));
+            $queryBuilder->andWhere($queryBuilder->expr()->eq('missing', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)));
         }
 
-        $result = $queryBuilder->execute();
+        $result = $queryBuilder->executeQuery();
 
         $fileRecords = [];
-        while ($fileRecord = $result->fetch()) {
+        while ($fileRecord = $result->fetchAssociative()) {
             $fileRecords[$fileRecord['identifier']] = $fileRecord;
         }
 
@@ -360,7 +335,7 @@ class FileIndexRepository implements SingletonInterface
             $this->table,
             $data
         );
-        $data['uid'] = $connection->lastInsertId($this->table);
+        $data['uid'] = (int)$connection->lastInsertId($this->table);
         $this->updateRefIndex($data['uid']);
         $this->eventDispatcher->dispatch(new AfterFileAddedToIndexEvent($data['uid'], $data));
         return $data['uid'];
@@ -378,18 +353,18 @@ class FileIndexRepository implements SingletonInterface
 
         if ((int)$file->_getPropertyRaw('uid') > 0) {
             $constraints = [
-                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($file->getUid(), \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($file->getUid(), Connection::PARAM_INT)),
             ];
         } else {
             $constraints = [
                 $queryBuilder->expr()->eq(
                     'storage',
-                    $queryBuilder->createNamedParameter($file->getStorage()->getUid(), \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($file->getStorage()->getUid(), Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     'identifier',
-                    $queryBuilder->createNamedParameter($file->_getPropertyRaw('identifier'), \PDO::PARAM_STR)
-                )
+                    $queryBuilder->createNamedParameter($file->_getPropertyRaw('identifier'), Connection::PARAM_STR)
+                ),
             ];
         }
 
@@ -397,8 +372,8 @@ class FileIndexRepository implements SingletonInterface
             ->count('uid')
             ->from($this->table)
             ->where(...$constraints)
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
 
         return (bool)$count;
     }
@@ -421,7 +396,7 @@ class FileIndexRepository implements SingletonInterface
             } else {
                 $constraints = [
                     'storage' => (int)$file->getStorage()->getUid(),
-                    'identifier' => $file->_getPropertyRaw('identifier')
+                    'identifier' => $file->_getPropertyRaw('identifier'),
                 ];
             }
 
@@ -459,11 +434,11 @@ class FileIndexRepository implements SingletonInterface
             ->from($this->table)
             ->where(
                 $queryBuilder->expr()->gt('tstamp', $queryBuilder->quoteIdentifier('last_indexed')),
-                $queryBuilder->expr()->eq('storage', $queryBuilder->createNamedParameter($storage->getUid(), \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('storage', $queryBuilder->createNamedParameter($storage->getUid(), Connection::PARAM_INT))
             )
             ->orderBy('tstamp', 'ASC')
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         return $rows;
     }
@@ -485,7 +460,7 @@ class FileIndexRepository implements SingletonInterface
             ->where(
                 $queryBuilder->expr()->eq(
                     'storage',
-                    $queryBuilder->createNamedParameter($storage->getUid(), \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($storage->getUid(), Connection::PARAM_INT)
                 )
             );
 
@@ -498,7 +473,7 @@ class FileIndexRepository implements SingletonInterface
             );
         }
 
-        $rows = $queryBuilder->execute()->fetchAll();
+        $rows = $queryBuilder->executeQuery()->fetchAllAssociative();
 
         return $rows;
     }
@@ -514,10 +489,10 @@ class FileIndexRepository implements SingletonInterface
         $connection->update(
             $this->table,
             [
-                'last_indexed' => time()
+                'last_indexed' => time(),
             ],
             [
-                'uid' => (int)$fileUid
+                'uid' => (int)$fileUid,
             ]
         );
     }
@@ -533,10 +508,10 @@ class FileIndexRepository implements SingletonInterface
         $connection->update(
             $this->table,
             [
-                'missing' => 1
+                'missing' => 1,
             ],
             [
-                'uid' => (int)$fileUid
+                'uid' => (int)$fileUid,
             ]
         );
         $this->eventDispatcher->dispatch(new AfterFileMarkedAsMissingEvent((int)$fileUid));
@@ -553,7 +528,7 @@ class FileIndexRepository implements SingletonInterface
         $connection->delete(
             $this->table,
             [
-                'uid' => (int)$fileUid
+                'uid' => (int)$fileUid,
             ]
         );
         $this->updateRefIndex($fileUid);
@@ -567,30 +542,7 @@ class FileIndexRepository implements SingletonInterface
      */
     public function updateRefIndex($id)
     {
-        /** @var ReferenceIndex $refIndexObj */
         $refIndexObj = GeneralUtility::makeInstance(ReferenceIndex::class);
-        $refIndexObj->enableRuntimeCache();
         $refIndexObj->updateRefIndexTable($this->table, $id);
-    }
-
-    /**
-     * Search for files by search word in metadata
-     *
-     * @param string $searchWord search word
-     * @deprecated Use FileSearchQuery instead
-     * @return array
-     */
-    public function findBySearchWordInMetaData($searchWord)
-    {
-        trigger_error(__METHOD__ . ' is deprecated. Use FileSearchQuery instead', \E_USER_DEPRECATED);
-        $searchDemand = FileSearchDemand::createForSearchTerm($searchWord);
-        $searchQuery = FileSearchQuery::createForSearchDemand($searchDemand);
-        $result = $searchQuery->execute();
-        $fileRecords = [];
-        while ($fileRecord = $result->fetch()) {
-            $fileRecords[$fileRecord['identifier']] = $fileRecord;
-        }
-
-        return $fileRecords;
     }
 }

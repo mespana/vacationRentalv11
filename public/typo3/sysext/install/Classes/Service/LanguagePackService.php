@@ -23,6 +23,7 @@ use Symfony\Component\Finder\Finder;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Http\RequestFactory;
 use TYPO3\CMS\Core\Http\Uri;
+use TYPO3\CMS\Core\Information\Typo3Version;
 use TYPO3\CMS\Core\Localization\Locales;
 use TYPO3\CMS\Core\Package\PackageManager;
 use TYPO3\CMS\Core\Registry;
@@ -59,12 +60,6 @@ class LanguagePackService
      * @var RequestFactory
      */
     protected $requestFactory;
-
-    private const OLD_LANGUAGE_PACK_URLS = [
-        'https://typo3.org/fileadmin/ter/',
-        'https://beta-translation.typo3.org/fileadmin/ter/',
-        'https://localize.typo3.org/fileadmin/ter/'
-    ];
 
     /**
      * @var LoggerInterface
@@ -129,7 +124,7 @@ class LanguagePackService
                 'dependencies' => $this->locales->getLocaleDependencies($iso),
             ];
         }
-        usort($languages, function ($a, $b) {
+        usort($languages, static function ($a, $b) {
             // Sort languages by name
             if ($a['name'] === $b['name']) {
                 return 0;
@@ -150,7 +145,6 @@ class LanguagePackService
         $packageManager = GeneralUtility::makeInstance(PackageManager::class);
         $activePackages = $packageManager->getActivePackages();
         $extensions = [];
-        $activeExtensions = [];
         foreach ($activePackages as $package) {
             $path = $package->getPackagePath();
             $finder = new Finder();
@@ -165,7 +159,6 @@ class LanguagePackService
                 continue;
             }
             $key = $package->getPackageKey();
-            $activeExtensions[] = $key;
             $title = $package->getValueFromComposerManifest('description') ?? '';
             if (is_file($path . 'ext_emconf.php')) {
                 $_EXTKEY = $key;
@@ -183,7 +176,7 @@ class LanguagePackService
                 'title' => $title,
             ];
             if (!empty(ExtensionManagementUtility::getExtensionIcon($path, false))) {
-                $extension['icon'] = PathUtility::stripPathSitePrefix(ExtensionManagementUtility::getExtensionIcon($path, true));
+                $extension['icon'] = PathUtility::getAbsoluteWebPath(ExtensionManagementUtility::getExtensionIcon($path, true));
             }
             $extension['packs'] = [];
             foreach ($activeLanguages as $iso) {
@@ -197,7 +190,7 @@ class LanguagePackService
             }
             $extensions[] = $extension;
         }
-        usort($extensions, function ($a, $b) {
+        usort($extensions, static function ($a, $b) {
             // Sort extensions by key
             if ($a['key'] === $b['key']) {
                 return 0;
@@ -205,43 +198,6 @@ class LanguagePackService
             return $a['key'] < $b['key'] ? -1 : 1;
         });
         return $extensions;
-    }
-
-    /**
-     * Update main language pack download location if possible.
-     * Store to registry to be used during language pack update
-     *
-     * @return string
-     */
-    public function updateMirrorBaseUrl(): string
-    {
-        $repositoryUrl = 'https://repositories.typo3.org/mirrors.xml.gz';
-        $downloadBaseUrl = false;
-        try {
-            $response = $this->requestFactory->request($repositoryUrl);
-            if ($response->getStatusCode() === 200) {
-                $xmlContent = @gzdecode($response->getBody()->getContents());
-                if (!empty($xmlContent['mirror']['host']) && !empty($xmlContent['mirror']['path'])) {
-                    $downloadBaseUrl = 'https://' . $xmlContent['mirror']['host'] . $xmlContent['mirror']['path'];
-                }
-            } else {
-                $this->logger->warning(sprintf(
-                    'Requesting %s was not successful, got status code %d (%s)',
-                    $repositoryUrl,
-                    $response->getStatusCode(),
-                    $response->getReasonPhrase()
-                ));
-            }
-        } catch (\Exception $e) {
-            // Catch generic exception, fallback handled below
-            $this->logger->error('Failed to download list of mirrors', ['exception' => $e]);
-        }
-        if (empty($downloadBaseUrl)) {
-            // Hard coded fallback if something went wrong fetching & parsing mirror list
-            $downloadBaseUrl = self::LANGUAGE_PACK_URL;
-        }
-        $this->registry->set('languagePacks', 'baseUrl', $downloadBaseUrl);
-        return $downloadBaseUrl;
     }
 
     /**
@@ -261,33 +217,18 @@ class LanguagePackService
             throw new \RuntimeException('Language iso code ' . (string)$iso . ' not available or active', 1520117054);
         }
         $packageManager = GeneralUtility::makeInstance(PackageManager::class);
-        $activePackages = $packageManager->getActivePackages();
-        $packageActive = false;
-        foreach ($activePackages as $package) {
-            if ($package->getPackageKey() === $key) {
-                $packageActive = true;
-                break;
-            }
-        }
-        if (!$packageActive) {
+        $package = $packageManager->getActivePackages()[$key] ?? null;
+        if (!$package) {
             throw new \RuntimeException('Extension ' . (string)$key . ' not loaded', 1520117245);
         }
 
-        $languagePackBaseUrl = $this->registry->get('languagePacks', 'baseUrl');
-        if (empty($languagePackBaseUrl)) {
-            throw new \RuntimeException('Language pack baseUrl not found', 1520169691);
-        }
-
-        if (in_array($languagePackBaseUrl, self::OLD_LANGUAGE_PACK_URLS, true)) {
-            $languagePackBaseUrl = self::LANGUAGE_PACK_URL;
-        }
+        $languagePackBaseUrl = self::LANGUAGE_PACK_URL;
 
         // Allow to modify the base url on the fly
         $event = $this->eventDispatcher->dispatch(new ModifyLanguagePackRemoteBaseUrlEvent(new Uri($languagePackBaseUrl), $key));
         $languagePackBaseUrl = $event->getBaseUrl();
-        $path = ExtensionManagementUtility::extPath($key);
-        $majorVersion = explode('.', TYPO3_branch)[0];
-        if (strpos($path, '/sysext/') !== false) {
+        $majorVersion = GeneralUtility::makeInstance(Typo3Version::class)->getMajorVersion();
+        if ($package->getPackageMetaData()->isFrameworkType()) {
             // This is a system extension and the package URL should be adapted to have different packs per core major version
             // https://localize.typo3.org/xliff/b/a/backend-l10n/backend-l10n-fr.v9.zip
             $packageUrl = $key[0] . '/' . $key[1] . '/' . $key . '-l10n/' . $key . '-l10n-' . $iso . '.v' . $majorVersion . '.zip';
@@ -306,34 +247,32 @@ class LanguagePackService
         $packResult = $packExists ? 'update' : 'new';
 
         $operationResult = false;
-        try {
-            $response = $this->requestFactory->request($languagePackBaseUrl . $packageUrl);
-            if ($response->getStatusCode() === 200) {
-                $languagePackContent = $response->getBody()->getContents();
-                if (!empty($languagePackContent)) {
-                    $operationResult = true;
-                    if ($packExists) {
-                        $operationResult = GeneralUtility::rmdir($absoluteExtractionPath, true);
-                    }
-                    if ($operationResult) {
-                        GeneralUtility::mkdir_deep(Environment::getVarPath() . '/transient/');
-                        $operationResult = GeneralUtility::writeFileToTypo3tempDir($absolutePathToZipFile, $languagePackContent) === null;
-                    }
-                    $this->unzipTranslationFile($absolutePathToZipFile, $absoluteLanguagePath);
-                    if ($operationResult) {
-                        $operationResult = unlink($absolutePathToZipFile);
-                    }
+
+        $response = $this->requestFactory->request($languagePackBaseUrl . $packageUrl, 'GET', ['http_errors' => false]);
+        if ($response->getStatusCode() === 200) {
+            $languagePackContent = $response->getBody()->getContents();
+            if (!empty($languagePackContent)) {
+                $operationResult = true;
+                if ($packExists) {
+                    $operationResult = GeneralUtility::rmdir($absoluteExtractionPath, true);
                 }
-            } else {
-                $this->logger->warning(sprintf(
-                    'Requesting %s was not successful, got status code %d (%s)',
-                    $languagePackBaseUrl . $packageUrl,
-                    $response->getStatusCode(),
-                    $response->getReasonPhrase()
-                ));
+                if ($operationResult) {
+                    GeneralUtility::mkdir_deep(Environment::getVarPath() . '/transient/');
+                    $operationResult = GeneralUtility::writeFileToTypo3tempDir($absolutePathToZipFile, $languagePackContent) === null;
+                }
+                $this->unzipTranslationFile($absolutePathToZipFile, $absoluteLanguagePath);
+                if ($operationResult) {
+                    $operationResult = unlink($absolutePathToZipFile);
+                }
             }
-        } catch (\Exception $e) {
+        } else {
             $operationResult = false;
+
+            $this->logger->warning('Requesting {request} was not successful, got status code {status} ({reason})', [
+                'request' => $languagePackBaseUrl . $packageUrl,
+                'status' => $response->getStatusCode(),
+                'reason' => $response->getReasonPhrase(),
+            ]);
         }
         if (!$operationResult) {
             $packResult = 'failed';
@@ -351,12 +290,11 @@ class LanguagePackService
     public function setLastUpdatedIsoCode(array $isos)
     {
         $activeLanguages = $GLOBALS['TYPO3_CONF_VARS']['EXTCONF']['lang']['availableLanguages'] ?? [];
-        $registry = GeneralUtility::makeInstance(Registry::class);
         foreach ($isos as $iso) {
             if (!in_array($iso, $activeLanguages, true)) {
                 throw new \RuntimeException('Language iso code ' . (string)$iso . ' not available or active', 1520176318);
             }
-            $registry->set('languagePacks', $iso, time());
+            $this->registry->set('languagePacks', $iso, time());
         }
     }
 
@@ -369,7 +307,7 @@ class LanguagePackService
     protected function getFormattedDate($timestamp)
     {
         if (is_int($timestamp)) {
-            $date = new \DateTime('@' . $timestamp);
+            $date = (new \DateTime())->setTimestamp($timestamp);
             $format = $GLOBALS['TYPO3_CONF_VARS']['SYS']['ddmmyy'] . ' ' . $GLOBALS['TYPO3_CONF_VARS']['SYS']['hhmm'];
             $timestamp = $date->format($format);
         }

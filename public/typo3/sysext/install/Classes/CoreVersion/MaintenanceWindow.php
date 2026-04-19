@@ -19,8 +19,8 @@ namespace TYPO3\CMS\Install\CoreVersion;
 
 class MaintenanceWindow
 {
-    protected $communitySupport;
-    protected $eltsSupport;
+    protected ?\DateTimeInterface $communitySupport = null;
+    protected ?\DateTimeInterface $eltsSupport = null;
 
     public function __construct(?\DateTimeInterface $communitySupport, ?\DateTimeInterface $eltsSupport)
     {

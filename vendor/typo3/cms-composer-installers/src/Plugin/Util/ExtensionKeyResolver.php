@@ -35,7 +35,7 @@ class ExtensionKeyResolver
      * @throws \RuntimeException
      * @return string
      */
-    public static function resolve(PackageInterface $package, IOInterface $io = null): string
+    public static function resolve(PackageInterface $package, ?IOInterface $io = null): string
     {
         if (strpos($package->getType(), 'typo3-cms-') === false) {
             throw new \RuntimeException(sprintf('Tried to resolve an extension key from non extension package "%s"', $package->getName()), 1501195043);
@@ -52,7 +52,7 @@ class ExtensionKeyResolver
         }
         if ($io instanceof IOInterface) {
             $message = <<<MESSAGE
-The TYPO3 extension package "${packageName}", does not define an extension key in its composer.json. Please report this to the author of this package. Specifying the extension key will be mandatory in future versions of TYPO3 (see: https://docs.typo3.org/m/typo3/reference-coreapi/master/en-us/ExtensionArchitecture/ComposerJson/Index.html#extra)
+The TYPO3 extension package "{$packageName}", does not define an extension key in its composer.json. Please report this to the author of this package. Specifying the extension key will be mandatory in future versions of TYPO3 (see: https://docs.typo3.org/m/typo3/reference-coreapi/main/en-us/ExtensionArchitecture/FileStructure/ComposerJson.html#extra)
 MESSAGE;
             $io->writeError(sprintf('<comment>%s</comment>', $message));
         }

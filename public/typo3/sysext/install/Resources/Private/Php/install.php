@@ -93,13 +93,7 @@
  *   handling is the very first installation step where no session and no encryption key
  *   can exist yet.
  */
-
-// Exit early if php requirement is not satisfied.
-if (PHP_VERSION_ID < 70200 || PHP_VERSION_ID >= 80000) {
-    die('This version of TYPO3 CMS requires PHP >= 7.2 and < 8.0');
-}
-
-call_user_func(function () {
+call_user_func(static function () {
     $classLoader = require __DIR__ . '/../../../../../../vendor/autoload.php';
     \TYPO3\CMS\Core\Core\SystemEnvironmentBuilder::run(1, \TYPO3\CMS\Core\Core\SystemEnvironmentBuilder::REQUESTTYPE_INSTALL);
     \TYPO3\CMS\Core\Core\Bootstrap::init($classLoader, true)->get(\TYPO3\CMS\Install\Http\Application::class)->run();

@@ -48,6 +48,7 @@ class YamlFileLoader implements LoggerAwareInterface
 {
     use LoggerAwareTrait;
 
+    public const PATTERN_PARTS = '%[^(%]+?\([\'"]?([^(]*?)[\'"]?\)%|%([^%()]*?)%';
     public const PROCESS_PLACEHOLDERS = 1;
     public const PROCESS_IMPORTS = 2;
 
@@ -103,11 +104,11 @@ class YamlFileLoader implements LoggerAwareInterface
      * Put into a separate method to ease the pains with unit tests
      *
      * @param string $fileName
-     * @return string the contents
+     * @return string the contents or empty string if file_get_contents fails
      */
     protected function getFileContents(string $fileName): string
     {
-        return file_get_contents($fileName);
+        return is_readable($fileName) ? (string)file_get_contents($fileName) : '';
     }
 
     /**
@@ -121,7 +122,7 @@ class YamlFileLoader implements LoggerAwareInterface
     protected function getStreamlinedFileName(string $fileName, ?string $currentFileName): string
     {
         if (!empty($currentFileName)) {
-            if (strpos($fileName, 'EXT:') === 0 || GeneralUtility::isAbsPath($fileName)) {
+            if (PathUtility::isExtensionPath($fileName) || PathUtility::isAbsolutePath($fileName)) {
                 $streamlinedFileName = GeneralUtility::getFileAbsFileName($fileName);
             } else {
                 // Now this path is considered to be relative the current file name
@@ -160,7 +161,7 @@ class YamlFileLoader implements LoggerAwareInterface
             }
             foreach ($content['imports'] as $import) {
                 try {
-                    $import = $this->processPlaceholders($import, $import);
+                    $import = $this->processPlaceholders($import, $content);
                     $importedContent = $this->loadAndParse($import['resource'], $fileName);
                     // override the imported content with the one from the current file
                     $content = ArrayUtility::replaceAndAppendScalarValuesRecursive($importedContent, $content);
@@ -259,7 +260,7 @@ class YamlFileLoader implements LoggerAwareInterface
         // find occurrences of placeholders like %some()% and %array.access%.
         // Only find the innermost ones, so we can nest them.
         preg_match_all(
-            '/%[^(%]+?\([\'"]?([^(]*?)[\'"]?\)%|%([^%()]*?)%/',
+            '/' . self::PATTERN_PARTS . '/',
             $placeholders,
             $parts,
             PREG_UNMATCHED_AS_NULL
@@ -273,9 +274,7 @@ class YamlFileLoader implements LoggerAwareInterface
     /**
      * Finds possible placeholders.
      * May find false positives for complexer structures, but they will be sorted later on.
-     *
-     * @param $value
-     * @return bool
+     * @param mixed $value
      */
     protected function containsPlaceholder($value): bool
     {

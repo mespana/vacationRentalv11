@@ -17,12 +17,12 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Extbase\Configuration;
 
+use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\TypoScript\TypoScriptService;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
-use TYPO3\CMS\Extbase\Service\EnvironmentService;
 use TYPO3\CMS\Extbase\Utility\FrontendSimulatorUtility;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
 
@@ -35,7 +35,7 @@ abstract class AbstractConfigurationManager implements SingletonInterface
     /**
      * Default backend storage PID
      */
-    const DEFAULT_BACKEND_STORAGE_PID = 0;
+    public const DEFAULT_BACKEND_STORAGE_PID = 0;
 
     /**
      * Storage of the raw TypoScript configuration
@@ -45,19 +45,11 @@ abstract class AbstractConfigurationManager implements SingletonInterface
     protected $configuration = [];
 
     /**
-     * @var \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer
+     * @var ContentObjectRenderer
      */
     protected $contentObject;
 
-    /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
-     */
-    protected $objectManager;
-
-    /**
-     * @var \TYPO3\CMS\Core\TypoScript\TypoScriptService
-     */
-    protected $typoScriptService;
+    protected TypoScriptService $typoScriptService;
 
     /**
      * name of the extension this Configuration Manager instance belongs to
@@ -80,28 +72,14 @@ abstract class AbstractConfigurationManager implements SingletonInterface
      */
     protected $configurationCache = [];
 
-    /**
-     * @var \TYPO3\CMS\Extbase\Service\EnvironmentService
-     */
-    protected $environmentService;
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     * @param \TYPO3\CMS\Core\TypoScript\TypoScriptService $typoScriptService
-     * @param \TYPO3\CMS\Extbase\Service\EnvironmentService $environmentService
-     */
-    public function __construct(
-        ObjectManagerInterface $objectManager,
-        TypoScriptService $typoScriptService,
-        EnvironmentService $environmentService
-    ) {
-        $this->objectManager = $objectManager;
+    public function __construct(TypoScriptService $typoScriptService)
+    {
         $this->typoScriptService = $typoScriptService;
-        $this->environmentService = $environmentService;
     }
 
     /**
-     * @param \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer $contentObject
+     * @param ContentObjectRenderer $contentObject
+     * @todo: See note on getContentObject() below.
      */
     public function setContentObject(ContentObjectRenderer $contentObject): void
     {
@@ -109,10 +87,20 @@ abstract class AbstractConfigurationManager implements SingletonInterface
     }
 
     /**
-     * @return \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer|null
+     * @return ContentObjectRenderer
+     * @todo: This dependency to ContentObjectRenderer on a singleton object is unfortunate:
+     *      The current instance is set through USER cObj and extbase Bootstrap, its null in Backend.
+     *      This getter is misused to retrieve current ContentObjectRenderer state by some extensions (eg. ext:form).
+     *      This dependency should be removed altogether.
+     *      Although the current implementation *always* returns an instance of ContentObjectRenderer, we do not want to
+     *      hard-expect consuming classes on that, since this methods needs to be dropped anyways, so potential null return is kept.
      */
     public function getContentObject(): ?ContentObjectRenderer
     {
+        if ($this->contentObject instanceof ContentObjectRenderer) {
+            return $this->contentObject;
+        }
+        $this->contentObject = GeneralUtility::makeInstance(ContentObjectRenderer::class);
         return $this->contentObject;
     }
 
@@ -173,14 +161,18 @@ abstract class AbstractConfigurationManager implements SingletonInterface
         if (!empty($frameworkConfiguration['persistence']['storagePid'])) {
             if (is_array($frameworkConfiguration['persistence']['storagePid'])) {
                 // We simulate the frontend to enable the use of cObjects in
-                // stdWrap. Than we convert the configuration to normal TypoScript
+                // stdWrap. We then convert the configuration to normal TypoScript
                 // and apply the stdWrap to the storagePid
-                if (!$this->environmentService->isEnvironmentInFrontendMode()) {
-                    FrontendSimulatorUtility::simulateFrontendEnvironment($this->getContentObject());
+                $isBackend = ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+                    && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend();
+                if ($isBackend) {
+                    // @todo: This BE specific switch should be moved to BackendConfigurationManager to drop the dependency to $GLOBALS['TYPO3_REQUEST'] here.
+                    // Use makeInstance here since extbase Bootstrap always setContentObject(null) in Backend, no need to call getContentObject().
+                    FrontendSimulatorUtility::simulateFrontendEnvironment(GeneralUtility::makeInstance(ContentObjectRenderer::class));
                 }
                 $conf = $this->typoScriptService->convertPlainArrayToTypoScriptArray($frameworkConfiguration['persistence']);
-                $frameworkConfiguration['persistence']['storagePid'] = $GLOBALS['TSFE']->cObj->stdWrap($conf['storagePid'], $conf['storagePid.']);
-                if (!$this->environmentService->isEnvironmentInFrontendMode()) {
+                $frameworkConfiguration['persistence']['storagePid'] = $GLOBALS['TSFE']->cObj->stdWrapValue('storagePid', $conf);
+                if ($isBackend) {
                     FrontendSimulatorUtility::resetFrontendEnvironment();
                 }
             }
@@ -189,7 +181,7 @@ abstract class AbstractConfigurationManager implements SingletonInterface
                 // All implementations of getTreeList allow to pass the ids negative to include them into the result
                 // otherwise only childpages are returned
                 $storagePids = GeneralUtility::intExplode(',', $frameworkConfiguration['persistence']['storagePid']);
-                array_walk($storagePids, function (&$storagePid) {
+                array_walk($storagePids, static function (&$storagePid) {
                     if ($storagePid > 0) {
                         $storagePid = -$storagePid;
                     }
@@ -258,8 +250,8 @@ abstract class AbstractConfigurationManager implements SingletonInterface
         trigger_error(
             sprintf(
                 'Plugin "%s" of extension "%s" uses switchable controller actions which has been marked as deprecated as of version TYPO3 10 and will be removed in one of the next major versions of TYPO3, probably version 11.0 or 12.0',
-                $frameworkConfiguration['pluginName'],
-                $frameworkConfiguration['extensionName']
+                $frameworkConfiguration['pluginName'] ?? '',
+                $frameworkConfiguration['extensionName'] ?? ''
             ),
             E_USER_DEPRECATED
         );
@@ -317,7 +309,7 @@ abstract class AbstractConfigurationManager implements SingletonInterface
                 $overriddenControllerConfiguration[$controllerClassName] = [
                     'alias' => $controllerAlias,
                     'className' => $controllerClassName,
-                    'actions' => []
+                    'actions' => [],
                 ];
             }
             $overriddenControllerConfiguration[$controllerClassName]['actions'] = array_merge(
@@ -366,7 +358,7 @@ abstract class AbstractConfigurationManager implements SingletonInterface
      * @param string $pluginName in FE mode this is the specified plugin name, in BE mode this is the full module signature
      * @return array
      */
-    abstract protected function getPluginConfiguration(string $extensionName, string $pluginName = null): array;
+    abstract protected function getPluginConfiguration(string $extensionName, ?string $pluginName = null): array;
 
     /**
      * Returns the configured controller/action configuration of the specified plugin/module in the format

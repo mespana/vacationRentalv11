@@ -18,9 +18,10 @@ namespace TYPO3\CMS\Recordlist\LinkHandler;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Fluid\View\StandaloneView;
 use TYPO3\CMS\Recordlist\Controller\AbstractLinkBrowserController;
+use TYPO3Fluid\Fluid\View\ViewInterface;
 
 /**
  * Base class for link handlers
@@ -54,16 +55,19 @@ abstract class AbstractLinkHandler
     protected $iconFactory;
 
     /**
-     * @var \TYPO3\CMS\Fluid\View\StandaloneView
+     * @var ViewInterface
      */
     protected $view;
 
     /**
+     * @var PageRenderer
+     */
+    protected $pageRenderer;
+
+    /**
      * Constructor
      */
-    public function __construct()
-    {
-    }
+    public function __construct() {}
 
     /**
      * Initialize the handler
@@ -76,11 +80,7 @@ abstract class AbstractLinkHandler
     {
         $this->linkBrowser = $linkBrowser;
         $this->iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        $this->view = GeneralUtility::makeInstance(StandaloneView::class);
-        $this->view->getRequest()->setControllerExtensionName('recordlist');
-        $this->view->setTemplateRootPaths([GeneralUtility::getFileAbsFileName('EXT:recordlist/Resources/Private/Templates/LinkBrowser')]);
-        $this->view->setPartialRootPaths([GeneralUtility::getFileAbsFileName('EXT:recordlist/Resources/Private/Partials/LinkBrowser')]);
-        $this->view->setLayoutRootPaths([GeneralUtility::getFileAbsFileName('EXT:recordlist/Resources/Private/Layouts/LinkBrowser')]);
+        $this->pageRenderer = GeneralUtility::makeInstance(PageRenderer::class);
     }
 
     /**
@@ -113,22 +113,6 @@ abstract class AbstractLinkHandler
     }
 
     /**
-     * Sets a DB mount and stores it in the currently defined backend user in her/his uc
-     */
-    protected function setTemporaryDbMounts()
-    {
-        $backendUser = $this->getBackendUser();
-
-        // Clear temporary DB mounts
-        $tmpMount = GeneralUtility::_GET('setTempDBmount');
-        if (isset($tmpMount)) {
-            $backendUser->setAndSaveSessionData('pageTree_temporaryMountPoint', (int)$tmpMount);
-        }
-
-        $backendUser->initializeWebmountsForElementBrowser();
-    }
-
-    /**
      * @return BackendUserAuthentication
      */
     protected function getBackendUser()
@@ -142,5 +126,10 @@ abstract class AbstractLinkHandler
     protected function getLanguageService()
     {
         return $GLOBALS['LANG'];
+    }
+
+    public function setView(ViewInterface $view): void
+    {
+        $this->view = $view;
     }
 }

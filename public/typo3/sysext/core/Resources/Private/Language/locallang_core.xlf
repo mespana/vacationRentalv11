@@ -15,6 +15,12 @@
 			<trans-unit id="labels.makeBookmark" resname="labels.makeBookmark">
 				<source>Create a bookmark to this page</source>
 			</trans-unit>
+			<trans-unit id="labels.alreadyBookmarked" resname="labels.alreadyBookmarked">
+				<source>This page is already bookmarked</source>
+			</trans-unit>
+			<trans-unit id="labels.copyCurrentUrl" resname="labels.copyCurrentUrl">
+				<source>Copy URL of this page</source>
+			</trans-unit>
 			<trans-unit id="labels.lockedRecord" resname="labels.lockedRecord">
 				<source>The user '%s' began to edit this record %s ago.</source>
 			</trans-unit>
@@ -121,6 +127,33 @@ Do you want to continue WITHOUT saving?</source>
 			<trans-unit id="labels._REF_" resname="labels._REF_">
 				<source>Ref</source>
 			</trans-unit>
+			<trans-unit id="labels.uid" resname="labels.uid">
+				<source>Unique ID</source>
+			</trans-unit>
+			<trans-unit id="labels.pid" resname="labels.pid">
+				<source>Parent page ID</source>
+			</trans-unit>
+			<trans-unit id="labels.tstamp" resname="labels.tstamp">
+				<source>Last modified</source>
+			</trans-unit>
+			<trans-unit id="labels.crdate" resname="labels.crdate">
+				<source>Creation date</source>
+			</trans-unit>
+			<trans-unit id="labels.cruser_id" resname="labels.cruser_id">
+				<source>Created by</source>
+			</trans-unit>
+			<trans-unit id="labels.sorting" resname="labels.sorting">
+				<source>Sorting</source>
+			</trans-unit>
+			<trans-unit id="labels.t3ver_state" resname="labels.t3ver_state">
+				<source>Workspace status</source>
+			</trans-unit>
+			<trans-unit id="labels.t3ver_wsid" resname="labels.t3ver_wsid">
+				<source>Workspace ID</source>
+			</trans-unit>
+			<trans-unit id="labels.t3ver_oid" resname="labels.t3ver_oid">
+				<source>Live record ID</source>
+			</trans-unit>
 			<trans-unit id="labels.setFields" resname="labels.setFields">
 				<source>Set fields</source>
 			</trans-unit>
@@ -139,6 +172,9 @@ Do you want to continue WITHOUT saving?</source>
 			<trans-unit id="labels.reload" resname="labels.reload">
 				<source>Reload</source>
 			</trans-unit>
+			<trans-unit id="labels.share" resname="labels.share">
+				<source>Share</source>
+			</trans-unit>
 			<trans-unit id="labels.csv" resname="labels.csv">
 				<source>Download CSV file</source>
 			</trans-unit>
@@ -150,6 +186,9 @@ Do you want to continue WITHOUT saving?</source>
 			</trans-unit>
 			<trans-unit id="labels.cancel" resname="labels.cancel">
 				<source>Cancel</source>
+			</trans-unit>
+			<trans-unit id="labels.deactivate" resname="labels.deactivate">
+				<source>Deactivate</source>
 			</trans-unit>
 			<trans-unit id="labels.hidden" resname="labels.hidden">
 				<source>Hidden</source>
@@ -214,6 +253,9 @@ Do you want to continue WITHOUT saving?</source>
 			<trans-unit id="labels.refresh" resname="labels.refresh">
 				<source>Reload the tree from server</source>
 			</trans-unit>
+			<trans-unit id="labels.collapse" resname="labels.collapse">
+				<source>Collapse all tree items</source>
+			</trans-unit>
 			<trans-unit id="labels.temporaryDBmount" resname="labels.temporaryDBmount">
 				<source>Cancel temporary DB mount</source>
 			</trans-unit>
@@ -270,6 +312,9 @@ Do you want to continue WITHOUT saving?</source>
 			</trans-unit>
 			<trans-unit id="labels.toggleall" resname="labels.toggleall">
 				<source>Toggle all</source>
+			</trans-unit>
+			<trans-unit id="labels.toggleSelection" resname="labels.toggleSelection">
+				<source>Toggle selection</source>
 			</trans-unit>
 			<trans-unit id="labels.selected" resname="labels.selected">
 				<source>Selected Items</source>
@@ -364,6 +409,12 @@ Do you want to continue WITHOUT saving?</source>
 			<trans-unit id="labels.uncheckAll" resname="labels.uncheckAll">
 				<source>Uncheck all</source>
 			</trans-unit>
+			<trans-unit id="labels.selection" resname="labels.selection">
+				<source>Selection:</source>
+			</trans-unit>
+			<trans-unit id="labels.noActionAvailable" resname="labels.noActionAvailable">
+				<source>No action available</source>
+			</trans-unit>
 			<trans-unit id="labels.placeholder.override" resname="labels.placeholder.override">
 				<source>Set element specific value (Default: "%s")</source>
 			</trans-unit>
@@ -414,6 +465,18 @@ Do you want to continue WITHOUT saving?</source>
 			</trans-unit>
 			<trans-unit id="labels.label.search_levels" resname="labels.label.search_levels">
 				<source>Search levels</source>
+			</trans-unit>
+			<trans-unit id="labels.active" resname="labels.active">
+				<source>Active</source>
+			</trans-unit>
+			<trans-unit id="labels.locked" resname="labels.locked">
+				<source>Locked</source>
+			</trans-unit>
+			<trans-unit id="labels.mfa.enabled" resname="labels.mfa.enabled">
+				<source>MFA enabled</source>
+			</trans-unit>
+			<trans-unit id="labels.mfa.disabled" resname="labels.mfa.disabled">
+				<source>MFA disabled</source>
 			</trans-unit>
 			<trans-unit id="labels.recordReadonly" resname="labels.recordReadonly">
 				<source>The table is defined as readonly and can't be edited.</source>
@@ -616,6 +679,36 @@ Do you want to continue WITHOUT saving?</source>
 			<trans-unit id="file_upload.button.continue" resname="file_upload.button.continue">
 				<source>Continue with selected actions</source>
 			</trans-unit>
+			<trans-unit id="file_upload.reload.filelist" resname="file_upload.reload.filelist">
+				<source>Reload filelist</source>
+			</trans-unit>
+			<trans-unit id="file_upload.reload.filelist.message" resname="file_upload.reload.filelist.message">
+				<source>To enable the controls, the filelist has to be reloaded.</source>
+			</trans-unit>
+			<trans-unit id="file_upload.reload.filelist.actions.dismiss" resname="file_upload.reload.filelist.actions.dismiss">
+				<source>Dismiss</source>
+			</trans-unit>
+			<trans-unit id="file_upload.reload.filelist.actions.reload" resname="file_upload.reload.filelist.actions.reload">
+				<source>Reload</source>
+			</trans-unit>
+			<trans-unit id="file_download.prepare" resname="file_download.prepare">
+				<source>File download is being prepared</source>
+			</trans-unit>
+			<trans-unit id="file_download.invalidSelection" resname="file_download.invalidSelection">
+				<source>The selected elements can not be downloaded</source>
+			</trans-unit>
+			<trans-unit id="file_download.success" resname="file_download.success">
+				<source>File download successfully prepared</source>
+			</trans-unit>
+			<trans-unit id="file_download.error" resname="file_download.error">
+				<source>Could not prepare files for download</source>
+			</trans-unit>
+			<trans-unit id="file_download.noFiles" resname="file_download.noFiles">
+				<source>Could not find any allowed file</source>
+			</trans-unit>
+			<trans-unit id="file_download.noFiles.message" resname="file_download.noFiles">
+				<source>Please check your selection, since there might be file extension limitations, defined by your administrator.</source>
+			</trans-unit>
 			<trans-unit id="online_media.new_media" resname="online_media.new_media">
 				<source>Add new media asset</source>
 			</trans-unit>
@@ -654,6 +747,9 @@ Do you want to continue WITHOUT saving?</source>
 			</trans-unit>
 			<trans-unit id="mess.delete" resname="mess.delete">
 				<source>Are you sure you want to delete '%s'?</source>
+			</trans-unit>
+			<trans-unit id="mess.delete.title" resname="mess.delete">
+				<source>Delete this record?</source>
 			</trans-unit>
 			<trans-unit id="mess.deleteClip" resname="mess.deleteClip">
 				<source>Are you sure you want to delete ALL referenced elements (%s) on the clipboard?</source>
@@ -894,6 +990,9 @@ Do you want to refresh it now?</source>
 			<trans-unit id="buttons.exit" resname="buttons.exit">
 				<source>Exit</source>
 			</trans-unit>
+			<trans-unit id="buttons.exitSwitchUser" resname="buttons.exitSwitchUser">
+				<source>Exit switch user mode</source>
+			</trans-unit>
 			<trans-unit id="buttons.selMenu_modules" resname="buttons.selMenu_modules">
 				<source>MODULES</source>
 			</trans-unit>
@@ -903,6 +1002,9 @@ Do you want to refresh it now?</source>
 			<trans-unit id="buttons.clipboard" resname="buttons.clipboard">
 				<source>Clipboard</source>
 			</trans-unit>
+			<trans-unit id="buttons.removeAll" resname="buttons.removeAll">
+				<source>Remove all</source>
+			</trans-unit>
 			<trans-unit id="buttons.toggleLinkExplanation" resname="buttons.toggleLinkExplanation">
 				<source>Toggle link explanation</source>
 			</trans-unit>
@@ -911,6 +1013,18 @@ Do you want to refresh it now?</source>
 			</trans-unit>
 			<trans-unit id="buttons.recreateSlugExplanation" resname="buttons.recreateSlugExplanation">
 				<source>Recalculate URL segment from page title</source>
+			</trans-unit>
+			<trans-unit id="buttons.deactivateMfa" resname="buttons.deactivateMfa">
+				<source>Deactivate multi-factor authentication</source>
+			</trans-unit>
+			<trans-unit id="buttons.deactivateMfaProvider" resname="buttons.deactivateMfaProvider">
+				<source>Deactivate %s</source>
+			</trans-unit>
+			<trans-unit id="buttons.deactivateMfa.confirmation.text" resname="deactivateMfa.confirmation.text">
+				<source>Are you sure you want to deactivate all active providers? This action can not be undone and will be applied immediately!</source>
+			</trans-unit>
+			<trans-unit id="buttons.deactivateMfaProvider.confirmation.text" resname="deactivateMfaProvider.confirmation.text">
+				<source>Are you sure you want to deactivate %s? This action can not be undone and will be applied immediately!</source>
 			</trans-unit>
 			<trans-unit id="slugCreation.success.page" resname="slugCreation.success.page">
 				<source>This page will be reachable via %s</source>
@@ -923,6 +1037,9 @@ Do you want to refresh it now?</source>
 			</trans-unit>
 			<trans-unit id="cm.copy" resname="cm.copy">
 				<source>Copy</source>
+			</trans-unit>
+			<trans-unit id="cm.copyrelease" resname="cm.copyrelease">
+				<source>Copy release</source>
 			</trans-unit>
 			<trans-unit id="cm.cut" resname="cm.cut">
 				<source>Cut</source>
@@ -947,6 +1064,9 @@ Do you want to refresh it now?</source>
 			</trans-unit>
 			<trans-unit id="cm.newSubpage" resname="cm.newSubpage">
 				<source>New subpage</source>
+			</trans-unit>
+			<trans-unit id="cm.newFilemount" resname="cm.newFilemount">
+				<source>New Filemount</source>
 			</trans-unit>
 			<trans-unit id="cm.pasteinto" resname="cm.pasteinto">
 				<source>Paste into</source>
@@ -1062,6 +1182,12 @@ Do you want to refresh it now?</source>
 			<trans-unit id="cm.history" resname="CM_history">
 				<source>History/Undo</source>
 			</trans-unit>
+			<trans-unit id="cm.transferToClipboard" resname="cm.transferToClipboard">
+				<source>Transfer to clipboard</source>
+			</trans-unit>
+			<trans-unit id="cm.removeFromClipboard" resname="cm.removeFromClipboard">
+				<source>Remove from clipboard</source>
+			</trans-unit>
 			<trans-unit id="sortable.dragmove" resname="sortable.dragmove">
 				<source>Drag to move</source>
 			</trans-unit>
@@ -1087,7 +1213,7 @@ Do you want to refresh it now?</source>
 				<source>The Install Tool is still using the default password "joh316". Update this within the %sImportant actions section%s of the Install Tool.</source>
 			</trans-unit>
 			<trans-unit id="warning.backend_admin" resname="warning.backend_admin">
-				<source>The default backend user "admin" with password "password" is still present. %sEdit this account%s, either deleting it completely or changing the username and password.</source>
+				<source>A backend user "admin" with password "password" is still present. %sEdit this account%s, either deleting it completely or changing the username and password.</source>
 			</trans-unit>
 			<trans-unit id="warning.file_deny_pattern" resname="warning.file_deny_pattern">
 				<source>The value of fileDenyPattern is not set to its default:%s If TYPO3 is running on Apache, a customized value might enable backend or frontend users to execute malicious php scripts.</source>
@@ -1108,7 +1234,7 @@ Do you want to refresh it now?</source>
 				<source>The trusted hosts pattern check is disabled. Please define the allowed hosts in the [SYS][trustedHostsPattern] section of the Install Tool.</source>
 			</trans-unit>
 			<trans-unit id="warning.install_update" resname="warning.install_update">
-				<source>This installation is not configured for the TYPO3 version it is running. If you did so intentionally, this message can be safely ignored. If you are unsure, visit the Update Wizard section of the %sInstall Tool%s to see how TYPO3 would change.</source>
+				<source>This installation is not configured for the TYPO3 version it is running. If you did so intentionally, this message can be safely ignored. If you are unsure, visit the Upgrade Wizard section of the %sInstall Tool%s to see how TYPO3 would change.</source>
 			</trans-unit>
 			<trans-unit id="warning.header" resname="warning.header">
 				<source>Important Notice!</source>
@@ -1117,7 +1243,7 @@ Do you want to refresh it now?</source>
 				<source>The Reference Index table is empty which is likely the result of a recent TYPO3 upgrade. Please go to %sTools&gt;DB Check%s and update the reference index.</source>
 			</trans-unit>
 			<trans-unit id="warning.backend_reference_index" resname="warning.backend_reference_index">
-				<source>The Reference Index table is empty which is likely the result of a recent TYPO3 upgrade. The Reference Index was last updated on %3$s. Please go to %sTools&gt;DB Check%s and update the reference index.</source>
+				<source>The Reference Index table is empty which is likely the result of a recent TYPO3 upgrade. The Reference Index was last updated on %3$s. Please go to %sSystem&gt;DB Check%s and update the reference index.</source>
 			</trans-unit>
 			<trans-unit id="warning.memcache_not_usable" resname="warning.memcache_not_usable">
 				<source>Memcache is configured, but connection to memcached failed with these configuration(s)</source>
@@ -1194,6 +1320,15 @@ Do you want to refresh it now?</source>
 			<trans-unit id="toolbarItems.search" resname="toolbarItems.search">
 				<source>Search</source>
 			</trans-unit>
+			<trans-unit id="toolbarItems.searchLabel" resname="toolbarItems.searchLabel">
+				<source>Search the contents</source>
+			</trans-unit>
+			<trans-unit id="toolbarItems.toolbarOpenClose" resname="toolbarItems.toolbarOpenClose">
+				<source>Open/Close toolbar</source>
+			</trans-unit>
+			<trans-unit id="toolbarItems.searchbarOpenClose" resname="toolbarItems.searchbarOpenClose">
+				<source>Open/Close searchbar</source>
+			</trans-unit>
 			<trans-unit id="toolbarItems.workspace" resname="toolbarItems.workspace">
 				<source>Workspace</source>
 			</trans-unit>
@@ -1202,6 +1337,9 @@ Do you want to refresh it now?</source>
 			</trans-unit>
 			<trans-unit id="toolbarItems.sysinfo.phpversion" resname="toolbarItems.sysinfo.phpversion">
 				<source>PHP Version</source>
+			</trans-unit>
+			<trans-unit id="toolbarItems.sysinfo.debugger" resname="toolbarItems.sysinfo.debugger">
+				<source>Debugger</source>
 			</trans-unit>
 			<trans-unit id="toolbarItems.sysinfo.database" resname="toolbarItems.sysinfo.database">
 				<source>Database</source>
@@ -1259,6 +1397,12 @@ Do you want to refresh it now?</source>
 			</trans-unit>
 			<trans-unit id="formEngine.beUser.admin.information.userAdminAndPasswordChangeNotAllowed" resname="formEngine.beUser.admin.information.userAdminAndPasswordChangeNotAllowed">
 				<source>This user is a system maintainer. Changing the admin flag and changing password is denied.</source>
+			</trans-unit>
+			<trans-unit id="formEngine.pages.backendLayout.information.inheritFromParentPage" resname="formEngine.pages.backendLayout.information.inheritedFromParentPage">
+				<source>This page will most likely use backend layout "%s", inherited from a parent page.</source>
+			</trans-unit>
+			<trans-unit id="formEngine.pages.backendLayout.information.inheritedFromParentPage" resname="formEngine.pages.backendLayout.information.inheritFromParentPage">
+				<source>This page is currently using backend layout "%s", inherited from a parent page.</source>
 			</trans-unit>
 			<trans-unit id="error.backendUserGroupListTypeError.header" resname="error.backendUserGroupListTypeError.header">
 				<source>Possible misconfiguration detected</source>

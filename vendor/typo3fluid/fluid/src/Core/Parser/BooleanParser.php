@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Parser;
 
 /**
  * This BooleanParser helps to parse and evaluate boolean expressions.
@@ -28,21 +29,19 @@ namespace TYPO3Fluid\Fluid\Core\Parser;
  *                      parseBracketToken: takes care of any '()' parts and restarts the cycle
  *                          parseStringToken: takes care of any strings
  *                              evaluateTerm: evaluate terms from true/false/numeric/context
- *
  */
 class BooleanParser
 {
-
     /**
      * List of comparators to check in the parseCompareToken if the current
      * part of the expression is a comparator and needs to be compared
      */
-    const COMPARATORS = '==,===,!==,!=,<=,>=,<,>,%';
+    public const COMPARATORS = '==,===,!==,!=,<=,>=,<,>,%';
 
     /**
      * Regex to parse a expression into tokens
      */
-    const TOKENREGEX = '/
+    public const TOKENREGEX = '/
 			\s*(
 				\\\\\'
 			|
@@ -88,7 +87,7 @@ class BooleanParser
      * the expression that needs to be focused on next. This cursor is changed
      * by the consume method, by "consuming" part of the expression.
      *
-     * @var integer
+     * @var int
      */
     protected $cursor = 0;
 
@@ -109,7 +108,7 @@ class BooleanParser
     /**
      * Switch to enable compiling
      *
-     * @var boolean
+     * @var bool
      */
     protected $compileToCode = false;
 
@@ -118,7 +117,7 @@ class BooleanParser
      *
      * @param string $expression to be parsed
      * @param array $context containing variables that can be used in the expression
-     * @return boolean
+     * @return bool
      */
     public function evaluate($expression, $context)
     {
@@ -146,7 +145,7 @@ class BooleanParser
      * The part of the expression we're currently focusing on based on the
      * tokenizing regex offset by the internally tracked cursor.
      *
-     * @param boolean $includeWhitespace return surrounding whitespace with token
+     * @param bool $includeWhitespace return surrounding whitespace with token
      * @return string
      */
     protected function peek($includeWhitespace = false)
@@ -163,7 +162,6 @@ class BooleanParser
      * to the position of the string in the expression and it's length
      *
      * @param string $string
-     * @return void
      */
     protected function consume($string)
     {
@@ -290,6 +288,10 @@ class BooleanParser
             while (trim($t = $this->peek(true)) !== $stringIdentifier) {
                 $this->consume($t);
                 $string .= $t;
+
+                if ($t === '') {
+                    throw new Exception(sprintf('Closing string token expected in boolean expression "%s".', $this->expression), 1697479462);
+                }
             }
             $this->consume($stringIdentifier);
             $string .= $stringIdentifier;
@@ -321,7 +323,7 @@ class BooleanParser
      *
      * @param mixed $x
      * @param mixed $y
-     * @return boolean
+     * @return bool
      */
     protected function evaluateAnd($x, $y)
     {
@@ -333,7 +335,7 @@ class BooleanParser
      *
      * @param mixed $x
      * @param mixed $y
-     * @return boolean
+     * @return bool
      */
     protected function evaluateOr($x, $y)
     {
@@ -344,7 +346,7 @@ class BooleanParser
      * Evaluate an "not" comparison
      *
      * @param mixed $x
-     * @return boolean|string
+     * @return bool|string
      */
     protected function evaluateNot($x)
     {
@@ -357,15 +359,15 @@ class BooleanParser
      * @param mixed $x
      * @param mixed $y
      * @param string $comparator
-     * @return boolean|string
+     * @return bool|string
      */
     protected function evaluateCompare($x, $y, $comparator)
     {
         // enfore strong comparison for comparing two objects
-        if ($comparator == '==' && is_object($x) && is_object($y)) {
+        if ($comparator === '==' && is_object($x) && is_object($y)) {
             $comparator = '===';
         }
-        if ($comparator == '!=' && is_object($x) && is_object($y)) {
+        if ($comparator === '!=' && is_object($x) && is_object($y)) {
             $comparator = '!==';
         }
 
@@ -437,9 +439,8 @@ class BooleanParser
             }
             if (mb_strpos($x, '.') !== false) {
                 return (float)$x;
-            } else {
-                return (int)$x;
             }
+            return (int)$x;
         }
 
         if (trim(strtolower($x)) === 'true') {
@@ -462,8 +463,9 @@ class BooleanParser
         return trim($x, '\'"');
     }
 
-    public static function convertNodeToBoolean($value) {
-        if (is_object($value) && $value instanceof \Countable) {
+    public static function convertNodeToBoolean($value)
+    {
+        if ($value instanceof \Countable) {
             return count($value) > 0;
         }
         return $value;

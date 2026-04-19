@@ -22,10 +22,12 @@ use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Domain\Repository\TableManualRepository;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Http\HtmlResponse;
 use TYPO3\CMS\Core\Http\RedirectResponse;
 use TYPO3\CMS\Core\Imaging\Icon;
+use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Information\Typo3Information;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -43,17 +45,12 @@ class HelpController
     /**
      * Section identifiers
      */
-    const FULL = 0;
+    public const FULL = 0;
 
     /**
      * Show only Table of contents
      */
-    const TOC_ONLY = 1;
-
-    /**
-     * @var TableManualRepository
-     */
-    protected $tableManualRepository;
+    public const TOC_ONLY = 1;
 
     /** @var ModuleTemplate */
     protected $moduleTemplate;
@@ -61,38 +58,42 @@ class HelpController
     /** @var ViewInterface */
     protected $view;
 
-    /**
-     * @var Typo3Information
-     */
-    protected $typo3Information;
+    protected Typo3Information $typo3Information;
+    protected TableManualRepository $tableManualRepository;
+    protected IconFactory $iconFactory;
+    protected UriBuilder $uriBuilder;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
 
-    /**
-     * Instantiate the report controller
-     *
-     * @param Typo3Information $typo3Information
-     */
-    public function __construct(Typo3Information $typo3Information)
-    {
-        $this->moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
-        $this->tableManualRepository = GeneralUtility::makeInstance(TableManualRepository::class);
+    public function __construct(
+        Typo3Information $typo3Information,
+        TableManualRepository $tableManualRepository,
+        IconFactory $iconFactory,
+        UriBuilder $uriBuilder,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
         $this->typo3Information = $typo3Information;
+        $this->tableManualRepository = $tableManualRepository;
+        $this->iconFactory = $iconFactory;
+        $this->uriBuilder = $uriBuilder;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
     }
 
     /**
      * Injects the request object for the current request, and renders correct action
      *
      * @param ServerRequestInterface $request the current request
+     * @param bool $addBackButton
      * @return ResponseInterface the response with the content
      */
-    public function handleRequest(ServerRequestInterface $request): ResponseInterface
+    public function handleRequest(ServerRequestInterface $request, bool $addBackButton = true): ResponseInterface
     {
+        $this->moduleTemplate = $this->moduleTemplateFactory->create($request);
         $action = $request->getQueryParams()['action'] ?? $request->getParsedBody()['action'] ?? 'index';
 
         if ($action === 'detail') {
             $table = $request->getQueryParams()['table'] ?? $request->getParsedBody()['table'];
             if (!$table) {
-                $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-                return new RedirectResponse((string)$uriBuilder->buildUriFromRoute('help_cshmanual', [
+                return new RedirectResponse((string)$this->uriBuilder->buildUriFromRoute('help_cshmanual', [
                     'action' => 'index',
                 ]), 303);
             }
@@ -109,8 +110,9 @@ class HelpController
             return $result;
         }
 
-        $this->registerDocheaderButtons($request);
+        $this->registerDocHeaderButtons($request, $addBackButton);
 
+        $this->moduleTemplate->setTitle($this->getShortcutTitle($request));
         $this->moduleTemplate->setContent($this->view->render());
         return new HtmlResponse($this->moduleTemplate->renderContent());
     }
@@ -127,6 +129,11 @@ class HelpController
         $this->view->setLayoutRootPaths(['EXT:backend/Resources/Private/Layouts']);
         $this->view->getRequest()->setControllerExtensionName('Backend');
         $this->view->assign('copyright', $this->typo3Information->getCopyrightNotice());
+    }
+
+    public function handleDetailPopup(ServerRequestInterface $request): ResponseInterface
+    {
+        return $this->handleRequest($request, false);
     }
 
     /**
@@ -155,43 +162,67 @@ class HelpController
         $table = $request->getQueryParams()['table'] ?? $request->getParsedBody()['table'];
         $field = $request->getQueryParams()['field'] ?? $request->getParsedBody()['field'] ?? '*';
 
-        $mainKey = $table;
-
         $this->view->assignMultiple([
             'table' => $table,
-            'key' => $mainKey,
+            'key' => $table,
             'field' => $field,
-            'manuals' => $field === '*'
-                ? $this->tableManualRepository->getTableManual($mainKey)
-                : [$this->tableManualRepository->getSingleManual($mainKey, $field)],
+            'manuals' => $this->getManuals($request),
         ]);
     }
 
     /**
      * Registers the Icons into the docheader
-     *
-     * @param ServerRequestInterface $request
      */
-    protected function registerDocheaderButtons(ServerRequestInterface $request)
+    protected function registerDocHeaderButtons(ServerRequestInterface $request, bool $addBackButton = true)
     {
         $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
 
-        if ($this->getBackendUser()->mayMakeShortcut()) {
-            $shortcutButton = $buttonBar->makeShortcutButton()
-                ->setModuleName('help_cshmanual')
-                ->setGetVariables(['table', 'field', 'route']);
-            $buttonBar->addButton($shortcutButton);
-        }
-
         $action = $request->getQueryParams()['action'] ?? $request->getParsedBody()['action'] ?? 'index';
-        if ($action !== 'index') {
-            $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
+        $shortcutButton = $buttonBar->makeShortcutButton()
+            ->setRouteIdentifier('help_cshmanual')
+            ->setDisplayName($this->getShortcutTitle($request))
+            ->setArguments([
+                'action' => $action,
+                'table' => $request->getQueryParams()['table'] ?? '',
+                'field' => $request->getQueryParams()['field'] ?? '',
+            ]);
+        $buttonBar->addButton($shortcutButton);
+
+        if ($action !== 'index' && $addBackButton) {
             $backButton = $buttonBar->makeLinkButton()
                 ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:back'))
-                ->setIcon($this->moduleTemplate->getIconFactory()->getIcon('actions-view-go-up', Icon::SIZE_SMALL))
-                ->setHref((string)$uriBuilder->buildUriFromRoute('help_cshmanual'));
+                ->setIcon($this->iconFactory->getIcon('actions-view-go-up', Icon::SIZE_SMALL))
+                ->setHref((string)$this->uriBuilder->buildUriFromRoute('help_cshmanual'));
             $buttonBar->addButton($backButton);
         }
+    }
+
+    protected function getManuals(ServerRequestInterface $request): array
+    {
+        $table = $request->getQueryParams()['table'] ?? $request->getParsedBody()['table'] ?? '';
+        $field = $request->getQueryParams()['field'] ?? $request->getParsedBody()['field'] ?? '*';
+
+        return $field === '*'
+            ? $this->tableManualRepository->getTableManual($table)
+            : [$this->tableManualRepository->getSingleManual($table, $field)];
+    }
+
+    /**
+     * Returns the shortcut title for the current page
+     *
+     * @param ServerRequestInterface $request
+     * @return string
+     */
+    protected function getShortcutTitle(ServerRequestInterface $request): string
+    {
+        $title = $this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_mod_help_cshmanual.xlf:mlang_labels_tablabel');
+        if (($manuals = $this->getManuals($request)) !== []) {
+            $manualTitle = array_shift($manuals)['headerLine'] ?? '';
+            if ($manualTitle !== '') {
+                $title .= ': ' . $manualTitle;
+            }
+        }
+        return $title;
     }
 
     /**

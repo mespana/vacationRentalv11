@@ -36,7 +36,7 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Exception;
  *
  * Output::
  *
- *    <img src="/typo3/index.php?route=/thumbnails&token=&parameters={"fileId":1,"configuration":{"_context":"Image.Preview","maxWidth":64,"maxHeight":64}}&hmac="
+ *    <img src="/typo3/thumbnails?token=&parameters={"fileId":1,"configuration":{"_context":"Image.Preview","maxWidth":64,"maxHeight":64}}&hmac="
  *         width="64"
  *         height="64"
  *         alt="alt set in image record"
@@ -51,7 +51,7 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Exception;
  *
  * Output::
  *
- *    <img src="/typo3/index.php?route=/thumbnails&token=&parameters={"fileId":1,"configuration":{"_context":"Image.Preview","maxWidth":64,"maxHeight":64}}&hmac="
+ *    <img src="/typo3/thumbnails?token=&parameters={"fileId":1,"configuration":{"_context":"Image.Preview","maxWidth":64,"maxHeight":64}}&hmac="
  *         width="64"
  *         height="64"
  *         alt="alt set in image record"
@@ -59,7 +59,6 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Exception;
  */
 class ThumbnailViewHelper extends ImageViewHelper
 {
-
     /**
      * Initialize arguments.
      */
@@ -104,7 +103,7 @@ class ThumbnailViewHelper extends ImageViewHelper
             }
 
             $processedFile = $image->process($this->arguments['context'], $processingInstructions);
-            $imageUri = $processedFile->getPublicUrl(true);
+            $imageUri = $processedFile->getPublicUrl();
 
             if (!$this->tag->hasAttribute('data-focus-area')) {
                 $focusArea = $cropVariantCollection->getFocusArea($cropVariant);

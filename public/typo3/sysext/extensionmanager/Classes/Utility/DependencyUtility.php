@@ -17,7 +17,6 @@ namespace TYPO3\CMS\Extensionmanager\Utility;
 
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\VersionNumberUtility;
 use TYPO3\CMS\Extensionmanager\Domain\Model\Dependency;
 use TYPO3\CMS\Extensionmanager\Domain\Model\Extension;
@@ -26,8 +25,6 @@ use TYPO3\CMS\Extensionmanager\Exception;
 use TYPO3\CMS\Extensionmanager\Exception\MissingExtensionDependencyException;
 use TYPO3\CMS\Extensionmanager\Exception\MissingVersionDependencyException;
 use TYPO3\CMS\Extensionmanager\Exception\UnresolvedDependencyException;
-use TYPO3\CMS\Extensionmanager\Exception\UnresolvedPhpDependencyException;
-use TYPO3\CMS\Extensionmanager\Exception\UnresolvedTypo3DependencyException;
 use TYPO3\CMS\Extensionmanager\Service\ExtensionManagementService;
 
 /**
@@ -60,11 +57,6 @@ class DependencyUtility implements SingletonInterface
      * @var array
      */
     protected $availableExtensions = [];
-
-    /**
-     * @var string
-     */
-    protected $localExtensionStorage = '';
 
     /**
      * @var array
@@ -109,14 +101,6 @@ class DependencyUtility implements SingletonInterface
     }
 
     /**
-     * @param string $localExtensionStorage
-     */
-    public function setLocalExtensionStorage($localExtensionStorage)
-    {
-        $this->localExtensionStorage = $localExtensionStorage;
-    }
-
-    /**
      * Setter for available extensions
      * gets available extensions from list utility if not already done
      */
@@ -144,17 +128,20 @@ class DependencyUtility implements SingletonInterface
         $dependencies = $extension->getDependencies();
         foreach ($dependencies as $dependency) {
             /** @var Dependency $dependency */
-            $identifier = strtolower($dependency->getIdentifier());
+            $identifier = $dependency->getIdentifier();
             try {
                 if (in_array($identifier, Dependency::$specialDependencies)) {
-                    if (!$this->skipDependencyCheck) {
-                        $methodName = 'check' . ucfirst($identifier) . 'Dependency';
-                        $this->{$methodName}($dependency);
+                    if ($this->skipDependencyCheck) {
+                        continue;
                     }
-                } else {
-                    if ($dependency->getType() === 'depends') {
-                        $this->checkExtensionDependency($dependency);
+                    if ($identifier === 'typo3') {
+                        $this->checkTypo3Dependency($dependency, VersionNumberUtility::getNumericTypo3Version());
                     }
+                    if ($identifier === 'php') {
+                        $this->checkPhpDependency($dependency, PHP_VERSION);
+                    }
+                } elseif ($dependency->getType() === 'depends') {
+                    $this->checkExtensionDependency($dependency);
                 }
             } catch (UnresolvedDependencyException $e) {
                 if (in_array($identifier, Dependency::$specialDependencies)) {
@@ -167,7 +154,7 @@ class DependencyUtility implements SingletonInterface
                 }
                 $this->dependencyErrors[$extensionKey][] = [
                     'code' => $e->getCode(),
-                    'message' => $e->getMessage()
+                    'message' => $e->getMessage(),
                 ];
             }
         }
@@ -188,7 +175,7 @@ class DependencyUtility implements SingletonInterface
      *
      * @return array
      */
-    public function getDependencyErrors()
+    public function getDependencyErrors(): array
     {
         return $this->dependencyErrors;
     }
@@ -197,27 +184,27 @@ class DependencyUtility implements SingletonInterface
      * Returns true if current TYPO3 version fulfills extension requirements
      *
      * @param Dependency $dependency
-     * @throws Exception\UnresolvedTypo3DependencyException
+     * @param string $version
      * @return bool
+     * @throws Exception\UnresolvedTypo3DependencyException
      */
-    protected function checkTypo3Dependency(Dependency $dependency)
+    protected function checkTypo3Dependency(Dependency $dependency, string $version): bool
     {
-        $lowerCaseIdentifier = strtolower($dependency->getIdentifier());
-        if ($lowerCaseIdentifier === 'typo3') {
-            if (!($dependency->getLowestVersion() === '') && version_compare(VersionNumberUtility::getNumericTypo3Version(), $dependency->getLowestVersion()) === -1) {
-                throw new UnresolvedTypo3DependencyException(
+        if ($dependency->getIdentifier() === 'typo3') {
+            if (!($dependency->getLowestVersion() === '') && version_compare($version, $dependency->getLowestVersion()) === -1) {
+                throw new Exception\UnresolvedTypo3DependencyException(
                     'Your TYPO3 version is lower than this extension requires. It requires TYPO3 versions ' . $dependency->getLowestVersion() . ' - ' . $dependency->getHighestVersion(),
                     1399144499
                 );
             }
-            if (!($dependency->getHighestVersion() === '') && version_compare($dependency->getHighestVersion(), VersionNumberUtility::getNumericTypo3Version()) === -1) {
-                throw new UnresolvedTypo3DependencyException(
+            if (!($dependency->getHighestVersion() === '') && version_compare($dependency->getHighestVersion(), $version) === -1) {
+                throw new Exception\UnresolvedTypo3DependencyException(
                     'Your TYPO3 version is higher than this extension requires. It requires TYPO3 versions ' . $dependency->getLowestVersion() . ' - ' . $dependency->getHighestVersion(),
                     1399144521
                 );
             }
         } else {
-            throw new UnresolvedTypo3DependencyException(
+            throw new Exception\UnresolvedTypo3DependencyException(
                 'checkTypo3Dependency can only check TYPO3 dependencies. Found dependency with identifier "' . $dependency->getIdentifier() . '"',
                 1399144551
             );
@@ -229,27 +216,27 @@ class DependencyUtility implements SingletonInterface
      * Returns true if current php version fulfills extension requirements
      *
      * @param Dependency $dependency
+     * @param string $version
      * @throws Exception\UnresolvedPhpDependencyException
      * @return bool
      */
-    protected function checkPhpDependency(Dependency $dependency)
+    protected function checkPhpDependency(Dependency $dependency, string $version): bool
     {
-        $lowerCaseIdentifier = strtolower($dependency->getIdentifier());
-        if ($lowerCaseIdentifier === 'php') {
-            if (!($dependency->getLowestVersion() === '') && version_compare(PHP_VERSION, $dependency->getLowestVersion()) === -1) {
-                throw new UnresolvedPhpDependencyException(
+        if ($dependency->getIdentifier() === 'php') {
+            if (!($dependency->getLowestVersion() === '') && version_compare($version, $dependency->getLowestVersion()) === -1) {
+                throw new Exception\UnresolvedPhpDependencyException(
                     'Your PHP version is lower than necessary. You need at least PHP version ' . $dependency->getLowestVersion(),
                     1377977857
                 );
             }
-            if (!($dependency->getHighestVersion() === '') && version_compare($dependency->getHighestVersion(), PHP_VERSION) === -1) {
-                throw new UnresolvedPhpDependencyException(
+            if (!($dependency->getHighestVersion() === '') && version_compare($dependency->getHighestVersion(), $version) === -1) {
+                throw new Exception\UnresolvedPhpDependencyException(
                     'Your PHP version is higher than allowed. You can use PHP versions ' . $dependency->getLowestVersion() . ' - ' . $dependency->getHighestVersion(),
                     1377977856
                 );
             }
         } else {
-            throw new UnresolvedPhpDependencyException(
+            throw new Exception\UnresolvedPhpDependencyException(
                 'checkPhpDependency can only check PHP dependencies. Found dependency with identifier "' . $dependency->getIdentifier() . '"',
                 1377977858
             );
@@ -274,15 +261,14 @@ class DependencyUtility implements SingletonInterface
         $extensionKey = $dependency->getIdentifier();
         $extensionIsLoaded = $this->isDependentExtensionLoaded($extensionKey);
         if ($extensionIsLoaded === true) {
-            $isLoadedVersionCompatible = $this->isLoadedVersionCompatible($dependency);
-            if ($isLoadedVersionCompatible === true || $this->skipDependencyCheck) {
+            if ($this->skipDependencyCheck || $this->isLoadedVersionCompatible($dependency)) {
                 return true;
             }
             $extension = $this->listUtility->getExtension($extensionKey);
             $loadedVersion = $extension->getPackageMetaData()->getVersion();
             if (version_compare($loadedVersion, $dependency->getHighestVersion()) === -1) {
                 try {
-                    $this->getExtensionFromRepository($extensionKey, $dependency);
+                    $this->downloadExtensionFromRemote($extensionKey, $dependency);
                 } catch (UnresolvedDependencyException $e) {
                     throw new MissingVersionDependencyException(
                         'The extension ' . $extensionKey . ' is installed in version ' . $loadedVersion
@@ -310,7 +296,7 @@ class DependencyUtility implements SingletonInterface
                     $availableVersion = $extension->getPackageMetaData()->getVersion();
                     if (version_compare($availableVersion, $dependency->getHighestVersion()) === -1) {
                         try {
-                            $this->getExtensionFromRepository($extensionKey, $dependency);
+                            $this->downloadExtensionFromRemote($extensionKey, $dependency);
                         } catch (MissingExtensionDependencyException $e) {
                             if (!$this->skipDependencyCheck) {
                                 throw new MissingVersionDependencyException(
@@ -334,7 +320,7 @@ class DependencyUtility implements SingletonInterface
                 }
             } else {
                 $unresolvedDependencyErrors = $this->dependencyErrors;
-                $this->getExtensionFromRepository($extensionKey, $dependency);
+                $this->downloadExtensionFromRemote($extensionKey, $dependency);
                 $this->dependencyErrors = array_merge($unresolvedDependencyErrors, $this->dependencyErrors);
             }
         }
@@ -343,52 +329,15 @@ class DependencyUtility implements SingletonInterface
     }
 
     /**
-     * Get an extension from a repository
-     * (might be in the extension itself or the TER)
-     *
-     * @param string $extensionKey
-     * @param Dependency $dependency
-     * @throws Exception\UnresolvedDependencyException
-     */
-    protected function getExtensionFromRepository($extensionKey, Dependency $dependency)
-    {
-        if (!$this->getExtensionFromInExtensionRepository($extensionKey)) {
-            $this->getExtensionFromTer($extensionKey, $dependency);
-        }
-    }
-
-    /**
-     * Gets an extension from the in extension repository
-     * (the local extension storage)
-     *
-     * @param string $extensionKey
-     * @return bool
-     */
-    protected function getExtensionFromInExtensionRepository($extensionKey)
-    {
-        if ($this->localExtensionStorage !== '' && is_dir($this->localExtensionStorage)) {
-            $extList = GeneralUtility::get_dirs($this->localExtensionStorage);
-            $extList = is_array($extList) ? $extList : [];
-            if (in_array($extensionKey, $extList)) {
-                $this->managementService->markExtensionForCopy($extensionKey, $this->localExtensionStorage);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
      * Handles checks to find a compatible extension version from TER to fulfill given dependency
      *
-     * @todo unit tests
      * @param string $extensionKey
      * @param Dependency $dependency
-     * @throws Exception\UnresolvedDependencyException
+     * @throws MissingExtensionDependencyException
      */
-    protected function getExtensionFromTer($extensionKey, Dependency $dependency)
+    protected function downloadExtensionFromRemote(string $extensionKey, Dependency $dependency)
     {
-        $isExtensionDownloadableFromTer = $this->isExtensionDownloadableFromTer($extensionKey);
-        if (!$isExtensionDownloadableFromTer) {
+        if (!$this->isExtensionDownloadableFromRemote($extensionKey)) {
             if (!$this->skipDependencyCheck) {
                 if ($this->extensionRepository->countAll() > 0) {
                     throw new MissingExtensionDependencyException(
@@ -415,8 +364,8 @@ class DependencyUtility implements SingletonInterface
             return;
         }
 
-        $latestCompatibleExtensionByIntegerVersionDependency = $this->getLatestCompatibleExtensionByIntegerVersionDependency($dependency);
-        if (!$latestCompatibleExtensionByIntegerVersionDependency instanceof Extension) {
+        $latestCompatibleExtensionByDependency = $this->getLatestCompatibleExtensionByDependency($dependency);
+        if (!$latestCompatibleExtensionByDependency instanceof Extension) {
             if (!$this->skipDependencyCheck) {
                 throw new MissingExtensionDependencyException(
                     'Could not resolve dependency for "' . $dependency->getIdentifier() . '"',
@@ -427,9 +376,9 @@ class DependencyUtility implements SingletonInterface
         }
 
         if ($this->isDependentExtensionLoaded($extensionKey)) {
-            $this->managementService->markExtensionForUpdate($latestCompatibleExtensionByIntegerVersionDependency);
+            $this->managementService->markExtensionForUpdate($latestCompatibleExtensionByDependency);
         } else {
-            $this->managementService->markExtensionForDownload($latestCompatibleExtensionByIntegerVersionDependency);
+            $this->managementService->markExtensionForDownload($latestCompatibleExtensionByDependency);
         }
     }
 
@@ -446,26 +395,10 @@ class DependencyUtility implements SingletonInterface
      * @param Dependency $dependency
      * @return bool
      */
-    protected function isLoadedVersionCompatible(Dependency $dependency)
+    protected function isLoadedVersionCompatible(Dependency $dependency): bool
     {
         $extensionVersion = ExtensionManagementUtility::getExtensionVersion($dependency->getIdentifier());
-        return $this->isVersionCompatible($extensionVersion, $dependency);
-    }
-
-    /**
-     * @param string $version
-     * @param Dependency $dependency
-     * @return bool
-     */
-    protected function isVersionCompatible($version, Dependency $dependency)
-    {
-        if (!($dependency->getLowestVersion() === '') && version_compare($version, $dependency->getLowestVersion()) === -1) {
-            return false;
-        }
-        if (!($dependency->getHighestVersion() === '') && version_compare($dependency->getHighestVersion(), $version) === -1) {
-            return false;
-        }
-        return true;
+        return $dependency->isVersionCompatible($extensionVersion);
     }
 
     /**
@@ -475,7 +408,7 @@ class DependencyUtility implements SingletonInterface
      * @param string $extensionKey
      * @return bool
      */
-    protected function isDependentExtensionAvailable($extensionKey)
+    protected function isDependentExtensionAvailable(string $extensionKey): bool
     {
         $this->setAvailableExtensions();
         return array_key_exists($extensionKey, $this->availableExtensions);
@@ -487,14 +420,14 @@ class DependencyUtility implements SingletonInterface
      * @param Dependency $dependency
      * @return bool
      */
-    protected function isAvailableVersionCompatible(Dependency $dependency)
+    protected function isAvailableVersionCompatible(Dependency $dependency): bool
     {
         $this->setAvailableExtensions();
         $extensionData = $this->emConfUtility->includeEmConf(
             $dependency->getIdentifier(),
-            $this->availableExtensions[$dependency->getIdentifier()]
+            $this->availableExtensions[$dependency->getIdentifier()]['packagePath'] ?? ''
         );
-        return $this->isVersionCompatible($extensionData['version'], $dependency);
+        return $dependency->isVersionCompatible($extensionData['version']);
     }
 
     /**
@@ -503,7 +436,7 @@ class DependencyUtility implements SingletonInterface
      * @param string $extensionKey
      * @return bool
      */
-    protected function isExtensionDownloadableFromTer($extensionKey)
+    protected function isExtensionDownloadableFromRemote(string $extensionKey): bool
     {
         return $this->extensionRepository->countByExtensionKey($extensionKey) > 0;
     }
@@ -514,13 +447,12 @@ class DependencyUtility implements SingletonInterface
      * @param Dependency $dependency
      * @return bool
      */
-    protected function isDownloadableVersionCompatible(Dependency $dependency)
+    protected function isDownloadableVersionCompatible(Dependency $dependency): bool
     {
-        $versions = $this->getLowestAndHighestIntegerVersions($dependency);
         $count = $this->extensionRepository->countByVersionRangeAndExtensionKey(
             $dependency->getIdentifier(),
-            $versions['lowestIntegerVersion'],
-            $versions['highestIntegerVersion']
+            $dependency->getLowestVersionAsInteger(),
+            $dependency->getHighestVersionAsInteger()
         );
         return !empty($count);
     }
@@ -556,110 +488,15 @@ class DependencyUtility implements SingletonInterface
      * fulfills the given dependency from TER
      *
      * @param Dependency $dependency
-     * @return Extension
+     * @return Extension|null
      */
-    protected function getLatestCompatibleExtensionByIntegerVersionDependency(Dependency $dependency)
+    protected function getLatestCompatibleExtensionByDependency(Dependency $dependency): ?Extension
     {
-        $versions = $this->getLowestAndHighestIntegerVersions($dependency);
         $compatibleDataSets = $this->extensionRepository->findByVersionRangeAndExtensionKeyOrderedByVersion(
             $dependency->getIdentifier(),
-            $versions['lowestIntegerVersion'],
-            $versions['highestIntegerVersion']
+            $dependency->getLowestVersionAsInteger(),
+            $dependency->getHighestVersionAsInteger()
         );
         return $this->getCompatibleExtension($compatibleDataSets);
-    }
-
-    /**
-     * Return array of lowest and highest version of dependency as integer
-     *
-     * @param Dependency $dependency
-     * @return array
-     */
-    protected function getLowestAndHighestIntegerVersions(Dependency $dependency)
-    {
-        $lowestVersion = $dependency->getLowestVersion();
-        $lowestVersionInteger = $lowestVersion ? VersionNumberUtility::convertVersionNumberToInteger($lowestVersion) : 0;
-        $highestVersion = $dependency->getHighestVersion();
-        $highestVersionInteger = $highestVersion ? VersionNumberUtility::convertVersionNumberToInteger($highestVersion) : 0;
-        return [
-            'lowestIntegerVersion' => $lowestVersionInteger,
-            'highestIntegerVersion' => $highestVersionInteger
-        ];
-    }
-
-    /**
-     * @param string $extensionKey
-     * @return array
-     */
-    public function findInstalledExtensionsThatDependOnMe($extensionKey)
-    {
-        $availableAndInstalledExtensions = $this->listUtility->getAvailableAndInstalledExtensionsWithAdditionalInformation();
-        $dependentExtensions = [];
-        foreach ($availableAndInstalledExtensions as $availableAndInstalledExtensionKey => $availableAndInstalledExtension) {
-            if (isset($availableAndInstalledExtension['installed']) && $availableAndInstalledExtension['installed'] === true) {
-                if (is_array($availableAndInstalledExtension['constraints']) && is_array($availableAndInstalledExtension['constraints']['depends']) && array_key_exists($extensionKey, $availableAndInstalledExtension['constraints']['depends'])) {
-                    $dependentExtensions[] = $availableAndInstalledExtensionKey;
-                }
-            }
-        }
-        return $dependentExtensions;
-    }
-
-    /**
-     * Get extensions (out of a given list) that are suitable for the current TYPO3 version
-     *
-     * @param \TYPO3\CMS\Extbase\Persistence\QueryResultInterface|array $extensions List of extensions to check
-     * @return array List of extensions suitable for current TYPO3 version
-     */
-    public function getExtensionsSuitableForTypo3Version($extensions)
-    {
-        $suitableExtensions = [];
-        /** @var Extension $extension */
-        foreach ($extensions as $extension) {
-            /** @var Dependency $dependency */
-            foreach ($extension->getDependencies() as $dependency) {
-                if ($dependency->getIdentifier() === 'typo3') {
-                    try {
-                        if ($this->checkTypo3Dependency($dependency)) {
-                            $suitableExtensions[] = $extension;
-                        }
-                    } catch (UnresolvedTypo3DependencyException $e) {
-                    }
-                    break;
-                }
-            }
-        }
-        return $suitableExtensions;
-    }
-
-    /**
-     * Gets a list of various extensions in various versions and returns
-     * a filtered list containing the extension-version combination with
-     * the highest version number.
-     *
-     * @param Extension[] $extensions
-     * @param bool $showUnsuitable
-     *
-     * @return Extension[]
-     */
-    public function filterYoungestVersionOfExtensionList(array $extensions, $showUnsuitable)
-    {
-        if (!$showUnsuitable) {
-            $extensions = $this->getExtensionsSuitableForTypo3Version($extensions);
-        }
-        $filteredExtensions = [];
-        foreach ($extensions as $extension) {
-            $extensionKey = $extension->getExtensionKey();
-            if (!array_key_exists($extensionKey, $filteredExtensions)) {
-                $filteredExtensions[$extensionKey] = $extension;
-                continue;
-            }
-            $currentVersion = $filteredExtensions[$extensionKey]->getVersion();
-            $newVersion = $extension->getVersion();
-            if (version_compare($newVersion, $currentVersion, '>')) {
-                $filteredExtensions[$extensionKey] = $extension;
-            }
-        }
-        return $filteredExtensions;
     }
 }

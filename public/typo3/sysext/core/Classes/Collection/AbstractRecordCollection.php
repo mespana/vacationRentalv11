@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Core\Collection;
 
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\DataHandling\DataHandler;
@@ -24,13 +25,16 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  * Abstract implementation of a RecordCollection
  *
  * RecordCollection is a collections of TCA-Records.
- * The collection is meant to be stored in TCA-table sys_collections and is manageable
- * via TCEforms.
+ * The collection is meant to be stored in TCA-table sys_file_collections and is manageable
+ * via FormEngine.
  *
  * A RecordCollection might be used to group a set of records (e.g. news, images, contentElements)
  * for output in frontend
  *
  * The AbstractRecordCollection uses SplDoublyLinkedList for internal storage
+ *
+ * @template T
+ * @implements RecordCollectionInterface<T>
  */
 abstract class AbstractRecordCollection implements RecordCollectionInterface, PersistableCollectionInterface, SortableCollectionInterface
 {
@@ -39,14 +43,14 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      *
      * @var string
      */
-    protected static $storageTableName = 'sys_collection';
+    protected static $storageItemsField = 'items';
 
     /**
-     * The table name collections are stored to
+     * The table name collections are stored to, must be defined in the subclass
      *
      * @var string
      */
-    protected static $storageItemsField = 'items';
+    protected static $storageTableName = '';
 
     /**
      * Uid of the storage
@@ -97,7 +101,9 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      *
      * @link https://php.net/manual/en/iterator.current.php
      * @return mixed Can return any type.
+     * @todo: Set return type to mixed when PHP >= 8.0 is required and drop #[\ReturnTypeWillChange]
      */
+    #[\ReturnTypeWillChange]
     public function current()
     {
         return $this->storage->current();
@@ -108,7 +114,9 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      * Move forward to next element
      *
      * @link https://php.net/manual/en/iterator.next.php
+     * @todo: Set return type to void in v12 as breaking patch and drop #[\ReturnTypeWillChange]
      */
+    #[\ReturnTypeWillChange]
     public function next()
     {
         $this->storage->next();
@@ -119,12 +127,14 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      * Return the key of the current element
      *
      * @link https://php.net/manual/en/iterator.key.php
-     * @return int 0 on failure.
+     * @return int|string 0 on failure.
+     * @todo: Set return type to mixed when PHP >= 8.0 is required and drop #[\ReturnTypeWillChange]
      */
+    #[\ReturnTypeWillChange]
     public function key()
     {
         $currentRecord = $this->storage->current();
-        return $currentRecord['uid'];
+        return $currentRecord['uid'] ?? 0;
     }
 
     /**
@@ -133,7 +143,9 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      *
      * @link https://php.net/manual/en/iterator.valid.php
      * @return bool The return value will be casted to boolean and then evaluated.
+     * @todo: Set return type to bool in v12 as breaking patch and drop #[\ReturnTypeWillChange]
      */
+    #[\ReturnTypeWillChange]
     public function valid()
     {
         return $this->storage->valid();
@@ -144,7 +156,9 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      * Rewind the Iterator to the first element
      *
      * @link https://php.net/manual/en/iterator.rewind.php
+     * @todo: Set return type to void in v12 as breaking patch and drop #[\ReturnTypeWillChange]
      */
+    #[\ReturnTypeWillChange]
     public function rewind()
     {
         $this->storage->rewind();
@@ -156,13 +170,21 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      *
      * @link https://php.net/manual/en/serializable.serialize.php
      * @return string the string representation of the object or &null;
+     * @todo: Drop method and \Serializable (through parent inteface) class interface in v12.
      */
     public function serialize()
     {
-        $data = [
-            'uid' => $this->getIdentifier()
+        return serialize($this->__serialize());
+    }
+
+    /**
+     * Returns class state to be serialized.
+     */
+    public function __serialize(): array
+    {
+        return [
+            'uid' => $this->getIdentifier(),
         ];
-        return serialize($data);
     }
 
     /**
@@ -172,11 +194,19 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      * @link https://php.net/manual/en/serializable.unserialize.php
      * @param string $serialized The string representation of the object
      * @return mixed the original value unserialized.
+     * @todo: Drop method and \Serializable (through parent interface) class interface in v12.
      */
     public function unserialize($serialized)
     {
-        $data = unserialize($serialized);
-        return self::load($data['uid']);
+        $this->__unserialize(unserialize($serialized));
+    }
+
+    /**
+     * Load records with the given serialized information
+     */
+    public function __unserialize(array $arrayRepresentation): void
+    {
+        self::load($arrayRepresentation['uid']);
     }
 
     /**
@@ -185,7 +215,9 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      *
      * @link https://php.net/manual/en/countable.count.php
      * @return int The custom count as an integer.
+     * @todo: Set return type to in in v12 as breaking patch and drop #[\ReturnTypeWillChange]
      */
+    #[\ReturnTypeWillChange]
     public function count()
     {
         return $this->storage->count();
@@ -320,18 +352,18 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      *
      * @param int $id Id of database record to be loaded
      * @param bool $fillItems Populates the entries directly on load, might be bad for memory on large collections
-     * @return \TYPO3\CMS\Core\Collection\CollectionInterface
+     * @return CollectionInterface
      */
     public static function load($id, $fillItems = false)
     {
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable(static::$storageTableName);
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable(static::getCollectionDatabaseTable());
         $queryBuilder->getRestrictions()->removeAll()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
         $collectionRecord = $queryBuilder->select('*')
-            ->from(static::$storageTableName)
-            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)))
-            ->execute()
-            ->fetch();
-        return self::create($collectionRecord, $fillItems);
+            ->from(static::getCollectionDatabaseTable())
+            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)))
+            ->executeQuery()
+            ->fetchAssociative();
+        return self::create($collectionRecord ?: [], $fillItems);
     }
 
     /**
@@ -340,7 +372,7 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
      *
      * @param array $collectionRecord Database record
      * @param bool $fillItems Populates the entries directly on load, might be bad for memory on large collections
-     * @return \TYPO3\CMS\Core\Collection\CollectionInterface
+     * @return CollectionInterface
      */
     public static function create(array $collectionRecord, $fillItems = false)
     {
@@ -361,15 +393,14 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
     {
         $uid = $this->getIdentifier() == 0 ? 'NEW' . random_int(100000, 999999) : $this->getIdentifier();
         $data = [
-            trim(static::$storageTableName) => [
-                $uid => $this->getPersistableDataArray()
-            ]
+            trim(static::getCollectionDatabaseTable()) => [
+                $uid => $this->getPersistableDataArray(),
+            ],
         ];
         // New records always must have a pid
         if ($this->getIdentifier() == 0) {
-            $data[trim(static::$storageTableName)][$uid]['pid'] = 0;
+            $data[trim(static::getCollectionDatabaseTable())][$uid]['pid'] = 0;
         }
-        /** @var \TYPO3\CMS\Core\DataHandling\DataHandler $tce */
         $tce = GeneralUtility::makeInstance(DataHandler::class);
         $tce->start($data, []);
         $tce->process_datamap();
@@ -419,7 +450,7 @@ abstract class AbstractRecordCollection implements RecordCollectionInterface, Pe
             'title' => $this->getTitle(),
             'description' => $this->getDescription(),
             'table_name' => $this->getItemTableName(),
-            'items' => $itemArray
+            'items' => $itemArray,
         ];
     }
 

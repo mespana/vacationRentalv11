@@ -15,7 +15,6 @@
 
 namespace TYPO3\CMS\Install\Configuration\Mail;
 
-use TYPO3\CMS\Install\Configuration;
 use TYPO3\CMS\Install\Configuration\AbstractPreset;
 
 /**
@@ -60,7 +59,7 @@ class SmtpPreset extends AbstractPreset
                 $configurationValues[$key] = $this->postValues['Smtp'][$key];
             }
         }
-        if ($this->postValues['Mail']['enable'] === 'Smtp') {
+        if (($this->postValues['Mail']['enable'] ?? '') === 'Smtp') {
             $configurationValues['MAIL/transport'] = 'smtp';
         }
         return $configurationValues;

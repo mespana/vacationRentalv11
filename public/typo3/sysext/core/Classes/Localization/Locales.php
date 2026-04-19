@@ -42,6 +42,7 @@ class Locales implements SingletonInterface
         'ca' => 'Catalan',
         'ch' => 'Chinese (Simple)',
         'cs' => 'Czech',
+        'cy' => 'Welsh',
         'da' => 'Danish',
         'de' => 'German',
         'el' => 'Greek',
@@ -81,6 +82,7 @@ class Locales implements SingletonInterface
         'rw' => 'Kinyarwanda',
         'sk' => 'Slovak',
         'sl' => 'Slovenian',
+        'sn' => 'Shona (Bantu)',
         'sq' => 'Albanian',
         'sr' => 'Serbian',
         'sv' => 'Swedish',
@@ -88,7 +90,7 @@ class Locales implements SingletonInterface
         'tr' => 'Turkish',
         'uk' => 'Ukrainian',
         'vi' => 'Vietnamese',
-        'zh' => 'Chinese (Trad)'
+        'zh' => 'Chinese (Trad)',
     ];
 
     /**
@@ -116,7 +118,7 @@ class Locales implements SingletonInterface
         'zh' => 'hk', // Chinese (China)
         'zh_CN' => 'ch', // Chinese (Simplified)
         'zh_HK' => 'hk', // Chinese (Simplified Hong Kong)
-        'zh_Hans_CN' => 'ch' // Chinese (Simplified Han)
+        'zh_Hans_CN' => 'ch', // Chinese (Simplified Han)
     ];
 
     /**
@@ -127,7 +129,7 @@ class Locales implements SingletonInterface
      */
     protected $localeDependencies = [
         'pt_BR' => ['pt'],
-        'fr_CA' => ['fr']
+        'fr_CA' => ['fr'],
     ];
 
     public function __construct()
@@ -149,17 +151,6 @@ class Locales implements SingletonInterface
                 $GLOBALS['TYPO3_CONF_VARS']['SYS']['localization']['locales']['dependencies']
             );
         }
-    }
-
-    /**
-     * Initializes the languages.
-     * @return Locales
-     * @deprecated will be removed in TYPO3 v11.0. Use the regular constructor instead.
-     */
-    public static function initialize(): Locales
-    {
-        trigger_error('Locales::initialize() will be removed in TYPO3 v11.0, fetch the instance of a class via GeneralUtility::makeInstance() or DependencyInjection', E_USER_DEPRECATED);
-        return new self();
     }
 
     /**
@@ -238,7 +229,7 @@ class Locales implements SingletonInterface
         $sortedPreferredLanguages = [];
         foreach ($preferredLanguages as $preferredLanguage) {
             $quality = 1.0;
-            if (strpos($preferredLanguage, ';q=') !== false) {
+            if (str_contains($preferredLanguage, ';q=')) {
                 [$preferredLanguage, $quality] = explode(';q=', $preferredLanguage);
             }
             $sortedPreferredLanguages[$preferredLanguage] = $quality;
@@ -251,7 +242,7 @@ class Locales implements SingletonInterface
                 break;
             }
             // Strip the country code from the end
-            [$preferredLanguage, ] = explode('-', $preferredLanguage);
+            [$preferredLanguage] = explode('-', $preferredLanguage);
             if (isset($allLanguageCodesFromLocales[$preferredLanguage])) {
                 $selectedLanguage = $allLanguageCodesFromLocales[$preferredLanguage];
                 break;
@@ -273,10 +264,25 @@ class Locales implements SingletonInterface
     public static function setSystemLocaleFromSiteLanguage(SiteLanguage $siteLanguage): bool
     {
         $locale = $siteLanguage->getLocale();
-        // No locale was given, so return false;
+        // No locale was given, so return false
         if (!$locale) {
             return false;
         }
+        return self::setLocale($locale, $locale);
+    }
+
+    /**
+     * Internal method, which calls itself again, in order to avoid multiple logging issues.
+     * The main reason for this method is that it calls itself again by trying again to set
+     * the locale. Due to sensible defaults, people used the locale "de_AT.utf-8" with the POSIX platform
+     * (see https://en.wikipedia.org/wiki/Locale_(computer_software)#POSIX_platforms) in their site configuration,
+     * even though the target system has "de_AT" and not "de_AT.UTF-8" defined.
+     * "setLocale()" is now called again without the POSIX platform suffix and is checked again if the locale
+     * is then available, and then logs the failed information.
+     */
+    protected static function setLocale(string $locale, string $localeStringForTrigger): bool
+    {
+        $incomingLocale = $locale;
         $availableLocales = GeneralUtility::trimExplode(',', $locale, true);
         // If LC_NUMERIC is set e.g. to 'de_DE' PHP parses float values locale-aware resulting in strings with comma
         // as decimal point which causes problems with value conversions - so we set all locale types except LC_NUMERIC
@@ -292,9 +298,20 @@ class Locales implements SingletonInterface
             setlocale(LC_MONETARY, ...$availableLocales);
             setlocale(LC_TIME, ...$availableLocales);
         } else {
-            GeneralUtility::makeInstance(LogManager::class)
-                ->getLogger(__CLASS__)
-                ->error('Locale "' . htmlspecialchars($siteLanguage->getLocale()) . '" not found.');
+            // Retry again without the "utf-8" POSIX platform suffix if this is given.
+            if (str_contains($incomingLocale, '.')) {
+                [$localeWithoutModifier] = explode('.', $incomingLocale);
+                return self::setLocale($localeWithoutModifier, $incomingLocale);
+            }
+            if ($localeStringForTrigger === $locale) {
+                GeneralUtility::makeInstance(LogManager::class)
+                    ->getLogger(__CLASS__)
+                    ->error('Locale "' . htmlspecialchars($localeStringForTrigger) . '" not found.');
+            } else {
+                GeneralUtility::makeInstance(LogManager::class)
+                    ->getLogger(__CLASS__)
+                    ->error('Locale "' . htmlspecialchars($localeStringForTrigger) . '" and  "' . htmlspecialchars($incomingLocale) . '" not found.');
+            }
             return false;
         }
         return true;

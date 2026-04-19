@@ -15,30 +15,40 @@
 
 namespace TYPO3\CMS\Recordlist\Controller;
 
+use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Clipboard\Clipboard;
+use TYPO3\CMS\Backend\Domain\Model\Element\ImmediateActionElement;
+use TYPO3\CMS\Backend\Routing\PreviewUriBuilder;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Template\Components\ButtonBar;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
 use TYPO3\CMS\Core\DataHandling\DataHandler;
-use TYPO3\CMS\Core\Http\HtmlResponse;
+use TYPO3\CMS\Core\Domain\Repository\PageRepository;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Site\Entity\SiteLanguage;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\TypoScript\TypoScriptService;
+use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Recordlist\Event\RenderAdditionalContentToRecordListEvent;
 use TYPO3\CMS\Recordlist\RecordList\DatabaseRecordList;
+use TYPO3\CMS\Recordlist\View\RecordSearchBoxComponent;
 
 /**
  * Script Class for the Web > List module; rendering the listing of records on a page
@@ -46,121 +56,6 @@ use TYPO3\CMS\Recordlist\RecordList\DatabaseRecordList;
  */
 class RecordListController
 {
-    /**
-     * Page Id for which to make the listing
-     *
-     * @var int
-     */
-    protected $id;
-
-    /**
-     * Pointer - for browsing list of records.
-     *
-     * @var int
-     */
-    protected $pointer;
-
-    /**
-     * Which table to make extended listing for
-     *
-     * @var string
-     */
-    protected $table;
-
-    /**
-     * Search-fields
-     *
-     * @var string
-     */
-    protected $search_field;
-
-    /**
-     * Search-levels
-     *
-     * @var int
-     */
-    protected $search_levels;
-
-    /**
-     * Show-limit
-     *
-     * @var int
-     */
-    protected $showLimit;
-
-    /**
-     * Return URL
-     *
-     * @var string
-     */
-    protected $returnUrl;
-
-    /**
-     * Command: Eg. "delete" or "setCB" (for DataHandler / clipboard operations)
-     *
-     * @var string
-     */
-    protected $cmd;
-
-    /**
-     * Table on which the cmd-action is performed.
-     *
-     * @var string
-     */
-    protected $cmd_table;
-
-    /**
-     * Page select perms clause
-     *
-     * @var string
-     */
-    protected $perms_clause = '';
-
-    /**
-     * Module TSconfig
-     *
-     * @var array
-     * @internal
-     */
-    protected $modTSconfig;
-
-    /**
-     * Current ids page record
-     *
-     * @var mixed[]|bool
-     */
-    protected $pageinfo;
-
-    /**
-     * Menu configuration
-     *
-     * @var string[]
-     */
-    protected $MOD_MENU = [];
-
-    /**
-     * Module settings (session variable)
-     *
-     * @var string[]
-     * @internal
-     */
-    protected $MOD_SETTINGS = [];
-
-    /**
-     * @var string
-     */
-    protected $body = '';
-
-    /**
-     * @var PageRenderer
-     */
-    protected $pageRenderer;
-
-    /**
-     * @var IconFactory
-     */
-    protected $iconFactory;
-
     /**
      * ModuleTemplate object
      *
@@ -174,266 +69,217 @@ class RecordListController
     protected $siteLanguages = [];
 
     /**
-     * Constructor
+     * @var Permission
      */
-    public function __construct()
-    {
-        $this->moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
-        $this->getLanguageService()->includeLLFile('EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf');
-        $this->moduleTemplate->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Recordlist/FieldSelectBox');
-        $this->moduleTemplate->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Recordlist/Recordlist');
-        $this->moduleTemplate->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Recordlist/ClearCache');
-        $this->iconFactory = GeneralUtility::makeInstance(IconFactory::class);
+    protected $pagePermissions;
+
+    protected int $id = 0;
+    protected array $pageInfo = [];
+    protected string $returnUrl = '';
+    protected array $modTSconfig = [];
+
+    protected IconFactory $iconFactory;
+    protected PageRenderer $pageRenderer;
+    protected EventDispatcherInterface $eventDispatcher;
+    protected UriBuilder $uriBuilder;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
+    protected ResponseFactoryInterface $responseFactory;
+
+    public function __construct(
+        IconFactory $iconFactory,
+        PageRenderer $pageRenderer,
+        EventDispatcherInterface $eventDispatcher,
+        UriBuilder $uriBuilder,
+        ModuleTemplateFactory $moduleTemplateFactory,
+        ResponseFactoryInterface $responseFactory
+    ) {
+        $this->iconFactory = $iconFactory;
+        $this->pageRenderer = $pageRenderer;
+        $this->eventDispatcher = $eventDispatcher;
+        $this->uriBuilder = $uriBuilder;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
+        $this->responseFactory = $responseFactory;
     }
 
     /**
-     * Initializing the module
+     * Injects the request object for the current request or subrequest
      *
-     * @param ServerRequestInterface $request
+     * @param ServerRequestInterface $request the current request
+     * @return ResponseInterface the response with the content
      */
-    protected function init(ServerRequestInterface $request): void
+    public function mainAction(ServerRequestInterface $request): ResponseInterface
     {
+        $this->moduleTemplate = $this->moduleTemplateFactory->create($request);
+        $this->getLanguageService()->includeLLFile('EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/Recordlist');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/RecordDownloadButton');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/ClearCache');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/RecordSearch');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/AjaxDataHandler');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ColumnSelectorButton');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/MultiRecordSelection');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ClipboardPanel');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/NewContentElementWizardButton');
+        $this->pageRenderer->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf');
+
+        BackendUtility::lockRecords();
         $parsedBody = $request->getParsedBody();
         $queryParams = $request->getQueryParams();
         $backendUser = $this->getBackendUserAuthentication();
-        $this->perms_clause = $backendUser->getPagePermsClause(Permission::PAGE_SHOW);
-        // Get session data
-        $sessionData = $backendUser->getSessionData(__CLASS__);
-        $this->search_field = !empty($sessionData['search_field']) ? $sessionData['search_field'] : '';
+        $perms_clause = $backendUser->getPagePermsClause(Permission::PAGE_SHOW);
         // GPvars:
         $this->id = (int)($parsedBody['id'] ?? $queryParams['id'] ?? 0);
-        $this->pointer =  max(0, (int)($parsedBody['pointer'] ?? $queryParams['pointer'] ?? 0));
-        $this->table = (string)($parsedBody['table'] ?? $queryParams['table'] ?? '');
-        $this->search_field = (string)($parsedBody['search_field'] ?? $queryParams['search_field'] ?? $this->search_field);
-        $this->search_levels = (int)($parsedBody['search_levels'] ?? $queryParams['search_levels'] ?? 0);
-        $this->showLimit = (int)($parsedBody['showLimit'] ?? $queryParams['showLimit'] ?? 0);
+        $pointer = max(0, (int)($parsedBody['pointer'] ?? $queryParams['pointer'] ?? 0));
+        $table = (string)($parsedBody['table'] ?? $queryParams['table'] ?? '');
+        $search_field = (string)($parsedBody['search_field'] ?? $queryParams['search_field'] ?? '');
+        $search_levels = (int)($parsedBody['search_levels'] ?? $queryParams['search_levels'] ?? 0);
         $this->returnUrl = GeneralUtility::sanitizeLocalUrl((string)($parsedBody['returnUrl'] ?? $queryParams['returnUrl'] ?? ''));
-        $this->cmd = (string)($parsedBody['cmd'] ?? $queryParams['cmd'] ?? '');
-        $this->cmd_table = (string)($parsedBody['cmd_table'] ?? $queryParams['cmd_table'] ?? '');
-        $sessionData['search_field'] = $this->search_field;
-        // Initialize menu
-        $this->MOD_MENU = [
-            'bigControlPanel' => '',
-            'clipBoard' => '',
-        ];
+        $cmd = (string)($parsedBody['cmd'] ?? $queryParams['cmd'] ?? '');
+        // Set site languages
+        $site = $request->getAttribute('site');
+        $this->siteLanguages = $site->getAvailableLanguages($this->getBackendUserAuthentication(), false, $this->id);
         // Loading module configuration:
-        $this->modTSconfig['properties'] = BackendUtility::getPagesTSconfig($this->id)['mod.']['web_list.'] ?? [];
+        $this->modTSconfig = BackendUtility::getPagesTSconfig($this->id)['mod.']['web_list.'] ?? [];
         // Clean up settings:
-        $this->MOD_SETTINGS = BackendUtility::getModuleData($this->MOD_MENU, (array)($parsedBody['SET'] ?? $queryParams['SET'] ?? []), 'web_list');
-        // Store session data
-        $backendUser->setAndSaveSessionData(self::class, $sessionData);
-        $this->getPageRenderer()->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf');
-    }
-
-    /**
-     * Main function, starting the rendering of the list.
-     *
-     * @param ServerRequestInterface $request
-     * @return string
-     */
-    protected function main(ServerRequestInterface $request): string
-    {
-        $backendUser = $this->getBackendUserAuthentication();
+        $MOD_SETTINGS = BackendUtility::getModuleData(['clipBoard' => ''], (array)($parsedBody['SET'] ?? $queryParams['SET'] ?? []), 'web_list');
+        // main
         $lang = $this->getLanguageService();
         // Loading current page record and checking access:
-        $this->pageinfo = BackendUtility::readPageAccess($this->id, $this->perms_clause);
-        $access = is_array($this->pageinfo);
+        $pageinfo = BackendUtility::readPageAccess($this->id, $perms_clause);
+        $access = is_array($pageinfo);
+        $this->pageInfo = is_array($pageinfo) ? $pageinfo : [];
 
-        $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/AjaxDataHandler');
-        $calcPerms = $backendUser->calcPerms($this->pageinfo);
-        $userCanEditPage = $calcPerms & Permission::PAGE_EDIT && !empty($this->id) && ($backendUser->isAdmin() || (int)$this->pageinfo['editlock'] === 0);
-        $pageActionsCallback = null;
+        $this->pagePermissions = new Permission($backendUser->calcPerms($pageinfo));
+        $userCanEditPage = $this->pagePermissions->editPagePermissionIsGranted() && !empty($this->id) && ($backendUser->isAdmin() || (int)$pageinfo['editlock'] === 0);
+        $pageActionsInstruction = JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/PageActions');
         if ($userCanEditPage) {
-            $pageActionsCallback = 'function(PageActions) {
-                PageActions.setPageId(' . (int)$this->id . ');
-            }';
+            $pageActionsInstruction->invoke('setPageId', $this->id);
         }
-        $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/PageActions', $pageActionsCallback);
-        $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Recordlist/Tooltip');
+        $this->pageRenderer->getJavaScriptRenderer()->addJavaScriptModuleInstruction($pageActionsInstruction);
         // Apply predefined values for hidden checkboxes
-        // Set predefined value for DisplayBigControlPanel:
-        if ($this->modTSconfig['properties']['enableDisplayBigControlPanel'] === 'activated') {
-            $this->MOD_SETTINGS['bigControlPanel'] = true;
-        } elseif ($this->modTSconfig['properties']['enableDisplayBigControlPanel'] === 'deactivated') {
-            $this->MOD_SETTINGS['bigControlPanel'] = false;
-        }
         // Set predefined value for Clipboard:
-        if ($this->modTSconfig['properties']['enableClipBoard'] === 'activated') {
-            $this->MOD_SETTINGS['clipBoard'] = true;
-        } elseif ($this->modTSconfig['properties']['enableClipBoard'] === 'deactivated') {
-            $this->MOD_SETTINGS['clipBoard'] = false;
-        } else {
-            if ($this->MOD_SETTINGS['clipBoard'] === null) {
-                $this->MOD_SETTINGS['clipBoard'] = true;
+        if (isset($this->modTSconfig['enableClipBoard'])) {
+            if ($this->modTSconfig['enableClipBoard'] === 'activated') {
+                $MOD_SETTINGS['clipBoard'] = true;
+            } elseif ($this->modTSconfig['enableClipBoard'] === 'deactivated') {
+                $MOD_SETTINGS['clipBoard'] = false;
             }
         }
+        if (!isset($MOD_SETTINGS['clipBoard'])) {
+            $MOD_SETTINGS['clipBoard'] = true;
+        }
+        $clipboard = $this->initializeClipboard($request, (bool)$MOD_SETTINGS['clipBoard']);
+        $enableListing = $access || ($this->id === 0 && $search_levels !== 0 && $search_field !== '');
 
         // Initialize the dblist object:
         $dblist = GeneralUtility::makeInstance(DatabaseRecordList::class);
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        $dblist->setModuleData($this->MOD_SETTINGS ?? []);
-        $dblist->script = (string)$uriBuilder->buildUriFromRoute('web_list');
-        $dblist->calcPerms = $calcPerms;
-        $dblist->thumbs = $backendUser->uc['thumbnailsByDefault'];
+        $dblist->setModuleData($MOD_SETTINGS ?? []);
+        $dblist->calcPerms = $this->pagePermissions;
         $dblist->returnUrl = $this->returnUrl;
-        $dblist->allFields = $this->MOD_SETTINGS['bigControlPanel'] || $this->table ? 1 : 0;
-        $dblist->showClipboard = 1;
-        $dblist->disableSingleTableView = $this->modTSconfig['properties']['disableSingleTableView'];
-        $dblist->listOnlyInSingleTableMode = $this->modTSconfig['properties']['listOnlyInSingleTableView'];
-        $dblist->hideTables = $this->modTSconfig['properties']['hideTables'];
-        $dblist->hideTranslations = $this->modTSconfig['properties']['hideTranslations'];
-        $dblist->tableTSconfigOverTCA = $this->modTSconfig['properties']['table.'];
-        $dblist->allowedNewTables = GeneralUtility::trimExplode(',', $this->modTSconfig['properties']['allowedNewTables'], true);
-        $dblist->deniedNewTables = GeneralUtility::trimExplode(',', $this->modTSconfig['properties']['deniedNewTables'], true);
-        $dblist->pageRow = $this->pageinfo;
-        $dblist->counter++;
-        $dblist->MOD_MENU = ['bigControlPanel' => '', 'clipBoard' => ''];
+        $dblist->showClipboardActions = true;
+        $dblist->disableSingleTableView = $this->modTSconfig['disableSingleTableView'] ?? false;
+        $dblist->listOnlyInSingleTableMode = $this->modTSconfig['listOnlyInSingleTableView'] ?? false;
+        $dblist->hideTables = $this->modTSconfig['hideTables'] ?? '';
+        $dblist->hideTranslations = $this->modTSconfig['hideTranslations'] ?? false;
+        $dblist->tableTSconfigOverTCA = $this->modTSconfig['table.'] ?? false;
+        $dblist->allowedNewTables = GeneralUtility::trimExplode(',', $this->modTSconfig['allowedNewTables'] ?? '', true);
+        $dblist->deniedNewTables = GeneralUtility::trimExplode(',', $this->modTSconfig['deniedNewTables'] ?? '', true);
+        $dblist->pageRow = $this->pageInfo;
         $dblist->modTSconfig = $this->modTSconfig;
-        $clickTitleMode = trim($this->modTSconfig['properties']['clickTitleMode']);
+        $dblist->setLanguagesAllowedForUser($this->siteLanguages);
+        $clickTitleMode = trim($this->modTSconfig['clickTitleMode'] ?? '');
         $dblist->clickTitleMode = $clickTitleMode === '' ? 'edit' : $clickTitleMode;
-        if (isset($this->modTSconfig['properties']['tableDisplayOrder.'])) {
+        if (isset($this->modTSconfig['tableDisplayOrder.'])) {
             $typoScriptService = GeneralUtility::makeInstance(TypoScriptService::class);
-            $dblist->setTableDisplayOrder($typoScriptService->convertTypoScriptArrayToPlainArray($this->modTSconfig['properties']['tableDisplayOrder.']));
+            $dblist->setTableDisplayOrder($typoScriptService->convertTypoScriptArrayToPlainArray($this->modTSconfig['tableDisplayOrder.']));
         }
-        // Clipboard is initialized:
-        // Start clipboard
-        $dblist->clipObj = GeneralUtility::makeInstance(Clipboard::class);
-        // Initialize - reads the clipboard content from the user session
-        $dblist->clipObj->initializeClipboard();
-        // Clipboard actions are handled:
-        // CB is the clipboard command array
-        $CB = GeneralUtility::_GET('CB');
-        if ($this->cmd === 'setCB') {
-            // CBH is all the fields selected for the clipboard, CBC is the checkbox fields which were checked.
-            // By merging we get a full array of checked/unchecked elements
-            // This is set to the 'el' array of the CB after being parsed so only the table in question is registered.
-            $CB['el'] = $dblist->clipObj->cleanUpCBC(array_merge(GeneralUtility::_POST('CBH'), (array)GeneralUtility::_POST('CBC')), $this->cmd_table);
-        }
-        if (!$this->MOD_SETTINGS['clipBoard']) {
-            // If the clipboard is NOT shown, set the pad to 'normal'.
-            $CB['setP'] = 'normal';
-        }
-        // Execute commands.
-        $dblist->clipObj->setCmd($CB);
-        // Clean up pad
-        $dblist->clipObj->cleanCurrent();
-        // Save the clipboard content
-        $dblist->clipObj->endClipboard();
-        // This flag will prevent the clipboard panel in being shown.
-        // It is set, if the clickmenu-layer is active AND the extended view is not enabled.
-        $dblist->dontShowClipControlPanels = ($dblist->clipObj->current === 'normal' && !$this->modTSconfig['properties']['showClipControlPanelsDespiteOfCMlayers']);
+
+        $dblist->clipObj = $clipboard;
         // If there is access to the page or root page is used for searching, then render the list contents and set up the document template object:
-        if ($access || ($this->id === 0 && $this->search_levels !== 0 && $this->search_field !== '')) {
+        $tableOutput = '';
+        if ($enableListing) {
             // Deleting records...:
             // Has not to do with the clipboard but is simply the delete action. The clipboard object is used to clean up the submitted entries to only the selected table.
-            if ($this->cmd === 'delete') {
-                $items = $dblist->clipObj->cleanUpCBC(GeneralUtility::_POST('CBC'), $this->cmd_table, 1);
+            if ($cmd === 'delete' && $request->getMethod() === 'POST') {
+                $items = $clipboard->cleanUpCBC((array)($parsedBody['CBC'] ?? []), (string)($parsedBody['cmd_table'] ?? ''), true);
                 if (!empty($items)) {
-                    $cmd = [];
+                    // Create data handler command array
+                    $dataHandlerCmd = [];
                     foreach ($items as $iK => $value) {
                         $iKParts = explode('|', (string)$iK);
-                        $cmd[$iKParts[0]][$iKParts[1]]['delete'] = 1;
+                        $dataHandlerCmd[$iKParts[0]][$iKParts[1]]['delete'] = 1;
                     }
                     $tce = GeneralUtility::makeInstance(DataHandler::class);
-                    $tce->start([], $cmd);
+                    $tce->start([], $dataHandlerCmd);
                     $tce->process_cmdmap();
-                    if (isset($cmd['pages'])) {
+                    if (isset($dataHandlerCmd['pages'])) {
                         BackendUtility::setUpdateSignal('updatePageTree');
                     }
                     $tce->printLogErrorMessages();
                 }
             }
             // Initialize the listing object, dblist, for rendering the list:
-            $dblist->start($this->id, $this->table, $this->pointer, $this->search_field, $this->search_levels, $this->showLimit);
+            $dblist->start($this->id, $table, $pointer, $search_field, $search_levels);
             $dblist->setDispFields();
             // Render the list of tables:
-            $dblist->generateList();
-            $listUrl = $dblist->listURL();
+            $tableOutput = $dblist->generateList();
 
             // Add JavaScript functions to the page:
-            $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ClipboardComponent');
-
-            $this->moduleTemplate->addJavaScriptCode(
-                'RecordListInlineJS',
-                '
-				function jumpExt(URL,anchor) {
-					console.warn(\'jumpExt() has been marked as deprecated. Consider using regular links instead.\');
-					var anc = anchor?anchor:"";
-					window.location.href = URL+(T3_THIS_LOCATION?"&returnUrl="+T3_THIS_LOCATION:"")+anc;
-					return false;
-				}
-				function jumpToUrl(URL) {
-					console.warn(\'jumpToUrl() has been marked as deprecated. Consider using regular links or window.location.href instead.\');
-					window.location.href = URL;
-					return false;
-				}
-
-				function setHighlight(id) {
-					top.fsMod.recentIds["web"] = id;
-					top.fsMod.navFrameHighlightedID["web"] = top.fsMod.currentBank + "_" + id; // For highlighting
-
-					if (top.nav_frame && top.nav_frame.refresh_nav) {
-						top.nav_frame.refresh_nav();
-					}
-				}
-				' . $this->moduleTemplate->redirectUrls($listUrl) . '
-				function editRecords(table,idList,addParams,CBflag) {
-					window.location.href="' . (string)$uriBuilder->buildUriFromRoute('record_edit', ['returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')]) . '&edit["+table+"]["+idList+"]=edit"+addParams;
-				}
-
-				if (top.fsMod) top.fsMod.recentIds["web"] = ' . (int)$this->id . ';
-			'
-            );
+            $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Element/ImmediateActionElement');
 
             // Setting up the context sensitive menu:
-            $this->moduleTemplate->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/ContextMenu');
+            $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ContextMenu');
         }
         // access
         // Begin to compile the whole page, starting out with page header:
         if (!$this->id) {
             $title = $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'];
         } else {
-            $title = $this->pageinfo['title'];
+            $title = $pageinfo['title'] ?? '';
         }
-        $this->body = $this->moduleTemplate->header($title);
+        $body = ImmediateActionElement::moduleStateUpdate('web', (int)$this->id);
+        $body .= $this->moduleTemplate->header($title, $this->isPageEditable());
 
         // Additional header content
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['recordlist/Modules/Recordlist/index.php']['drawHeaderHook'] ?? [] as $hook) {
-            $params = [
-                'request' => $request,
-            ];
-            $null = null;
-            $this->body .= GeneralUtility::callUserFunction($hook, $params, $null);
-        }
+        /** @var RenderAdditionalContentToRecordListEvent $additionalRecordListEvent */
+        $additionalRecordListEvent = $this->eventDispatcher->dispatch(new RenderAdditionalContentToRecordListEvent($request));
+        $body .= $additionalRecordListEvent->getAdditionalContentAbove();
+        $this->moduleTemplate->setTitle(
+            $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:mlang_tabs_tab'),
+            $title
+        );
 
-        $this->moduleTemplate->setTitle($title);
-
+        $beforeOutput = '';
         $output = '';
         // Show the selector to add page translations, but only when in "default" mode.
         // If not disabled via module TSconfig and the user is allowed, also show the page translations table.
-        if ($this->id && !$dblist->csvOutput && !$this->search_field && !$this->cmd && !$this->table) {
-            $output .= $this->languageSelector($this->id);
+        if ($this->id && !$search_field && !$cmd && !$table) {
+            $beforeOutput .= $this->languageSelector($request->getAttribute('normalizedParams')->getRequestUri());
             if ($this->showPageTranslations()) {
                 $pageTranslationsDatabaseRecordList = clone $dblist;
                 $pageTranslationsDatabaseRecordList->listOnlyInSingleTableMode = false;
                 $pageTranslationsDatabaseRecordList->disableSingleTableView = true;
                 $pageTranslationsDatabaseRecordList->deniedNewTables = ['pages'];
                 $pageTranslationsDatabaseRecordList->hideTranslations = '';
-                $pageTranslationsDatabaseRecordList->iLimit = $pageTranslationsDatabaseRecordList->itemsLimitPerTable;
                 $pageTranslationsDatabaseRecordList->setLanguagesAllowedForUser($this->siteLanguages);
                 $pageTranslationsDatabaseRecordList->showOnlyTranslatedRecords(true);
                 $output .= $pageTranslationsDatabaseRecordList->getTable('pages', $this->id);
             }
         }
 
-        if (!empty($dblist->HTMLcode)) {
-            $output .= $dblist->HTMLcode;
+        // search box toolbar
+        if (!($this->modTSconfig['disableSearchBox'] ?? false) && ($tableOutput || !empty($search_field))) {
+            $beforeOutput .= $this->renderSearchBox($dblist, $search_field, $search_levels);
+        }
+
+        if (!empty($tableOutput)) {
+            $output .= $tableOutput;
         } else {
-            if (isset($this->table, $GLOBALS['TCA'][$this->table]['ctrl']['title'])) {
-                if (strpos($GLOBALS['TCA'][$this->table]['ctrl']['title'], 'LLL:') === 0) {
-                    $ll = sprintf($lang->getLL('noRecordsOfTypeOnThisPage'), $lang->sL($GLOBALS['TCA'][$this->table]['ctrl']['title']));
+            if (isset($GLOBALS['TCA'][$table]['ctrl']['title'])) {
+                if (strpos($GLOBALS['TCA'][$table]['ctrl']['title'], 'LLL:') === 0) {
+                    $ll = sprintf($lang->getLL('noRecordsOfTypeOnThisPage'), $lang->sL($GLOBALS['TCA'][$table]['ctrl']['title']));
                 } else {
-                    $ll = sprintf($lang->getLL('noRecordsOfTypeOnThisPage'), $GLOBALS['TCA'][$this->table]['ctrl']['title']);
+                    $ll = sprintf($lang->getLL('noRecordsOfTypeOnThisPage'), $GLOBALS['TCA'][$table]['ctrl']['title']);
                 }
             } else {
                 $ll = $lang->getLL('noRecordsOnThisPage');
@@ -445,115 +291,268 @@ class RecordListController
                 FlashMessage::INFO
             );
             unset($ll);
-            /** @var \TYPO3\CMS\Core\Messaging\FlashMessageService $flashMessageService */
             $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
-            /** @var \TYPO3\CMS\Core\Messaging\FlashMessageQueue $defaultFlashMessageQueue */
             $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
             $defaultFlashMessageQueue->enqueue($flashMessage);
         }
 
-        $this->body .= '<form action="' . htmlspecialchars($dblist->listURL()) . '" method="post" name="dblistForm">';
-        $this->body .= $output;
-        $this->body .= '<input type="hidden" name="cmd_table" /><input type="hidden" name="cmd" /></form>';
-        // If a listing was produced, create the page footer with search form etc:
-        if ($dblist->HTMLcode) {
-            // Making field select box (when extended view for a single table is enabled):
-            if ($dblist->table) {
-                $this->body .= $dblist->fieldSelectBox($dblist->table);
-            }
-            // Adding checkbox options for extended listing and clipboard display:
-            $this->body .= '
-
-					<!--
-						Listing options for extended view and clipboard view
-					-->
-					<div class="typo3-listOptions">
+        if ($beforeOutput) {
+            $body .= '<div class="row">' . $beforeOutput . '</div>';
+        }
+        $body .= $output;
+        // If a listing was produced, create the page footer
+        if ($tableOutput) {
+            // Adding checkbox option for clipboard display
+            $body .= '
+					<div class="mb-3">
 						<form action="" method="post">';
 
-            // Add "display bigControlPanel" checkbox:
-            if ($this->modTSconfig['properties']['enableDisplayBigControlPanel'] === 'selectable') {
-                $this->body .= '<div class="checkbox">' .
-                    '<label for="checkLargeControl">' .
-                    BackendUtility::getFuncCheck($this->id, 'SET[bigControlPanel]', $this->MOD_SETTINGS['bigControlPanel'] ?? '', '', $this->table ? '&table=' . $this->table : '', 'id="checkLargeControl"') .
-                    BackendUtility::wrapInHelp('xMOD_csh_corebe', 'list_options', htmlspecialchars($lang->getLL('largeControl'))) .
+            // Add "clipboard" checkbox:
+            if (($this->modTSconfig['enableClipBoard'] ?? '') === 'selectable') {
+                $body .= '<div class="form-check form-switch">' .
+                    BackendUtility::getFuncCheck($this->id, 'SET[clipBoard]', ($MOD_SETTINGS['clipBoard'] ?? ''), '', $table ? '&table=' . $table : '', 'id="checkShowClipBoard"') .
+                    '<label class="form-check-label" for="checkShowClipBoard">' .
+                    BackendUtility::wrapInHelp('xMOD_csh_corebe', 'list_options', htmlspecialchars($lang->getLL('showClipBoard'))) .
                     '</label>' .
                     '</div>';
             }
 
-            // Add "clipboard" checkbox:
-            if ($this->modTSconfig['properties']['enableClipBoard'] === 'selectable') {
-                if ($dblist->showClipboard) {
-                    $this->body .= '<div class="checkbox">' .
-                        '<label for="checkShowClipBoard">' .
-                        BackendUtility::getFuncCheck($this->id, 'SET[clipBoard]', $this->MOD_SETTINGS['clipBoard'] ?? '', '', $this->table ? '&table=' . $this->table : '', 'id="checkShowClipBoard"') .
-                        BackendUtility::wrapInHelp('xMOD_csh_corebe', 'list_options', htmlspecialchars($lang->getLL('showClipBoard'))) .
-                        '</label>' .
-                        '</div>';
-                }
-            }
-
-            $this->body .= '
+            $body .= '
 						</form>
 					</div>';
         }
         // Printing clipboard if enabled
-        if ($this->MOD_SETTINGS['clipBoard'] && $dblist->showClipboard && ($dblist->HTMLcode || $dblist->clipObj->hasElements())) {
-            $this->body .= '<div class="db_list-dashboard">' . $dblist->clipObj->printClipboard() . '</div>';
+        if ($MOD_SETTINGS['clipBoard'] && ($tableOutput || $clipboard->hasElements())) {
+            $body .= '<typo3-backend-clipboard-panel return-url="' . htmlspecialchars($dblist->listURL()) . '"></typo3-backend-clipboard-panel>';
         }
         // Additional footer content
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['recordlist/Modules/Recordlist/index.php']['drawFooterHook'] ?? [] as $hook) {
-            $params = [
-                'request' => $request,
-            ];
-            $null = null;
-            $this->body .= GeneralUtility::callUserFunction($hook, $params, $null);
-        }
+        $body .= $additionalRecordListEvent->getAdditionalContentBelow();
         // Setting up the buttons for docheader
-        $dblist->getDocHeaderButtons($this->moduleTemplate);
-        // search box toolbar
-        $content = '';
-        if (!($this->modTSconfig['properties']['disableSearchBox'] ?? false) && ($dblist->HTMLcode || !empty($dblist->searchString))) {
-            $content .= $dblist->getSearchBox();
-            $this->moduleTemplate->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/ToggleSearchToolbox');
+        $this->getDocHeaderButtons(
+            $clipboard,
+            $queryParams,
+            $table,
+            $dblist->listURL(),
+            $MOD_SETTINGS
+        );
 
-            $searchButton = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar()->makeLinkButton();
-            $searchButton
-                ->setHref('#')
-                ->setClasses('t3js-toggle-search-toolbox')
-                ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.searchIcon'))
-                ->setIcon($this->iconFactory->getIcon('actions-search', Icon::SIZE_SMALL));
-            $this->moduleTemplate->getDocHeaderComponent()->getButtonBar()->addButton(
-                $searchButton,
-                ButtonBar::BUTTON_POSITION_LEFT,
-                90
-            );
+        if ($pageinfo) {
+            $this->moduleTemplate->getDocHeaderComponent()->setMetaInformation($pageinfo);
         }
 
-        if ($this->pageinfo) {
-            $this->moduleTemplate->getDocHeaderComponent()->setMetaInformation($this->pageinfo);
-        }
-
-        // Build the <body> for the module
-        $content .= $this->body;
-        return $content;
+        $this->moduleTemplate->setContent($body);
+        return $this->htmlResponse($this->moduleTemplate->renderContent());
     }
 
     /**
-     * Injects the request object for the current request or subrequest
-     * Simply calls main() and init() and outputs the content
+     * Processing incoming data and configures the clipboard.
      *
-     * @param ServerRequestInterface $request the current request
-     * @return ResponseInterface the response with the content
+     * @param ServerRequestInterface $request
+     * @param bool $isClipboardShown
+     * @return Clipboard
      */
-    public function mainAction(ServerRequestInterface $request): ResponseInterface
+    protected function initializeClipboard(ServerRequestInterface $request, bool $isClipboardShown): Clipboard
     {
-        $site = $request->getAttribute('site');
-        $this->siteLanguages = $site->getAvailableLanguages($this->getBackendUserAuthentication(), false, (int)$this->id);
-        BackendUtility::lockRecords();
-        $this->init($request);
-        $content =  $this->main($request);
-        $this->moduleTemplate->setContent($content);
-        return new HtmlResponse($this->moduleTemplate->renderContent());
+        $clipboard = GeneralUtility::makeInstance(Clipboard::class);
+        $cmd = (string)($request->getParsedBody()['cmd'] ?? $request->getQueryParams()['cmd'] ?? '');
+        // Initialize - reads the clipboard content from the user session
+        $clipboard->initializeClipboard($request);
+        // Clipboard actions are handled:
+        // CB is the clipboard command array
+        $CB = array_replace_recursive($request->getQueryParams()['CB'] ?? [], $request->getParsedBody()['CB'] ?? []);
+        if ($cmd === 'copyMarked' || $cmd === 'removeMarked') {
+            // Get CBC from request, and map the element values (true => copy, false => remove)
+            $CBC = array_map(static fn() => ($cmd === 'copyMarked'), (array)($request->getParsedBody()['CBC'] ?? []));
+            $cmd_table = (string)($request->getParsedBody()['cmd_table'] ?? $request->getQueryParams()['cmd_table'] ?? '');
+            // Cleanup CBC
+            $CB['el'] = $clipboard->cleanUpCBC($CBC, $cmd_table);
+        }
+        if (!$isClipboardShown) {
+            // If the clipboard is NOT shown, set the pad to 'normal'.
+            $CB['setP'] = 'normal';
+        }
+        // Execute commands.
+        $clipboard->setCmd($CB);
+        // Clean up pad
+        $clipboard->cleanCurrent();
+        // Save the clipboard content
+        $clipboard->endClipboard();
+        return $clipboard;
+    }
+
+    protected function renderSearchBox(DatabaseRecordList $dblist, string $searchWord, int $searchLevels): string
+    {
+        $searchBoxVisible = !empty($dblist->searchString);
+        $searchBox = GeneralUtility::makeInstance(RecordSearchBoxComponent::class)
+            ->setAllowedSearchLevels((array)($this->modTSconfig['searchLevel.']['items.'] ?? []))
+            ->setSearchWord($searchWord)
+            ->setSearchLevel($searchLevels)
+            ->render($dblist->listURL('', '-1', 'pointer,search_field'));
+
+        $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
+        $searchButton = $buttonBar->makeLinkButton();
+        $searchButton
+            ->setHref('#')
+            ->setClasses('t3js-toggle-search-toolbox')
+            ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.searchIcon'))
+            ->setIcon($this->iconFactory->getIcon('actions-search', Icon::SIZE_SMALL));
+        $buttonBar->addButton(
+            $searchButton,
+            ButtonBar::BUTTON_POSITION_LEFT,
+            90
+        );
+        return '<div class="col-6" style="' . ($searchBoxVisible ?: 'display: none') . '" id="db_list-searchbox-toolbar">' . $searchBox . '</div>';
+    }
+
+    /**
+     * Create the panel of buttons for submitting the form or otherwise perform
+     * operations.
+     *
+     * @param Clipboard $clipboard
+     * @param array $queryParams
+     * @param string $table
+     * @param string $listUrl
+     * @param array $moduleSettings
+     */
+    protected function getDocHeaderButtons(Clipboard $clipboard, array $queryParams, string $table, string $listUrl, array $moduleSettings): void
+    {
+        $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
+        $backendUser = $this->getBackendUserAuthentication();
+        $lang = $this->getLanguageService();
+        // CSH
+        if (!$this->id) {
+            $fieldName = 'list_module_root';
+        } else {
+            $fieldName = 'list_module';
+        }
+        $cshButton = $buttonBar->makeHelpButton()
+            ->setModuleName('xMOD_csh_corebe')
+            ->setFieldName($fieldName);
+        $buttonBar->addButton($cshButton);
+        // New record on pages that are not locked by editlock
+        if (!($this->modTSconfig['noCreateRecordsLink'] ?? false) && $this->editLockPermissions()) {
+            $newRecordButton = $buttonBar->makeLinkButton()
+                ->setHref((string)$this->uriBuilder->buildUriFromRoute('db_new', ['id' => $this->id, 'returnUrl' => $listUrl]))
+                ->setTitle($lang->getLL('newRecordGeneral'))
+                ->setIcon($this->iconFactory->getIcon('actions-add', Icon::SIZE_SMALL));
+            $buttonBar->addButton($newRecordButton, ButtonBar::BUTTON_POSITION_LEFT, 10);
+        }
+
+        if ($this->id !== 0) {
+            if ($this->canCreatePreviewLink()) {
+                $previewDataAttributes = PreviewUriBuilder::create((int)$this->id)
+                    ->withRootLine(BackendUtility::BEgetRootLine($this->id))
+                    ->buildDispatcherDataAttributes();
+                $viewButton = $buttonBar->makeLinkButton()
+                    ->setHref('#')
+                    ->setDataAttributes($previewDataAttributes ?? [])
+                    ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage'))
+                    ->setIcon($this->iconFactory->getIcon('actions-view-page', Icon::SIZE_SMALL));
+                $buttonBar->addButton($viewButton, ButtonBar::BUTTON_POSITION_LEFT, 20);
+            }
+            // If edit permissions are set, see
+            // \TYPO3\CMS\Core\Authentication\BackendUserAuthentication
+            if ($this->isPageEditable()) {
+                // Edit
+                $editLink = $this->uriBuilder->buildUriFromRoute('record_edit', [
+                    'edit' => [
+                        'pages' => [
+                            $this->id => 'edit',
+                        ],
+                    ],
+                    'returnUrl' => $listUrl,
+                ]);
+                $editButton = $buttonBar->makeLinkButton()
+                    ->setHref($editLink)
+                    ->setTitle($lang->getLL('editPage'))
+                    ->setIcon($this->iconFactory->getIcon('actions-page-open', Icon::SIZE_SMALL));
+                $buttonBar->addButton($editButton, ButtonBar::BUTTON_POSITION_LEFT, 20);
+            }
+        }
+
+        // Paste
+        if (($this->pagePermissions->createPagePermissionIsGranted() || $this->pagePermissions->editContentPermissionIsGranted()) && $this->editLockPermissions()) {
+            $elFromTable = $clipboard->elFromTable();
+            if (!empty($elFromTable)) {
+                $confirmMessage = $clipboard->confirmMsgText('pages', $this->pageInfo, 'into', $elFromTable);
+                $pasteButton = $buttonBar->makeLinkButton()
+                    ->setHref($clipboard->pasteUrl('', $this->id))
+                    ->setTitle($lang->getLL('clip_paste'))
+                    ->setClasses('t3js-modal-trigger')
+                    ->setDataAttributes([
+                        'severity' => 'warning',
+                        'bs-content' => $confirmMessage,
+                        'title' => $lang->getLL('clip_paste'),
+                    ])
+                    ->setIcon($this->iconFactory->getIcon('actions-document-paste-into', Icon::SIZE_SMALL));
+                $buttonBar->addButton($pasteButton, ButtonBar::BUTTON_POSITION_LEFT, 40);
+            }
+        }
+        // Cache
+        if ($this->id !== 0) {
+            $clearCacheButton = $buttonBar->makeLinkButton()
+                ->setHref('#')
+                ->setDataAttributes(['id' => $this->id])
+                ->setClasses('t3js-clear-page-cache')
+                ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.clear_cache'))
+                ->setIcon($this->iconFactory->getIcon('actions-system-cache-clear', Icon::SIZE_SMALL));
+            $buttonBar->addButton($clearCacheButton, ButtonBar::BUTTON_POSITION_RIGHT);
+        }
+        if ($table && (!isset($this->modTSconfig['noExportRecordsLinks'])
+                || (isset($this->modTSconfig['noExportRecordsLinks'])
+                    && !$this->modTSconfig['noExportRecordsLinks']))
+        ) {
+            // Export
+            if (ExtensionManagementUtility::isLoaded('impexp')) {
+                $url = (string)$this->uriBuilder->buildUriFromRoute('tx_impexp_export', ['tx_impexp' => ['list' => [$table . ':' . $this->id]]]);
+                $exportButton = $buttonBar->makeLinkButton()
+                    ->setHref($url)
+                    ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:rm.export'))
+                    ->setIcon($this->iconFactory->getIcon('actions-document-export-t3d', Icon::SIZE_SMALL))
+                    ->setShowLabelText(true);
+                $buttonBar->addButton($exportButton, ButtonBar::BUTTON_POSITION_LEFT, 40);
+            }
+        }
+        // Reload
+        $reloadButton = $buttonBar->makeLinkButton()
+            ->setHref($listUrl)
+            ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.reload'))
+            ->setIcon($this->iconFactory->getIcon('actions-refresh', Icon::SIZE_SMALL));
+        $buttonBar->addButton($reloadButton, ButtonBar::BUTTON_POSITION_RIGHT);
+
+        // Shortcut
+        $shortCutButton = $buttonBar->makeShortcutButton()->setRouteIdentifier('web_list');
+        $arguments = [
+            'id' => $this->id,
+        ];
+        $potentialArguments = [
+            'pointer',
+            'table',
+            'search_field',
+            'search_levels',
+            'sortField',
+            'sortRev',
+        ];
+        foreach ($potentialArguments as $argument) {
+            if (!empty($queryParams[$argument])) {
+                $arguments[$argument] = $queryParams[$argument];
+            }
+        }
+        foreach ($moduleSettings as $moduleSettingKey => $moduleSettingValue) {
+            $arguments['GET'][$moduleSettingKey] = $moduleSettingValue;
+        }
+        $shortCutButton->setArguments($arguments);
+        $shortCutButton->setDisplayName($this->getShortcutTitle($arguments));
+        $buttonBar->addButton($shortCutButton, ButtonBar::BUTTON_POSITION_RIGHT);
+
+        // Back
+        if ($this->returnUrl) {
+            $backButton = $buttonBar->makeLinkButton()
+                ->setHref($this->returnUrl)
+                ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.goBack'))
+                ->setIcon($this->iconFactory->getIcon('actions-view-go-back', Icon::SIZE_SMALL));
+            $buttonBar->addButton($backButton, ButtonBar::BUTTON_POSITION_LEFT);
+        }
     }
 
     /**
@@ -561,10 +560,11 @@ class RecordListController
      * Displays only languages which are not yet present for the current page and
      * that are not disabled with page TS.
      *
-     * @param int $id Page id for which to create a new translation record of pages
+     * @param string $requestUri
      * @return string HTML <select> element (if there were items for the box anyways...)
+     * @throws \TYPO3\CMS\Backend\Routing\Exception\RouteNotFoundException
      */
-    protected function languageSelector(int $id): string
+    protected function languageSelector(string $requestUri): string
     {
         if (!$this->getBackendUserAuthentication()->check('tables_modify', 'pages')) {
             return '';
@@ -588,11 +588,11 @@ class RecordListController
             ->where(
                 $queryBuilder->expr()->eq(
                     $localizationParentField,
-                    $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)
                 )
             )
-            ->execute();
-        while ($pageTranslation = $statement->fetch()) {
+            ->executeQuery();
+        while ($pageTranslation = $statement->fetchAssociative()) {
             unset($availableTranslations[(int)$pageTranslation[$languageField]]);
         }
         // If any languages are left, make selector:
@@ -603,26 +603,81 @@ class RecordListController
                 // which redirects to FormEngine (record_edit)
                 // which, when finished editing should return back to the current page (returnUrl)
                 $parameters = [
-                    'justLocalized' => 'pages:' . $id . ':' . $languageUid,
-                    'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                    'justLocalized' => 'pages:' . $this->id . ':' . $languageUid,
+                    'returnUrl' => $requestUri,
                 ];
-                $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-                $redirectUrl = (string)$uriBuilder->buildUriFromRoute('record_edit', $parameters);
-                $targetUrl = BackendUtility::getLinkToDataHandlerAction(
-                    '&cmd[pages][' . $id . '][localize]=' . $languageUid,
-                    $redirectUrl
-                );
-
+                $redirectUrl = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $parameters);
+                $params = [];
+                $params['redirect'] = $redirectUrl;
+                $params['cmd']['pages'][$this->id]['localize'] = $languageUid;
+                $targetUrl = (string)$this->uriBuilder->buildUriFromRoute('tce_db', $params);
                 $output .= '<option value="' . htmlspecialchars($targetUrl) . '">' . htmlspecialchars($languageTitle) . '</option>';
             }
 
-            return '<div class="form-inline form-inline-spaced">'
-                . '<div class="form-group">'
-                . '<select class="form-control input-sm" name="createNewLanguage" data-global-event="change" data-action-navigate="$value">'
+            return '<div class="col-auto">'
+                . '<select class="form-select" name="createNewLanguage" data-global-event="change" data-action-navigate="$value">'
                 . $output
-                . '</select></div></div>';
+                . '</select></div>';
         }
         return '';
+    }
+
+    /**
+     * Returns the configuration of mod.web_list.noViewWithDokTypes or the
+     * default value 254 (Sys Folders) and 255 (Recycler), if not set.
+     */
+    protected function canCreatePreviewLink(): bool
+    {
+        if (isset($this->modTSconfig['noViewWithDokTypes'])) {
+            $noViewDokTypes = GeneralUtility::trimExplode(',', $this->modTSconfig['noViewWithDokTypes'], true);
+        } else {
+            $noViewDokTypes = [
+                PageRepository::DOKTYPE_SYSFOLDER,
+                PageRepository::DOKTYPE_RECYCLER,
+            ];
+        }
+
+        return !in_array($this->pageInfo['doktype'] ?? 0, $noViewDokTypes);
+    }
+
+    /**
+     * Check whether or not the current backend user is an admin or the current page is
+     * locked by editlock.
+     *
+     * @return bool
+     */
+    protected function editLockPermissions(): bool
+    {
+        return $this->getBackendUserAuthentication()->isAdmin() || !($this->pageInfo['editlock'] ?? false);
+    }
+
+    /**
+     * Returns the shortcut title for the current page
+     *
+     * @param array $arguments
+     * @return string
+     */
+    protected function getShortcutTitle(array $arguments): string
+    {
+        $pageTitle = '';
+        $tableTitle = '';
+        $languageService = $this->getLanguageService();
+
+        if (isset($arguments['table'])) {
+            $tableTitle = ': ' . (isset($GLOBALS['TCA'][$arguments['table']]['ctrl']['title']) ? $languageService->sL($GLOBALS['TCA'][$arguments['table']]['ctrl']['title']) : $arguments['table']);
+        }
+
+        if ($this->pageInfo !== []) {
+            $pageTitle = BackendUtility::getRecordTitle('pages', $this->pageInfo);
+        }
+
+        return trim(sprintf(
+            $languageService->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang.xlf:shortcut.title'),
+            $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:mlang_tabs_tab'),
+            $tableTitle,
+            $pageTitle,
+            $this->id
+        ));
     }
 
     protected function showPageTranslations(): bool
@@ -631,22 +686,22 @@ class RecordListController
             return false;
         }
 
-        if (isset($this->modTSconfig['properties']['table.']['pages.']['hideTable'])) {
-            return !$this->modTSconfig['properties']['table.']['pages.']['hideTable'];
+        if (isset($this->modTSconfig['table.']['pages.']['hideTable'])) {
+            return !$this->modTSconfig['table.']['pages.']['hideTable'];
         }
 
-        $hideTables = $this->modTSconfig['properties']['hideTables'] ?? '';
+        $hideTables = $this->modTSconfig['hideTables'] ?? '';
         return !($GLOBALS['TCA']['pages']['ctrl']['hideTable'] ?? false)
             && $hideTables !== '*'
             && !in_array('pages', GeneralUtility::trimExplode(',', $hideTables), true);
     }
 
-    /**
-     * @return ModuleTemplate
-     */
-    protected function getModuleTemplate(): ModuleTemplate
+    protected function htmlResponse(string $html): ResponseInterface
     {
-        return $this->moduleTemplate;
+        $response = $this->responseFactory->createResponse()
+            ->withHeader('Content-Type', 'text/html; charset=utf-8');
+        $response->getBody()->write($html);
+        return $response;
     }
 
     /**
@@ -666,13 +721,27 @@ class RecordListController
     }
 
     /**
-     * @return PageRenderer
+     * Check if page can be edited by current user
+     *
+     * @return bool
      */
-    protected function getPageRenderer(): PageRenderer
+    protected function isPageEditable(): bool
     {
-        if ($this->pageRenderer === null) {
-            $this->pageRenderer = GeneralUtility::makeInstance(PageRenderer::class);
+        if ($GLOBALS['TCA']['pages']['ctrl']['readOnly'] ?? false) {
+            return false;
         }
-        return $this->pageRenderer;
+        $backendUser = $this->getBackendUserAuthentication();
+        if ($backendUser->isAdmin()) {
+            return true;
+        }
+        if ($GLOBALS['TCA']['pages']['ctrl']['adminOnly'] ?? false) {
+            return false;
+        }
+
+        return $this->pageInfo !== []
+            && $this->editLockPermissions()
+            && $this->pagePermissions->editPagePermissionIsGranted()
+            && $backendUser->checkLanguageAccess(0)
+            && $backendUser->check('tables_modify', 'pages');
     }
 }

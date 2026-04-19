@@ -10,30 +10,18 @@ services:
   TYPO3\CMS\Core\DependencyInjection\EnvVarProcessor:
     tags: ['container.env_var_processor']
 
-  TYPO3\CMS\Core\Command\DumpAutoloadCommand:
-    tags:
-      - name: 'console.command'
-        command: 'dumpautoload'
-        schedulable: false
-      - name: 'console.command'
-        command: 'extensionmanager:extension:dumpclassloadinginformation'
-        alias: true
-        schedulable: false
-      - name: 'console.command'
-        command: 'extension:dumpclassloadinginformation'
-        alias: true
-        schedulable: false
-
   TYPO3\CMS\Core\Command\ExtensionListCommand:
     tags:
       - name: 'console.command'
         command: 'extension:list'
+        description: 'Shows the list of extensions available to the system'
         schedulable: false
 
   TYPO3\CMS\Core\Command\SendEmailCommand:
     tags:
       - name: 'console.command'
         command: 'mailer:spool:send'
+        description: 'Sends emails from the spool'
       - name: 'console.command'
         command: 'swiftmailer:spool:send'
         alias: true
@@ -44,16 +32,19 @@ services:
     tags:
       - name: 'console.command'
         command: 'site:list'
+        description: 'Shows the list of sites available to the system'
         schedulable: false
 
   TYPO3\CMS\Core\Command\SiteShowCommand:
     tags:
       - name: 'console.command'
         command: 'site:show'
+        description: 'Shows the configuration of the specified site'
         schedulable: false
 
   TYPO3\CMS\Core\Configuration\SiteConfiguration:
     arguments:
+      $coreCache: '@cache.core'
       $configPath: "%env(TYPO3:configPath)%/sites"
 
   TYPO3\CMS\Core\Package\UnitTestPackageManager:
@@ -77,217 +68,58 @@ services:
   TYPO3\CMS\Core\Controller\FileDumpController:
     public: true
 
+  TYPO3\CMS\Core\Localization\TcaSystemLanguageCollector:
+    public: true
+
+  TYPO3\CMS\Core\Authentication\Mfa\MfaProviderRegistry:
+    public: true
+
+  TYPO3\CMS\Core\RateLimiter\Storage\CachingFrameworkStorage:
+    public: true
+
+  TYPO3\CMS\Core\Authentication\Mfa\Provider\TotpProvider:
+    tags:
+      - name: mfa.provider
+        identifier: 'totp'
+        title: 'LLL:EXT:core/Resources/Private/Language/locallang_mfa_provider.xlf:totp.title'
+        description: 'LLL:EXT:core/Resources/Private/Language/locallang_mfa_provider.xlf:totp.description'
+        setupInstructions: 'LLL:EXT:core/Resources/Private/Language/locallang_mfa_provider.xlf:totp.setupInstructions'
+        icon: 'actions-qrcode'
+        defaultProviderAllowed: true
+        before: 'recovery-codes'
+
+  TYPO3\CMS\Core\Authentication\Mfa\Provider\RecoveryCodesProvider:
+    tags:
+      - name: mfa.provider
+        identifier: 'recovery-codes'
+        title: 'LLL:EXT:core/Resources/Private/Language/locallang_mfa_provider.xlf:recoveryCodes.title'
+        description: 'LLL:EXT:core/Resources/Private/Language/locallang_mfa_provider.xlf:recoveryCodes.description'
+        setupInstructions: 'LLL:EXT:core/Resources/Private/Language/locallang_mfa_provider.xlf:recoveryCodes.setupInstructions'
+        icon: 'content-text-columns'
+        defaultProviderAllowed: false
+        after: 'totp'
+
   TYPO3\CMS\Core\Core\ClassLoadingInformation:
     public: false
     tags:
       - name: event.listener
         identifier: 'non-composer-class-loader'
         method: 'updateClassLoadingInformationAfterPackageActivation'
-        event: TYPO3\CMS\Core\Package\Event\AfterPackageActivationEvent
       - name: event.listener
         identifier: 'non-composer-class-loader'
         method: 'updateClassLoadingInformationAfterPackageDeactivation'
-        event: TYPO3\CMS\Core\Package\Event\AfterPackageDeactivationEvent
 
   TYPO3\CMS\Core\Tree\TableConfiguration\DatabaseTreeDataProvider:
     shared: false
     public: true
 
-  # EventListeners
-  TYPO3\CMS\Core\Compatibility\SlotReplacement:
-    tags:
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onFileIndexRepositoryRecordCreated'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileAddedToIndexEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onFileIndexRepositoryRecordDeleted'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileRemovedFromIndexEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onFileIndexRepositoryRecordMarkedAsMissing'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileMarkedAsMissingEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onFileIndexRepositoryRecordUpdated'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileUpdatedInIndexEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onFileProcessingServiceEmitPostFileProcessSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileProcessingEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onFileProcessingServiceEmitPreFileProcessSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFileProcessingEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onMetaDataRepositoryRecordCreated'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileMetaDataCreatedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onMetaDataRepositoryRecordDeleted'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileMetaDataDeletedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onMetaDataRepositoryRecordPostRetrieval'
-        event: TYPO3\CMS\Core\Resource\Event\EnrichFileMetaDataEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onMetaDataRepositoryRecordUpdated'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileMetaDataUpdatedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceFactoryPostProcessStorage'
-        event: TYPO3\CMS\Core\Resource\Event\AfterResourceStorageInitializationEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceFactoryPreProcessStorage'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeResourceStorageInitializationEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFileAddSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileAddedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFileCopySignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileCopiedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFileCreateSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileCreatedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFileDeleteSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileDeletedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFileMoveSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileMovedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFileRenameSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileRenamedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFileReplaceSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileReplacedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFileSetContentsSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileContentsSetEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFolderAddSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFolderAddedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFolderCopySignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFolderCopiedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFolderDeleteSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFolderDeletedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFolderMoveSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFolderMovedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPostFolderRenameSignal'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFolderRenamedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFileAddSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFileAddedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFileCopySignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFileCopiedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFileCreateSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFileCreatedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFileDeleteSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFileDeletedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFileMoveSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFileMovedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFileRenameSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFileRenamedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFileReplaceSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFileReplacedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFileSetContentsSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFileContentsSetEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFolderAddSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFolderAddedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFolderCopySignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFolderCopiedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFolderDeleteSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFolderDeletedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFolderMoveSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFolderMovedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreFolderRenameSignal'
-        event: TYPO3\CMS\Core\Resource\Event\BeforeFolderRenamedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitPreGeneratePublicUrlSignal'
-        event: TYPO3\CMS\Core\Resource\Event\GeneratePublicUrlForResourceEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onResourceStorageEmitSanitizeFileNameSignal'
-        event: TYPO3\CMS\Core\Resource\Event\SanitizeFileNameEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onReferenceIndexShouldExcludeTableFromReferenceIndexSignal'
-        event: TYPO3\CMS\Core\DataHandling\Event\IsTableExcludedFromReferenceIndexEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onSoftReferenceIndexSetTypoLinkPartsElementSignal'
-        event: TYPO3\CMS\Core\DataHandling\Event\AppendLinkHandlerElementsEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onIconFactoryEmitBuildIconForResourceSignal'
-        event: TYPO3\CMS\Core\Imaging\Event\ModifyIconForResourcePropertiesEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onExtensionManagementUtilityTcaIsBeingBuilt'
-        event: TYPO3\CMS\Core\Configuration\Event\AfterTcaCompilationEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onSqlReaderEmitTablesDefinitionIsBeingBuiltSignal'
-        event: TYPO3\CMS\Core\Database\Event\AlterTableDefinitionStatementsEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'onDatabaseTreeDataProviderEmitPostProcessTreeDataSignal'
-        event: TYPO3\CMS\Core\Tree\Event\ModifyTreeDataEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'packagesMayHaveChanged'
-        event: TYPO3\CMS\Core\Package\Event\PackagesMayHaveChangedEvent
-      - name: event.listener
-        identifier: 'legacy-slot'
-        method: 'postInitializeMailer'
-        event: TYPO3\CMS\Core\Mail\Event\AfterMailerInitializationEvent
+  TYPO3\CMS\Core\Authentication\GroupResolver:
+    shared: false
+    public: true
+
+  TYPO3\CMS\Core\RateLimiter\RateLimiterFactory:
+    shared: false
+    public: true
 
   # FAL security checks for backend users
   TYPO3\CMS\Core\Resource\Security\StoragePermissionsAspect:
@@ -295,30 +127,94 @@ services:
       - name: event.listener
         identifier: 'backend-user-permissions'
         method: 'addUserPermissionsToStorage'
-        event: TYPO3\CMS\Core\Resource\Event\AfterResourceStorageInitializationEvent
 
   TYPO3\CMS\Core\Cache\DatabaseSchemaService:
     tags:
       - name: event.listener
         identifier: 'caching-framework'
         method: 'addCachingFrameworkDatabaseSchema'
-        event: TYPO3\CMS\Core\Database\Event\AlterTableDefinitionStatementsEvent
 
   TYPO3\CMS\Core\Category\CategoryRegistry:
     tags:
       - name: event.listener
         identifier: 'category-registry'
         method: 'addCategoryDatabaseSchema'
-        event: TYPO3\CMS\Core\Database\Event\AlterTableDefinitionStatementsEvent
+
+  # Soft Reference Parsers
+  TYPO3\CMS\Core\DataHandling\SoftReference\SubstituteSoftReferenceParser:
+    tags:
+      - name: softreference.parser
+        parserKey: substitute
+
+  TYPO3\CMS\Core\DataHandling\SoftReference\NotifySoftReferenceParser:
+    tags:
+      - name: softreference.parser
+        parserKey: notify
+
+  TYPO3\CMS\Core\DataHandling\SoftReference\TypolinkSoftReferenceParser:
+    tags:
+      - name: softreference.parser
+        parserKey: typolink
+
+  TYPO3\CMS\Core\DataHandling\SoftReference\TypolinkTagSoftReferenceParser:
+    tags:
+      - name: softreference.parser
+        parserKey: typolink_tag
+
+  TYPO3\CMS\Core\DataHandling\SoftReference\ExtensionPathSoftReferenceParser:
+    tags:
+      - name: softreference.parser
+        parserKey: ext_fileref
+
+  TYPO3\CMS\Core\DataHandling\SoftReference\EmailSoftReferenceParser:
+    tags:
+      - name: softreference.parser
+        parserKey: email
+
+  TYPO3\CMS\Core\DataHandling\SoftReference\UrlSoftReferenceParser:
+    tags:
+      - name: softreference.parser
+        parserKey: url
+
+  TYPO3\CMS\Core\DataHandling\SoftReference\SoftReferenceParserFactory:
+    public: true
+    arguments:
+      $runtimeCache: '@cache.runtime'
+
+  TYPO3\CMS\Core\Core\Event\WarmupBaseTcaCache:
+    public: true
+    arguments:
+      $coreCache: '@cache.core'
 
   # @internal
-  # @todo: deprecate makeInstance(LanguageService::class)
   # This service entry is provided for legacy code that instantiates LanguageService
   # using GeneralUtility::makeInstance instead of the factory methods which itself
   # use LanguageServiceFactory (for install tool compatibility).
   TYPO3\CMS\Core\Localization\LanguageService:
     shared: false
     public: true
+    arguments:
+      $runtimeCache: '@cache.runtime'
+    deprecated:
+      package: 'typo3/cms-core'
+      version: '11.3'
+      message: 'Injection/Instantiation of "%service_id%" is deprecated. Please use TYPO3\CMS\Core\Localization\LanguageServiceFactory->create().'
+
+  TYPO3\CMS\Core\Localization\CacheWarmer:
+    tags:
+      - name: event.listener
+        method: 'warmupCaches'
+        event: TYPO3\CMS\Core\Cache\Event\CacheWarmupEvent
+
+  TYPO3\CMS\Core\ExpressionLanguage\ProviderConfigurationLoader:
+    public: true
+    arguments:
+      $coreCache: '@cache.core'
+      $cacheIdentifier: '@=service("TYPO3\\CMS\\Core\\Package\\Cache\\PackageDependentCacheIdentifier").withPrefix("ExpressionLanguageProviders").toString()'
+    tags:
+      - name: event.listener
+        method: 'warmupCaches'
+        event: TYPO3\CMS\Core\Cache\Event\CacheWarmupEvent
 
   TYPO3\CMS\Core\Page\AssetRenderer:
     public: true
@@ -331,16 +227,22 @@ services:
       - name: event.listener
         identifier: 'delete-processed-files-after-add'
         method: 'cleanupProcessedFilesPostFileAdd'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileAddedEvent
       - name: event.listener
         identifier: 'delete-processed-files-after-replace'
         method: 'cleanupProcessedFilesPostFileReplace'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileReplacedEvent
       - name: event.listener
         identifier: 'delete-processed-files-after-delete'
         method: 'removeFromRepositoryAfterFileDeleted'
-        event: TYPO3\CMS\Core\Resource\Event\AfterFileDeletedEvent
 
+  # synchronize folder relations
+  TYPO3\CMS\Core\Resource\SynchronizeFolderRelations:
+    tags:
+      - name: event.listener
+        identifier: 'synchronize-file-collections-after-folder-renamed'
+        method: 'synchronizeFileCollectionsAfterRename'
+      - name: event.listener
+        identifier: 'synchronize-filemounts-after-folder-renamed'
+        method: 'synchronizeFilemountsAfterRename'
 
   TYPO3\CMS\Core\Resource\Security\SvgEventListener:
     tags:
@@ -408,11 +310,14 @@ services:
     arguments: ['l10n']
 
   # Interface implementations
+  Psr\Container\ContainerInterface:
+    alias: service_container
+    public: true
   Psr\EventDispatcher\EventDispatcherInterface:
     alias: TYPO3\CMS\Core\EventDispatcher\EventDispatcher
     public: true
   Psr\Http\Client\ClientInterface:
-    alias: TYPO3\CMS\Core\Http\Client
+    alias: GuzzleHttp\Client
     public: true
   Psr\Http\Message\RequestFactoryInterface:
     alias: TYPO3\CMS\Core\Http\RequestFactory
@@ -442,3 +347,6 @@ services:
   # External dependencies
   GuzzleHttp\Client:
     factory: ['TYPO3\CMS\Core\Http\Client\GuzzleClientFactory', 'getClient']
+  Masterminds\HTML5:
+    public: true
+    factory: ['TYPO3\CMS\Core\DependencyInjection\CommonFactory', 'createHtml5Parser']

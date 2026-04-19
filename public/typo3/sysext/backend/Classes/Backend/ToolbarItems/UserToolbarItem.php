@@ -20,7 +20,7 @@ use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Toolbar\ToolbarItemInterface;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
-use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
+use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Fluid\View\StandaloneView;
 
@@ -52,7 +52,7 @@ class UserToolbarItem implements ToolbarItemInterface
         $view = $this->getFluidTemplateObject('UserToolbarItem.html');
         $view->assignMultiple([
             'currentUser' => $backendUser->user,
-            'switchUserMode' => $backendUser->user['ses_backuserid'],
+            'switchUserMode' => (int)$backendUser->getOriginalUserIdWhenInSwitchUserMode(),
         ]);
         return $view->render();
     }
@@ -66,14 +66,12 @@ class UserToolbarItem implements ToolbarItemInterface
     {
         $backendUser = $this->getBackendUser();
 
-        /** @var BackendModuleRepository $backendModuleRepository */
         $backendModuleRepository = GeneralUtility::makeInstance(BackendModuleRepository::class);
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
 
         $mostRecentUsers = [];
-        if (ExtensionManagementUtility::isLoaded('beuser')
-            && $backendUser->isAdmin()
-            && (int)$backendUser->user['ses_backuserid'] === 0
+        if ($backendUser->isAdmin()
+            && $backendUser->getOriginalUserIdWhenInSwitchUserMode() === null
             && isset($backendUser->uc['recentSwitchedToUsers'])
             && is_array($backendUser->uc['recentSwitchedToUsers'])
         ) {
@@ -83,24 +81,17 @@ class UserToolbarItem implements ToolbarItemInterface
                 ->from('be_users')
                 ->where(
                     $queryBuilder->expr()->in('uid', $queryBuilder->createNamedParameter($backendUser->uc['recentSwitchedToUsers'], Connection::PARAM_INT_ARRAY))
-                )->execute();
+                )->executeQuery();
 
             // Flip the array to have a "sorted" list of items
             $mostRecentUsers = array_flip($backendUser->uc['recentSwitchedToUsers']);
 
-            while ($row = $result->fetch()) {
-                $row['switchUserLink'] = (string)$uriBuilder->buildUriFromRoute(
-                    'system_BeuserTxBeuser',
-                    [
-                        'SwitchUser' => $row['uid']
-                    ]
-                );
-
+            while ($row = $result->fetchAssociative()) {
                 $mostRecentUsers[$row['uid']] = $row;
             }
 
             // Remove any item that is not an array (means, the stored uid is not available anymore)
-            $mostRecentUsers = array_filter($mostRecentUsers, function ($record) {
+            $mostRecentUsers = array_filter($mostRecentUsers, static function ($record) {
                 return is_array($record);
             });
 
@@ -111,11 +102,18 @@ class UserToolbarItem implements ToolbarItemInterface
             }
         }
 
+        GeneralUtility::makeInstance(PageRenderer::class)
+            ->loadRequireJsModule('TYPO3/CMS/Backend/SwitchUser');
+
+        $modules = null;
+        if ($userModule = $backendModuleRepository->findByModuleName('user')) {
+            $modules = $userModule->getChildren();
+        }
         $view = $this->getFluidTemplateObject('UserToolbarItemDropDown.html');
         $view->assignMultiple([
-            'modules' => $backendModuleRepository->findByModuleName('user')->getChildren(),
+            'modules' => $modules,
             'logoutUrl' => (string)$uriBuilder->buildUriFromRoute('logout'),
-            'switchUserMode' => $this->getBackendUser()->user['ses_backuserid'],
+            'switchUserMode' => $this->getBackendUser()->getOriginalUserIdWhenInSwitchUserMode() !== null,
             'recentUsers' => $mostRecentUsers,
         ]);
         return $view->render();
@@ -129,9 +127,9 @@ class UserToolbarItem implements ToolbarItemInterface
     public function getAdditionalAttributes()
     {
         $result = [
-            'class' => 'toolbar-item-user'
+            'class' => 'toolbar-item-user',
         ];
-        if ($this->getBackendUser()->user['ses_backuserid']) {
+        if ($this->getBackendUser()->getOriginalUserIdWhenInSwitchUserMode()) {
             $result['class'] .= ' su-user';
         }
         return $result;

@@ -17,8 +17,12 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\SysLog;
 
+use Psr\Log\LogLevel;
+
 /**
- * A class defining possible logging types
+ * A class defining possible logging types.
+ *
+ * @internal The logging type system is moving towards PSR-3-defined log levels and channels, this class might get removed without any further notice from TYPO3 v12.0. on.
  */
 class Type
 {
@@ -27,6 +31,55 @@ class Type
     public const CACHE = 3;
     public const EXTENSION = 4;
     public const ERROR = 5;
+    public const SITE = 6;
     public const SETTING = 254;
     public const LOGIN = 255;
+
+    private static array $channelMap = [
+        self::DB => 'content',
+        self::FILE => 'file',
+        self::CACHE => 'default',
+        self::EXTENSION => 'default',
+        self::ERROR => 'php',
+        self::SITE => 'site',
+        self::SETTING => 'default',
+        self::LOGIN => 'user',
+    ];
+
+    private static array $levelMap = [
+        self::DB => LogLevel::INFO,
+        self::FILE => LogLevel::INFO,
+        self::CACHE => LogLevel::INFO,
+        self::EXTENSION => LogLevel::INFO,
+        self::ERROR => LogLevel::ERROR,
+        self::SITE => LogLevel::INFO,
+        self::SETTING => LogLevel::INFO,
+        self::LOGIN => LogLevel::INFO,
+    ];
+
+    /**
+     * @internal
+     */
+    public static function levelMap(): array
+    {
+        return self::$levelMap;
+    }
+
+    /**
+     * @internal
+     */
+    public static function channelMap(): array
+    {
+        return self::$channelMap;
+    }
+
+    public static function toChannel(int $type): string
+    {
+        return self::$channelMap[$type] ?? 'default';
+    }
+
+    public static function toLevel(int $type): string
+    {
+        return self::$levelMap[$type] ?? LogLevel::INFO;
+    }
 }

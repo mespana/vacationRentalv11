@@ -995,6 +995,12 @@ return array (
   array (
     0 => 'SKK',
   ),
+  'SLE' => 
+  array (
+    0 => 'SLE',
+    1 => 2,
+    2 => 0,
+  ),
   'SLL' => 
   array (
     0 => 'SLL',
@@ -1169,6 +1175,10 @@ return array (
   array (
     0 => 'VEB',
   ),
+  'VED' => 
+  array (
+    0 => 'VED',
+  ),
   'VEF' => 
   array (
     0 => 'VEF',
@@ -1208,6 +1218,10 @@ return array (
   'XCD' => 
   array (
     0 => 'EC$',
+  ),
+  'XCG' => 
+  array (
+    0 => 'Cg.',
   ),
   'XEU' => 
   array (
@@ -1294,6 +1308,10 @@ return array (
     0 => 'ZWD',
     1 => 0,
     2 => 0,
+  ),
+  'ZWG' => 
+  array (
+    0 => 'ZWG',
   ),
   'ZWL' => 
   array (

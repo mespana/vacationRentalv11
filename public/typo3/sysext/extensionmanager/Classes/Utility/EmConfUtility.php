@@ -15,9 +15,7 @@
 
 namespace TYPO3\CMS\Extensionmanager\Utility;
 
-use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\SingletonInterface;
-use TYPO3\CMS\Extensionmanager\Domain\Model\Extension;
 
 /**
  * Utility for dealing with ext_emconf
@@ -29,19 +27,15 @@ class EmConfUtility implements SingletonInterface
      * Returns the $EM_CONF array from an extensions ext_emconf.php file
      *
      * @param string $extensionKey the extension name
-     * @param array $extension Extension information array
-     * @return array|bool EMconf array values or false if no ext_emconf.php found.
+     * @param string $absolutePath path to the ext_emconf.php
+     * @return array|false EMconf array values or false if no ext_emconf.php found.
      */
-    public function includeEmConf(string $extensionKey, array $extension)
+    public function includeEmConf(string $extensionKey, string $absolutePath)
     {
         $_EXTKEY = $extensionKey;
-        if (!empty($extension['packagePath'])) {
-            $path = $extension['packagePath'] . 'ext_emconf.php';
-        } else {
-            $path = Environment::getPublicPath() . '/' . $extension['siteRelPath'] . 'ext_emconf.php';
-        }
+        $path = rtrim($absolutePath, '/') . '/ext_emconf.php';
         $EM_CONF = null;
-        if (file_exists($path)) {
+        if (!empty($absolutePath) && file_exists($path)) {
             include $path;
             if (is_array($EM_CONF[$_EXTKEY])) {
                 return $EM_CONF[$_EXTKEY];
@@ -52,24 +46,19 @@ class EmConfUtility implements SingletonInterface
 
     /**
      * Generates the content for the ext_emconf.php file
-     * Sets dependencies from TER data if any
      *
-     * @param array $extensionData
-     * @param Extension $extension Extension object from TER data
+     * @param string $extensionKey
+     * @param array $emConf
      * @return string
-     * @internal
      */
-    public function constructEmConf(array $extensionData, Extension $extension = null)
+    public function constructEmConf(string $extensionKey, array $emConf)
     {
-        if (is_object($extension) && empty($extensionData['EM_CONF']['constraints'])) {
-            $extensionData['EM_CONF']['constraints'] = unserialize($extension->getSerializedDependencies(), ['allowed_classes' => false]);
-        }
-        $emConf = $this->fixEmConf($extensionData['EM_CONF']);
+        $emConf = $this->fixEmConf($emConf);
         $emConf = var_export($emConf, true);
-        $code = '<?php
+        return '<?php
 
 /***************************************************************
- * Extension Manager/Repository config file for ext "' . $extensionData['extKey'] . '".
+ * Extension Manager/Repository config file for ext "' . $extensionKey . '".
  *
  * Auto generated ' . date('d-m-Y H:i') . '
  *
@@ -81,7 +70,6 @@ class EmConfUtility implements SingletonInterface
 $EM_CONF[$_EXTKEY] = ' . $emConf . ';
 
 ';
-        return $code;
     }
 
     /**

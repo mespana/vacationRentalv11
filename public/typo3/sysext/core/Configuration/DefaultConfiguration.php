@@ -38,7 +38,7 @@ return [
         'processor_allowFrameSelection' => true,
         'processor_allowTemporaryMasksAsPng' => false,
         'processor_stripColorProfileByDefault' => true,
-        'processor_stripColorProfileCommand' => '+profile \'*\'',
+        'processor_stripColorProfileParameters' => ['+profile', '*'],
         'processor_colorspace' => 'RGB',
         'processor_interlace' => 'None',
         'jpg_quality' => 85,
@@ -47,48 +47,44 @@ return [
         // System related concerning both frontend and backend.
         'lang' => [
             'format' => [
-                'priority' => 'xlf,xml'
+                'priority' => 'xlf',
             ],
             'parser' => [
-                'xml' => \TYPO3\CMS\Core\Localization\Parser\LocallangXmlParser::class,
-                'xlf' => \TYPO3\CMS\Core\Localization\Parser\XliffParser::class
-            ]
+                'xlf' => \TYPO3\CMS\Core\Localization\Parser\XliffParser::class,
+            ],
         ],
         'session' => [
             'BE' => [
                 'backend' => \TYPO3\CMS\Core\Session\Backend\DatabaseSessionBackend::class,
                 'options' => [
-                    'table' => 'be_sessions'
-                ]
+                    'table' => 'be_sessions',
+                ],
             ],
             'FE' => [
                 'backend' => \TYPO3\CMS\Core\Session\Backend\DatabaseSessionBackend::class,
                 'options' => [
                     'table' => 'fe_sessions',
                     'has_anonymous' => true,
-                ]
-            ]
+                ],
+            ],
         ],
         'fileCreateMask' => '0664',
         'folderCreateMask' => '2775',
         'features' => [
-            'fluidBasedPageModule' => false,
-            'form.legacyUploadMimeTypes' => true,
             'redirects.hitCount' => false,
-            'unifiedPageTranslationHandling' => false,
-            'security.frontend.keepSessionDataOnLogout' => false,
+            'runtimeDbQuotingOfTcaConfiguration' => true,
             'security.frontend.htmlSanitizeParseFuncDefault' => true,
+            'security.frontend.enforceLoginSigning' => true,
+            'security.frontend.allowInsecureSiteResolutionByQueryParameters' => false,
+            'security.frontend.allowInsecureFrameOptionInShowImageController' => false,
             'security.backend.htmlSanitizeRte' => false,
             'security.backend.enforceReferrer' => true,
-            'rearrangedRedirectMiddlewares' => false,
-            'felogin.extbase' => false,
-            'yamlImportsFollowDeclarationOrder' => false
+            'yamlImportsFollowDeclarationOrder' => false,
+            'subrequestPageErrors' => false,
         ],
         'createGroup' => '',
         'sitename' => 'TYPO3',
-        'encryptionKey' => '',
         'cookieDomain' => '',
-        'cookieSecure' => 0,
         'trustedHostsPattern' => 'SERVER_NAME',
         'devIPmask' => '127.0.0.1,::1',
         'ddmmyy' => 'd-m-y',
@@ -159,12 +155,12 @@ return [
                     // empty: use default path of SimpleLockStrategy
                     // If you change this, directory must exist!
                     // 'lockFileDir' => 'typo3temp/var'
-                ]
-            ]
+                ],
+            ],
         ],
         'caching' => [
             'cacheConfigurations' => [
-                // The cache_core cache is is for core php code only and must
+                // The core cache is is for core php code only and must
                 // not be abused by third party extensions.
                 'core' => [
                     'frontend' => \TYPO3\CMS\Core\Cache\Frontend\PhpFrontend::class,
@@ -172,21 +168,21 @@ return [
                     'options' => [
                         'defaultLifetime' => 0,
                     ],
-                    'groups' => ['system']
+                    'groups' => ['system'],
                 ],
                 'hash' => [
                     'frontend' => \TYPO3\CMS\Core\Cache\Frontend\VariableFrontend::class,
                     'backend' => \TYPO3\CMS\Core\Cache\Backend\Typo3DatabaseBackend::class,
                     'options' => [],
-                    'groups' => ['pages']
+                    'groups' => ['pages'],
                 ],
                 'pages' => [
                     'frontend' => \TYPO3\CMS\Core\Cache\Frontend\VariableFrontend::class,
                     'backend' => \TYPO3\CMS\Core\Cache\Backend\Typo3DatabaseBackend::class,
                     'options' => [
-                        'compression' => true
+                        'compression' => true,
                     ],
-                    'groups' => ['pages']
+                    'groups' => ['pages'],
                 ],
                 'pagesection' => [
                     'frontend' => \TYPO3\CMS\Core\Cache\Frontend\VariableFrontend::class,
@@ -195,13 +191,13 @@ return [
                         'compression' => true,
                         'defaultLifetime' => 2592000, // 30 days; set this to a lower value in case your cache gets too big
                     ],
-                    'groups' => ['pages']
+                    'groups' => ['pages'],
                 ],
                 'runtime' => [
                     'frontend' => \TYPO3\CMS\Core\Cache\Frontend\VariableFrontend::class,
                     'backend' => \TYPO3\CMS\Core\Cache\Backend\TransientMemoryBackend::class,
                     'options' => [],
-                    'groups' => []
+                    'groups' => [],
                 ],
                 'rootline' => [
                     'frontend' => \TYPO3\CMS\Core\Cache\Frontend\VariableFrontend::class,
@@ -209,7 +205,7 @@ return [
                     'options' => [
                         'defaultLifetime' => 2592000, // 30 days; set this to a lower value in case your cache gets too big
                     ],
-                    'groups' => ['pages']
+                    'groups' => ['pages'],
                 ],
                 'imagesizes' => [
                     'frontend' => \TYPO3\CMS\Core\Cache\Frontend\VariableFrontend::class,
@@ -225,7 +221,7 @@ return [
                     'options' => [
                         'defaultLifetime' => 0,
                     ],
-                    'groups' => ['system']
+                    'groups' => ['system'],
                 ],
                 'l10n' => [
                     'frontend' => \TYPO3\CMS\Core\Cache\Frontend\VariableFrontend::class,
@@ -233,7 +229,7 @@ return [
                     'options' => [
                         'defaultLifetime' => 0,
                     ],
-                    'groups' => ['system']
+                    'groups' => ['system'],
                 ],
                 'fluid_template' => [
                     'backend' => \TYPO3\CMS\Core\Cache\Backend\SimpleFileBackend::class,
@@ -246,22 +242,32 @@ return [
                     'options' => [
                         'defaultLifetime' => 0,
                     ],
-                    'groups' => ['system']
+                    'groups' => ['system'],
+                ],
+                'ratelimiter' => [
+                    'frontend' => \TYPO3\CMS\Core\Cache\Frontend\VariableFrontend::class,
+                    'backend' => \TYPO3\CMS\Core\Cache\Backend\SimpleFileBackend::class,
+                    'groups' => ['system'],
                 ],
             ],
         ],
         'htmlSanitizer' => [
             'default' => \TYPO3\CMS\Core\Html\DefaultSanitizerBuilder::class,
+            'i18n' => \TYPO3\CMS\Core\Html\I18nSanitizerBuilder::class,
         ],
         'defaultCategorizedTables' => '',
         'displayErrors' => -1,
         'productionExceptionHandler' => \TYPO3\CMS\Core\Error\ProductionExceptionHandler::class,
         'debugExceptionHandler' => \TYPO3\CMS\Core\Error\DebugExceptionHandler::class,
         'errorHandler' => \TYPO3\CMS\Core\Error\ErrorHandler::class,
-        'errorHandlerErrors' => E_ALL & ~(E_STRICT | E_NOTICE | E_COMPILE_WARNING | E_COMPILE_ERROR | E_CORE_WARNING | E_CORE_ERROR | E_PARSE | E_ERROR),
-        'exceptionalErrors' => E_ALL & ~(E_STRICT | E_NOTICE | E_COMPILE_WARNING | E_COMPILE_ERROR | E_CORE_WARNING | E_CORE_ERROR | E_PARSE | E_ERROR | E_DEPRECATED | E_USER_DEPRECATED | E_WARNING | E_USER_ERROR | E_USER_NOTICE | E_USER_WARNING),
-        'belogErrorReporting' => E_ALL & ~(E_STRICT | E_NOTICE),
-        'locallangXMLOverride' => [], // For extension/overriding of the arrays in 'locallang' files in frontend  and backend. See 'Inside TYPO3' for more information.
+        // @todo: Remove 2048 (deprecated E_STRICT) in v14, as this value is no longer used by PHP itself
+        //        and only kept here here because possible custom PHP extensions may still use it.
+        //        See https://wiki.php.net/rfc/deprecations_php_8_4#remove_e_strict_error_level_and_deprecate_e_strict_constant
+        'errorHandlerErrors' => E_ALL & ~(2048 /* deprecated E_STRICT */ | E_NOTICE | E_COMPILE_WARNING | E_COMPILE_ERROR | E_CORE_WARNING | E_CORE_ERROR | E_PARSE | E_ERROR),
+        'exceptionalErrors' => E_ALL & ~(2048 /* deprecated E_STRICT */ | E_NOTICE | E_COMPILE_WARNING | E_COMPILE_ERROR | E_CORE_WARNING | E_CORE_ERROR | E_PARSE | E_ERROR | E_DEPRECATED | E_USER_DEPRECATED | E_WARNING | E_USER_ERROR | E_USER_NOTICE | E_USER_WARNING),
+        'belogErrorReporting' => E_ALL & ~(2048 /* deprecated E_STRICT */ | E_NOTICE),
+        'allowedPhpDisableFunctions' => [],
+        'locallangXMLOverride' => [], // For extension/overriding of the arrays in 'locallang' files in frontend  and backend.
         'generateApacheHtaccess' => 1,
         'ipAnonymization' => 1,
         'Objects' => [],
@@ -271,20 +277,30 @@ return [
                     'class' => \TYPO3\CMS\Core\Resource\Driver\LocalDriver::class,
                     'shortName' => 'Local',
                     'flexFormDS' => 'FILE:EXT:core/Configuration/Resource/Driver/LocalDriverFlexForm.xml',
-                    'label' => 'Local filesystem'
-                ]
+                    'label' => 'Local filesystem',
+                ],
             ],
             'defaultFilterCallbacks' => [
                 [
                     \TYPO3\CMS\Core\Resource\Filter\FileNameFilter::class,
-                    'filterHiddenFilesAndFolders'
-                ]
+                    'filterHiddenFilesAndFolders',
+                ],
             ],
             'processors' => [
                 'SvgImageProcessor' => [
                     'className' => \TYPO3\CMS\Core\Resource\Processing\SvgImageProcessor::class,
                     'before' => [
                         'LocalImageProcessor',
+                    ],
+                ],
+                'DeferredBackendImageProcessor' => [
+                    'className' => \TYPO3\CMS\Backend\Resource\Processing\DeferredBackendImageProcessor::class,
+                    'before' => [
+                        'LocalImageProcessor',
+                        'OnlineMediaPreviewProcessor',
+                    ],
+                    'after' => [
+                        'SvgImageProcessor',
                     ],
                 ],
                 'OnlineMediaPreviewProcessor' => [
@@ -302,7 +318,7 @@ return [
             ],
             'processingTaskTypes' => [
                 'Image.Preview' => \TYPO3\CMS\Core\Resource\Processing\ImagePreviewTask::class,
-                'Image.CropScaleMask' => \TYPO3\CMS\Core\Resource\Processing\ImageCropScaleMaskTask::class
+                'Image.CropScaleMask' => \TYPO3\CMS\Core\Resource\Processing\ImageCropScaleMaskTask::class,
             ],
             'registeredCollections' => [
                 'static' => \TYPO3\CMS\Core\Resource\Collection\StaticFileCollection::class,
@@ -325,7 +341,7 @@ return [
                 'deleted' => 'overlay-deleted',
                 'missing' => 'overlay-missing',
                 'translated' => 'overlay-translated',
-                'protectedSection' => 'overlay-includes-subpages'
+                'protectedSection' => 'overlay-includes-subpages',
             ],
             'overlayPriorities' => [
                 'hidden',
@@ -333,8 +349,8 @@ return [
                 'endtime',
                 'futureendtime',
                 'protectedSection',
-                'fe_group'
-            ]
+                'fe_group',
+            ],
         ],
         'FileInfo' => [
             // Static mapping for file extensions to mime types.
@@ -344,30 +360,31 @@ return [
                 'svg' => 'image/svg+xml',
                 'youtube' => 'video/youtube',
                 'vimeo' => 'video/vimeo',
-            ]
+            ],
         ],
         'fluid' => [
             'interceptors' => [],
             'preProcessors' => [
                 \TYPO3Fluid\Fluid\Core\Parser\TemplateProcessor\EscapingModifierTemplateProcessor::class,
                 \TYPO3Fluid\Fluid\Core\Parser\TemplateProcessor\PassthroughSourceModifierTemplateProcessor::class,
-                \TYPO3Fluid\Fluid\Core\Parser\TemplateProcessor\NamespaceDetectionTemplateProcessor::class
+                \TYPO3Fluid\Fluid\Core\Parser\TemplateProcessor\NamespaceDetectionTemplateProcessor::class,
             ],
             'expressionNodeTypes' => [
                 \TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\Expression\CastingExpressionNode::class,
                 \TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\Expression\MathExpressionNode::class,
-                \TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\Expression\TernaryExpressionNode::class
+                \TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\Expression\TernaryExpressionNode::class,
             ],
             'namespaces' => [
                 'core' => [
-                    'TYPO3\\CMS\\Core\\ViewHelpers'
+                    'TYPO3\\CMS\\Core\\ViewHelpers',
                 ],
                 'f' => [
                     'TYPO3Fluid\\Fluid\\ViewHelpers',
-                    'TYPO3\\CMS\\Fluid\\ViewHelpers'
-                ]
-            ]
+                    'TYPO3\\CMS\\Fluid\\ViewHelpers',
+                ],
+            ],
         ],
+        'defaultScheme' => \TYPO3\CMS\Core\LinkHandling\LinkHandlingInterface::DEFAULT_SCHEME,
         'linkHandler' => [ // Array: Available link types, class which implement the LinkHandling interface
             'page'   => \TYPO3\CMS\Core\LinkHandling\PageLinkHandler::class,
             'file'   => \TYPO3\CMS\Core\LinkHandling\FileLinkHandler::class,
@@ -392,7 +409,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseEditRow::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\InitializeProcessedTca::class,
-                        ]
+                        ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseParentPageRow::class => [
                         'depends' => [
@@ -414,7 +431,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseEffectivePid::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseParentPageRow::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseUserPermissionCheck::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseUserPermissionCheck::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabasePageRootline::class => [
@@ -430,7 +447,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\PageTsConfig::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseEffectivePid::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\UserTsConfig::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\UserTsConfig::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\InlineOverrideChildTca::class => [
@@ -461,7 +478,7 @@ return [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\InitializeProcessedTca::class,
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowInitializeNew::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDateTimeFields::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDateTimeFields::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRecordOverrideValues::class => [
@@ -482,7 +499,7 @@ return [
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabasePageLanguageOverlayRows::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseSystemLanguageRows::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseSystemLanguageRows::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseLanguageRows::class => [
@@ -492,9 +509,14 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabasePageLanguageOverlayRows::class,
                         ],
                     ],
-                    \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRecordTypeValue::class => [
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultAsReadonly::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseLanguageRows::class,
+                        ],
+                    ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRecordTypeValue::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultAsReadonly::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\PageTsConfigMerged::class => [
@@ -516,23 +538,23 @@ return [
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessCommon::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessRecordTitle::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessCommon::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessCommon::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessPlaceholders::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessRecordTitle::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessRecordTitle::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessShowitem::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessPlaceholders::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessPlaceholders::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsRemoveUnused::class => [
@@ -544,10 +566,17 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessShowitem::class,
                         ],
                     ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaLanguage::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseSystemLanguageRows::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsRemoveUnused::class,
+                        ],
+                    ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaTypesShowitem::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRecordTypeValue::class,
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseSystemLanguageRows::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaLanguage::class,
                             \TYPO3\CMS\Backend\Form\FormDataProvider\InitializeProcessedTca::class,
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsRemoveUnused::class,
                         ],
@@ -557,6 +586,12 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaTypesShowitem::class,
                         ],
                     ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldDescriptions::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaTypesShowitem::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldLabels::class,
+                        ],
+                    ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaFlexPrepare::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\InitializeProcessedTca::class,
@@ -564,6 +599,7 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\PageTsConfigMerged::class,
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsRemoveUnused::class,
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldLabels::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldDescriptions::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaFlexProcess::class => [
@@ -586,7 +622,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCheckboxItems::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\InitializeProcessedTca::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRadioItems::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRadioItems::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSlug::class => [
@@ -617,9 +653,14 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSelectItems::class,
                         ],
                     ],
-                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineConfiguration::class => [
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCategory::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSelectTreeItems::class,
+                        ],
+                    ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineConfiguration::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCategory::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInline::class => [
@@ -674,7 +715,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseEffectivePid::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseParentPageRow::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseUserPermissionCheck::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseUserPermissionCheck::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabasePageRootline::class => [
@@ -690,7 +731,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\PageTsConfig::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseEffectivePid::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\UserTsConfig::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\UserTsConfig::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowInitializeNew::class => [
@@ -724,7 +765,7 @@ return [
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabasePageLanguageOverlayRows::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseSystemLanguageRows::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseSystemLanguageRows::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseLanguageRows::class => [
@@ -734,10 +775,15 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabasePageLanguageOverlayRows::class,
                         ],
                     ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultAsReadonly::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseLanguageRows::class,
+                        ],
+                    ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\PageTsConfigMerged::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\PageTsConfig::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseLanguageRows::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultAsReadonly::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsOverrides::class => [
@@ -762,27 +808,44 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaFlexProcess::class,
                         ],
                     ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCategory::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSelectTreeItems::class,
+                        ],
+                    ],
                 ],
                 'flexFormSegment' => [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultValues::class => [],
-                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldLabels::class => [
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\SiteResolving::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultValues::class,
+                        ],
+                    ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldLabels::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\SiteResolving::class,
+                        ],
+                    ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldDescriptions::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\SiteResolving::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldLabels::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaGroup::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldLabels::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldDescriptions::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaText::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultValues::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\SiteResolving::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRadioItems::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultValues::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\SiteResolving::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabasePageRootline::class => [
@@ -792,12 +855,12 @@ return [
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCheckboxItems::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultValues::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\SiteResolving::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSelectItems::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultValues::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\SiteResolving::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSelectTreeItems::class => [
@@ -805,9 +868,14 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSelectItems::class,
                         ],
                     ],
-                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class => [
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCategory::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSelectTreeItems::class,
+                        ],
+                    ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCategory::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineConfiguration::class => [
@@ -822,9 +890,9 @@ return [
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInputPlaceholders::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDefaultValues::class,
-                        ]
-                    ]
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\SiteResolving::class,
+                        ],
+                    ],
                 ],
                 'tcaInputPlaceholderRecord' => [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseEditRow::class => [],
@@ -857,13 +925,13 @@ return [
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRadioItems::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaText::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaText::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCheckboxItems::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsRemoveUnused::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRadioItems::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRadioItems::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaGroup::class => [
@@ -881,9 +949,14 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSelectItems::class,
                         ],
                     ],
-                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class => [
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCategory::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSelectTreeItems::class,
+                        ],
+                    ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCategory::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineConfiguration::class => [
@@ -902,7 +975,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\SiteDatabaseEditRow::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\InitializeProcessedTca::class,
-                        ]
+                        ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseParentPageRow::class => [
                         'depends' => [
@@ -919,7 +992,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseEffectivePid::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseParentPageRow::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseUserPermissionCheck::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseUserPermissionCheck::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabasePageRootline::class => [
@@ -935,7 +1008,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\PageTsConfig::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseEffectivePid::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\UserTsConfig::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\UserTsConfig::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\InlineOverrideChildTca::class => [
@@ -966,7 +1039,7 @@ return [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\InitializeProcessedTca::class,
                             \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowInitializeNew::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDateTimeFields::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRowDateTimeFields::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\DatabaseRecordOverrideValues::class => [
@@ -1009,23 +1082,23 @@ return [
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessCommon::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessRecordTitle::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessCommon::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessCommon::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessPlaceholders::class => [
                         'depends' => [
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessRecordTitle::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessRecordTitle::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessShowitem::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineExpandCollapseState::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessPlaceholders::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessPlaceholders::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsRemoveUnused::class => [
@@ -1050,10 +1123,17 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaTypesShowitem::class,
                         ],
                     ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldDescriptions::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaTypesShowitem::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldLabels::class,
+                        ],
+                    ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaText::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\InitializeProcessedTca::class,
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldLabels::class,
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaColumnsProcessFieldDescriptions::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRadioItems::class => [
@@ -1065,7 +1145,7 @@ return [
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaCheckboxItems::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\InitializeProcessedTca::class,
-                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRadioItems::class
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRadioItems::class,
                         ],
                     ],
                     \TYPO3\CMS\Backend\Form\FormDataProvider\TcaGroup::class => [
@@ -1104,9 +1184,14 @@ return [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInlineConfiguration::class,
                         ],
                     ],
-                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRecordTitle::class => [
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSiteLanguage::class => [
                         'depends' => [
                             \TYPO3\CMS\Backend\Form\FormDataProvider\SiteTcaInline::class,
+                        ],
+                    ],
+                    \TYPO3\CMS\Backend\Form\FormDataProvider\TcaRecordTitle::class => [
+                        'depends' => [
+                            \TYPO3\CMS\Backend\Form\FormDataProvider\TcaSiteLanguage::class,
                             \TYPO3\CMS\Backend\Form\FormDataProvider\TcaInputPlaceholders::class,
                         ],
                     ],
@@ -1123,21 +1208,19 @@ return [
                 \TYPO3\CMS\Core\Configuration\Processor\Placeholder\EnvVariableProcessor::class => [],
                 \TYPO3\CMS\Core\Configuration\Processor\Placeholder\ValueFromReferenceArrayProcessor::class => [
                     'after' => [
-                        \TYPO3\CMS\Core\Configuration\Processor\Placeholder\EnvVariableProcessor::class
-                    ]
-                ]
-            ]
-        ]
+                        \TYPO3\CMS\Core\Configuration\Processor\Placeholder\EnvVariableProcessor::class,
+                    ],
+                ],
+            ],
+        ],
     ],
     'EXT' => [ // Options related to the Extension Management
         'allowGlobalInstall' => false,
         'allowLocalInstall' => true,
         'excludeForPackaging' => '(?:\\.(?!htaccess$).*|.*~|.*\\.swp|.*\\.bak|node_modules|bower_components)',
-        'runtimeActivatedPackages' => [],
     ],
     'BE' => [
         // Backend Configuration.
-        'fluidPageModule' => true,
         'languageDebug' => false,
         'fileadminDir' => 'fileadmin/',
         'lockRootPath' => '',
@@ -1148,18 +1231,20 @@ return [
         'warning_mode' => 0,
         'passwordReset' => true,
         'passwordResetForAdmins' => true,
+        'requireMfa' => 0,
+        'recommendedMfaProvider' => 'totp',
+        'loginRateLimit' => 5,
+        'loginRateLimitInterval' => '15 minutes',
+        'loginRateLimitIpExcludeList' => '',
         'lockIP' => 0,
         'lockIPv6' => 0,
         'sessionTimeout' => 28800,  // a backend user logged in for 8 hours
         'IPmaskList' => '',
-        'lockBeUserToDBmounts' => true,
         'lockSSL' => false,
         'lockSSLPort' => 0,
-        'enabledBeUserIPLock' => true,
         'cookieDomain' => '',
         'cookieName' => 'be_typo_user',
         'cookieSameSite' => 'strict',
-        'loginSecurityLevel' => 'normal',
         'showRefreshLoginPopup' => false,
         'adminOnly' => 0,
         'disable_exec_function' => false,
@@ -1168,7 +1253,6 @@ return [
         'checkStoredRecords' => true,
         'checkStoredRecordsLoose' => true,
         'defaultUserTSconfig' => 'options.enableBookmarks=1
-            options.file_list.enableDisplayBigControlPanel=selectable
             options.file_list.enableDisplayThumbnails=selectable
             options.file_list.enableClipBoard=selectable
             options.file_list.thumbnail {
@@ -1198,7 +1282,6 @@ return [
         ',
         // String (exclude). Enter lines of default backend user/group TSconfig.
         'defaultPageTSconfig' => '
-            mod.web_list.enableDisplayBigControlPanel=selectable
             mod.web_list.enableClipBoard=selectable
             mod.web_list.tableDisplayOrder {
                 be_users.after = be_groups
@@ -1299,6 +1382,10 @@ return [
                     label = LLL:EXT:info/Resources/Private/Language/locallang_webinfo.xlf:pages_2
                     fields = title,uid,lastUpdated,newUntil,cache_timeout,php_tree_stop,TSconfig,is_siteroot,fe_login_mode
                 }
+                3 {
+                    label = LLL:EXT:info/Resources/Private/Language/locallang_webinfo.xlf:pages_layouts
+                    fields = title,uid,actual_backend_layout,backend_layout,backend_layout_next_level,layout
+                }
             }
         ',
         // String (exclude).Enter lines of default Page TSconfig.
@@ -1306,15 +1393,20 @@ return [
         'defaultUC' => [],
         'customPermOptions' => [], // Array with sets of custom permission options. Syntax is; 'key' => array('header' => 'header string, language split', 'items' => array('key' => array('label, language split','icon reference', 'Description text, language split'))). Keys cannot contain ":|," characters.
         'interfaces' => 'backend',
-        'explicitADmode' => 'explicitDeny',
+        'explicitADmode' => 'explicitAllow',
         'flexformForceCDATA' => 0,
         'versionNumberInFilename' => false,
         'debug' => false,
         'toolbarItems' => [], // Array: Registered toolbar items classes
         'HTTP' => [
             'Response' => [
-                'Headers' => ['clickJackingProtection' => 'X-Frame-Options: SAMEORIGIN']
-            ]
+                'Headers' => [
+                    'clickJackingProtection' => 'X-Frame-Options: SAMEORIGIN',
+                    // 'csp-report' => "Content-Security-Policy-Report-Only: default-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:",
+                    // @todo later™: muuri.js is creating workers from `blob:` (?!?), <style> tags declare inline styles (?!?)
+                    // 'csp-report' => "Content-Security-Policy-Report-Only: default-src 'self'; style-src-attr 'unsafe-inline'; style-src-elem 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self' blob:;",
+                ],
+            ],
         ],
         'passwordHashing' => [
             'className' => \TYPO3\CMS\Core\Crypto\PasswordHashing\Argon2iPasswordHash::class,
@@ -1329,9 +1421,11 @@ return [
         'pageUnavailable_force' => false,
         'addRootLineFields' => '',
         'checkFeUserPid' => true,
+        'loginRateLimit' => 10,
+        'loginRateLimitInterval' => '15 minutes',
+        'loginRateLimitIpExcludeList' => '',
         'lockIP' => 0,
         'lockIPv6' => 0,
-        'loginSecurityLevel' => 'normal',
         'lifetime' => 0,
         'sessionTimeout' => 6000,
         'sessionDataLifetime' => 86400,
@@ -1345,19 +1439,80 @@ return [
         'defaultTypoScript_setup' => '',
         'defaultTypoScript_setup.' => [], // Lines of TS to include after a static template with the uid = the index in the array (Setup)
         'additionalAbsRefPrefixDirectories' => '',
-        'IPmaskMountGroups' => [ // This allows you to specify an array of IPmaskLists/fe_group-uids. If the REMOTE_ADDR of the user matches an IPmaskList,
-            // array('IPmaskList_1','fe_group uid'), array('IPmaskList_2','fe_group uid')
-        ],
         'enable_mount_pids' => true,
         'hidePagesIfNotTranslatedByDefault' => false,
         'eID_include' => [], // Array of key/value pairs where key is "tx_[ext]_[optional suffix]" and value is relative filename of class to include. Key is used as "?eID=" for \TYPO3\CMS\Frontend\Http\RequestHandlerRequestHandler to include the code file which renders the page from that point. (Useful for functionality that requires a low initialization footprint, eg. frontend ajax applications)
         'disableNoCacheParameter' => false,
         'cacheHash' => [
             'cachedParametersWhiteList' => [],
-            'excludedParameters' => ['L', 'pk_campaign', 'pk_kwd', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid'],
+            'excludedParameters' => [
+                'L',
+                // Matomo
+                'mtm_campaign',
+                'mtm_keyword',
+                'mtm_kwd',
+                'mtm_source',
+                'mtm_medium',
+                'mtm_content',
+                'mtm_cid',
+                'mtm_group',
+                'mtm_placement',
+                // Piwik
+                'pk_campaign',
+                'pk_kwd',
+                '_stg_debug',
+                // Google
+                'utm_source',
+                'utm_medium',
+                'utm_campaign',
+                'utm_term',
+                'utm_content',
+                'utm_id',
+                'utm_source_platform',
+                'utm_creative_format',
+                'utm_marketing_tactic',
+                'gtm_debug',
+                '_ga',
+                '_gl',
+                // Google ads
+                'gad',
+                'gad_source',
+                'gbraid',
+                'gclid',
+                'dclid',
+                'wbraid',
+                // Facebook
+                'fbclid',
+                // Microsoft Bing Ads.
+                'msclkid',
+                // HubSpot Ad Tracking Parameters
+                'hsa_acc',
+                'hsa_ad',
+                'hsa_cam',
+                'hsa_grp',
+                'hsa_kw',
+                'hsa_mt',
+                'hsa_net',
+                'hsa_src',
+                'hsa_tgt',
+                'hsa_ver',
+                'hsa_ol',
+                'hsa_la',
+                // HubSpot Email Tracking Parameters
+                '_hsenc',
+                '_hsmi',
+                // HubSpot CTA Tracking Parameters
+                '__hssc',
+                '__hstc',
+                '__hsfp',
+                'hsCtaTracking',
+                // HubSpot Form Tracking Parameters
+                'submissionGuid',
+            ],
             'requireCacheHashPresenceParameters' => [],
             'excludeAllEmptyParameters' => false,
-            'excludedParametersIfEmpty' => []
+            'excludedParametersIfEmpty' => [],
+            'enforceValidation' => false,
         ],
         'additionalCanonicalizedUrlParameters' => [],
         'workspacePreviewLogoutTemplate' => '',
@@ -1378,6 +1533,7 @@ return [
             'className' => \TYPO3\CMS\Core\Crypto\PasswordHashing\Argon2iPasswordHash::class,
             'options' => [],
         ],
+        'exposeRedirectInformation' => false,
     ],
     'MAIL' => [ // Mail configurations to tune how \TYPO3\CMS\Core\Mail\ classes will send their mails.
         'transport' => 'sendmail',
@@ -1385,10 +1541,15 @@ return [
         'transport_smtp_encrypt' => false,
         'transport_smtp_username' => '',
         'transport_smtp_password' => '',
+        'transport_smtp_domain' => '',
         'transport_sendmail_command' => '',
         'transport_mbox_file' => '',
         'transport_spool_type' => '',
         'transport_spool_filepath' => '',
+        'dsn' => '',
+        'validators' => [
+            \Egulias\EmailValidator\Validation\RFCValidation::class,
+        ],
         'defaultMailFromAddress' => '',
         'defaultMailFromName' => '',
         'defaultMailReplyToAddress' => '',
@@ -1396,21 +1557,21 @@ return [
         'format' => 'both',
         'layoutRootPaths' => [
             0 => 'EXT:core/Resources/Private/Layouts/',
-            10 => 'EXT:backend/Resources/Private/Layouts/'
+            10 => 'EXT:backend/Resources/Private/Layouts/',
         ],
         'partialRootPaths' => [
             0 => 'EXT:core/Resources/Private/Partials/',
-            10 => 'EXT:backend/Resources/Private/Partials/'
+            10 => 'EXT:backend/Resources/Private/Partials/',
         ],
         'templateRootPaths' => [
             0 => 'EXT:core/Resources/Private/Templates/Email/',
-            10 => 'EXT:backend/Resources/Private/Templates/Email/'
+            10 => 'EXT:backend/Resources/Private/Templates/Email/',
         ],
     ],
     'HTTP' => [ // HTTP configuration to tune how TYPO3 behaves on HTTP requests made by TYPO3. Have a look at http://docs.guzzlephp.org/en/latest/request-options.html for some background information on those settings.
         'allow_redirects' => [ // Mixed, set to false if you want to allow redirects, or use it as an array to add more values,
             'max' => 5, // Integer: Maximum number of tries before an exception is thrown.
-            'strict' => false // Boolean: Whether to keep request method on redirects via status 301 and 302 (TRUE, needed for compatibility with <a href="http://www.faqs.org/rfcs/rfc2616">RFC 2616</a>) or switch to GET (FALSE, needed for compatibility with most browsers).
+            'strict' => false, // Boolean: Whether to keep request method on redirects via status 301 and 302 (TRUE, needed for compatibility with <a href="http://www.faqs.org/rfcs/rfc2616">RFC 2616</a>) or switch to GET (FALSE, needed for compatibility with most browsers).
         ],
         'cert' => null,
         'connect_timeout' => 10,
@@ -1421,14 +1582,14 @@ return [
         'version' => '1.1',
         'handler' => [], // Array of callables
         'headers' => [ // Additional HTTP headers sent by every request TYPO3 executes.
-            'User-Agent' => 'TYPO3' // String: Default user agent. Defaults to TYPO3.
-        ]
+            'User-Agent' => 'TYPO3', // String: Default user agent. Defaults to TYPO3.
+        ],
     ],
     'LOG' => [
         'writerConfiguration' => [
             \TYPO3\CMS\Core\Log\LogLevel::WARNING => [
-                \TYPO3\CMS\Core\Log\Writer\FileWriter::class => []
-            ]
+                \TYPO3\CMS\Core\Log\Writer\FileWriter::class => [],
+            ],
         ],
         'TYPO3' => [
             'CMS' => [
@@ -1438,11 +1599,11 @@ return [
                             'writerConfiguration' => [
                                 \TYPO3\CMS\Core\Log\LogLevel::ERROR => [
                                     \TYPO3\CMS\Core\Log\Writer\FileWriter::class => [],
-                                    \TYPO3\CMS\Core\Log\Writer\DatabaseWriter::class => []
-                                ]
-                            ]
-                        ]
-                    ]
+                                    \TYPO3\CMS\Core\Log\Writer\DatabaseWriter::class => [],
+                                ],
+                            ],
+                        ],
+                    ],
                 ],
                 'deprecations' => [
                     'writerConfiguration' => [
@@ -1451,28 +1612,22 @@ return [
                                 'logFileInfix' => 'deprecations',
                                 'disabled' => true,
                             ],
-                        ]
-                    ]
-                ]
-            ]
+                        ],
+                    ],
+                ],
+            ],
         ],
     ],
     'USER' => [],
-    'SC_OPTIONS' => [ // Here you can more or less freely define additional configuration for scripts in TYPO3. Of course the features supported depends on the script. See documentation "Inside TYPO3" for examples. Keys in the array are the relative path of a script (for output scripts it should be the "script ID" as found in a comment in the HTML header ) and values can then be anything that scripts wants to define for itself. The key "GLOBAL" is reserved.
-        'GLOBAL' => [
-            'softRefParser' => [
-                'substitute' => \TYPO3\CMS\Core\Database\SoftReferenceIndex::class,
-                'notify' => \TYPO3\CMS\Core\Database\SoftReferenceIndex::class,
-                'typolink' => \TYPO3\CMS\Core\Database\SoftReferenceIndex::class,
-                'typolink_tag' => \TYPO3\CMS\Core\Database\SoftReferenceIndex::class,
-                'ext_fileref' => \TYPO3\CMS\Core\Database\SoftReferenceIndex::class,
-                'email' => \TYPO3\CMS\Core\Database\SoftReferenceIndex::class,
-                'url' => \TYPO3\CMS\Core\Database\SoftReferenceIndex::class,
-            ],
-        ],
+    // Here you can more or less freely define additional configuration for scripts in TYPO3. Of course the features
+    // supported depends on the script.  Keys in the array are the relative
+    // path of a script (for output scripts it should be the "script ID" as found in a comment in the HTML header ) and
+    // values can then be anything that scripts wants to define for itself. The key "GLOBAL" is reserved.
+    'SC_OPTIONS' => [
         'ext/install' => [
             'update' => [],
         ],
     ],
     'SVCONF' => [],
+    'EXTENSIONS' => [],
 ];

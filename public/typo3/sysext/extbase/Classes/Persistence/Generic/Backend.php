@@ -29,12 +29,10 @@ use TYPO3\CMS\Extbase\Event\Persistence\EntityRemovedFromPersistenceEvent;
 use TYPO3\CMS\Extbase\Event\Persistence\EntityUpdatedInPersistenceEvent;
 use TYPO3\CMS\Extbase\Event\Persistence\ModifyQueryBeforeFetchingObjectDataEvent;
 use TYPO3\CMS\Extbase\Event\Persistence\ModifyResultAfterFetchingObjectDataEvent;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
 use TYPO3\CMS\Extbase\Persistence\Exception\IllegalRelationTypeException;
 use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\ColumnMap;
 use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapFactory;
 use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapper;
-use TYPO3\CMS\Extbase\Persistence\Generic\Qom\QueryObjectModelFactory;
 use TYPO3\CMS\Extbase\Persistence\ObjectMonitoringInterface;
 use TYPO3\CMS\Extbase\Persistence\ObjectStorage;
 use TYPO3\CMS\Extbase\Persistence\PersistenceManagerInterface;
@@ -85,11 +83,6 @@ class Backend implements BackendInterface, SingletonInterface
     protected $reflectionService;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Persistence\Generic\Qom\QueryObjectModelFactory
-     */
-    protected $qomFactory;
-
-    /**
      * @var \TYPO3\CMS\Extbase\Persistence\Generic\Storage\BackendInterface
      */
     protected $storageBackend;
@@ -127,7 +120,6 @@ class Backend implements BackendInterface, SingletonInterface
      * @param \TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface $configurationManager
      * @param Session $session
      * @param \TYPO3\CMS\Extbase\Reflection\ReflectionService $reflectionService
-     * @param \TYPO3\CMS\Extbase\Persistence\Generic\Qom\QueryObjectModelFactory $qomFactory
      * @param \TYPO3\CMS\Extbase\Persistence\Generic\Storage\BackendInterface $storageBackend
      * @param \TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapFactory $dataMapFactory
      * @param EventDispatcherInterface $eventDispatcher
@@ -136,7 +128,6 @@ class Backend implements BackendInterface, SingletonInterface
         ConfigurationManagerInterface $configurationManager,
         Session $session,
         ReflectionService $reflectionService,
-        QueryObjectModelFactory $qomFactory,
         \TYPO3\CMS\Extbase\Persistence\Generic\Storage\BackendInterface $storageBackend,
         DataMapFactory $dataMapFactory,
         EventDispatcherInterface $eventDispatcher
@@ -144,13 +135,11 @@ class Backend implements BackendInterface, SingletonInterface
         $this->configurationManager = $configurationManager;
         $this->session = $session;
         $this->reflectionService = $reflectionService;
-        $this->qomFactory = $qomFactory;
         $this->storageBackend = $storageBackend;
         $this->dataMapFactory = $dataMapFactory;
         $this->eventDispatcher = $eventDispatcher;
 
         $this->referenceIndex = GeneralUtility::makeInstance(ReferenceIndex::class);
-        $this->referenceIndex->enableRuntimeCache();
         $this->aggregateRootObjects = new ObjectStorage();
         $this->deletedEntities = new ObjectStorage();
         $this->changedEntities = new ObjectStorage();
@@ -162,36 +151,6 @@ class Backend implements BackendInterface, SingletonInterface
     public function setPersistenceManager(PersistenceManagerInterface $persistenceManager)
     {
         $this->persistenceManager = $persistenceManager;
-    }
-
-    /**
-     * Returns the repository session
-     *
-     * @return \TYPO3\CMS\Extbase\Persistence\Generic\Session
-     */
-    public function getSession()
-    {
-        return $this->session;
-    }
-
-    /**
-     * Returns the current QOM factory
-     *
-     * @return \TYPO3\CMS\Extbase\Persistence\Generic\Qom\QueryObjectModelFactory
-     */
-    public function getQomFactory()
-    {
-        return $this->qomFactory;
-    }
-
-    /**
-     * Returns the reflection service
-     *
-     * @return \TYPO3\CMS\Extbase\Reflection\ReflectionService
-     */
-    public function getReflectionService()
-    {
-        return $this->reflectionService;
     }
 
     /**
@@ -233,11 +192,9 @@ class Backend implements BackendInterface, SingletonInterface
     {
         if ($object instanceof LazyLoadingProxy) {
             $object = $object->_loadRealInstance();
-            if (!is_object($object)) {
-                return null;
-            }
         }
-        return $this->session->getIdentifierByObject($object);
+
+        return is_object($object) ? $this->session->getIdentifierByObject($object) : null;
     }
 
     /**
@@ -331,7 +288,7 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Persists the given object.
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object The object to be inserted
+     * @param DomainObjectInterface $object The object to be inserted
      */
     protected function persistObject(DomainObjectInterface $object)
     {
@@ -340,10 +297,16 @@ class Backend implements BackendInterface, SingletonInterface
         }
         $row = [];
         $queue = [];
-        $dataMap = $this->dataMapFactory->buildDataMap(get_class($object));
-        $properties = $object->_getProperties();
-        foreach ($properties as $propertyName => $propertyValue) {
-            if (!$dataMap->isPersistableProperty($propertyName) || $this->propertyValueIsLazyLoaded($propertyValue)) {
+        $className = get_class($object);
+        $dataMap = $this->dataMapFactory->buildDataMap($className);
+        $classSchema = $this->reflectionService->getClassSchema($className);
+        foreach ($classSchema->getDomainObjectProperties() as $property) {
+            $propertyName = $property->getName();
+            if (!$dataMap->isPersistableProperty($propertyName)) {
+                continue;
+            }
+            $propertyValue = $object->_getProperty($propertyName);
+            if ($this->propertyValueIsLazyLoaded($propertyValue)) {
                 continue;
             }
             $columnMap = $dataMap->getColumnMap($propertyName);
@@ -411,15 +374,14 @@ class Backend implements BackendInterface, SingletonInterface
      * with '@TYPO3\CMS\Extbase\Annotation\ORM\Cascade("remove")' if you want them to be deleted as well.
      *
      * @param \TYPO3\CMS\Extbase\Persistence\ObjectStorage $objectStorage The object storage to be persisted.
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject The parent object. One of the properties holds the object storage.
+     * @param DomainObjectInterface $parentObject The parent object. One of the properties holds the object storage.
      * @param string $propertyName The name of the property holding the object storage.
      * @param array $row The row array of the parent object to be persisted. It's passed by reference and gets filled with either a comma separated list of uids (csv) or the number of contained objects.
      */
     protected function persistObjectStorage(ObjectStorage $objectStorage, DomainObjectInterface $parentObject, $propertyName, array &$row)
     {
         $className = get_class($parentObject);
-        $objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        $dataMapper = $objectManager->get(DataMapper::class);
+        $dataMapper = GeneralUtility::makeInstance(DataMapper::class);
         $columnMap = $this->dataMapFactory->buildDataMap($className)->getColumnMap($propertyName);
         $property = $this->reflectionService->getClassSchema($className)->getProperty($propertyName);
         foreach ($this->getRemovedChildObjects($parentObject, $propertyName) as $removedObject) {
@@ -475,7 +437,7 @@ class Backend implements BackendInterface, SingletonInterface
      * Returns the removed objects determined by a comparison of the clean property value
      * with the actual property value.
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object The object
+     * @param DomainObjectInterface $object The object
      * @param string $propertyName
      * @return array An array of removed objects
      */
@@ -497,8 +459,8 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Updates the fields defining the relation between the object and the parent object.
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject
+     * @param DomainObjectInterface $object
+     * @param DomainObjectInterface $parentObject
      * @param string $parentPropertyName
      * @param int $sortingPosition
      */
@@ -517,8 +479,8 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Updates the fields defining the relation between the object and the parent object.
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject
+     * @param DomainObjectInterface $object
+     * @param DomainObjectInterface $parentObject
      * @param string $parentPropertyName
      * @param int $sortingPosition
      */
@@ -536,8 +498,8 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Updates fields defining the relation between the object and the parent object in relation has-many.
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject
+     * @param DomainObjectInterface $object
+     * @param DomainObjectInterface $parentObject
      * @param string $parentPropertyName
      * @param int $sortingPosition
      * @throws \TYPO3\CMS\Extbase\Persistence\Exception\IllegalRelationTypeException
@@ -578,8 +540,8 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Updates the fields defining the relation between the object and the parent object.
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject
+     * @param DomainObjectInterface $object
+     * @param DomainObjectInterface $parentObject
      * @param string $parentPropertyName
      */
     protected function detachObjectFromParentObject(DomainObjectInterface $object, DomainObjectInterface $parentObject, $parentPropertyName)
@@ -615,11 +577,11 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Inserts an object in the storage backend
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object The object to be inserted in the storage
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject The parentobject.
+     * @param DomainObjectInterface $object The object to be inserted in the storage
+     * @param DomainObjectInterface $parentObject The parentobject.
      * @param string $parentPropertyName
      */
-    protected function insertObject(DomainObjectInterface $object, DomainObjectInterface $parentObject = null, $parentPropertyName = '')
+    protected function insertObject(DomainObjectInterface $object, ?DomainObjectInterface $parentObject = null, $parentPropertyName = '')
     {
         if ($object instanceof AbstractValueObject) {
             $result = $this->getUidOfAlreadyPersistedValueObject($object);
@@ -628,11 +590,17 @@ class Backend implements BackendInterface, SingletonInterface
                 return;
             }
         }
-        $dataMap = $this->dataMapFactory->buildDataMap(get_class($object));
+        $className = get_class($object);
+        $dataMap = $this->dataMapFactory->buildDataMap($className);
         $row = [];
-        $properties = $object->_getProperties();
-        foreach ($properties as $propertyName => $propertyValue) {
-            if (!$dataMap->isPersistableProperty($propertyName) || $this->propertyValueIsLazyLoaded($propertyValue)) {
+        $classSchema = $this->reflectionService->getClassSchema($className);
+        foreach ($classSchema->getDomainObjectProperties() as $property) {
+            $propertyName = $property->getName();
+            if (!$dataMap->isPersistableProperty($propertyName)) {
+                continue;
+            }
+            $propertyValue = $object->_getProperty($propertyName);
+            if ($this->propertyValueIsLazyLoaded($propertyValue)) {
                 continue;
             }
             $columnMap = $dataMap->getColumnMap($propertyName);
@@ -678,7 +646,7 @@ class Backend implements BackendInterface, SingletonInterface
             $this->eventDispatcher->dispatch(new EntityAddedToPersistenceEvent($object));
         }
         $frameworkConfiguration = $this->configurationManager->getConfiguration(ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK);
-        if ($frameworkConfiguration['persistence']['updateReferenceIndex'] === '1') {
+        if (($frameworkConfiguration['persistence']['updateReferenceIndex'] ?? '') === '1') {
             $this->referenceIndex->updateRefIndexTable($dataMap->getTableName(), $uid);
         }
         $this->session->registerObject($object, $uid);
@@ -701,8 +669,8 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Inserts mm-relation into a relation table
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object The related object
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject The parent object
+     * @param DomainObjectInterface $object The related object
+     * @param DomainObjectInterface $parentObject The parent object
      * @param string $propertyName The name of the parent object's property where the related objects are stored in
      * @param int $sortingPosition Defaults to NULL
      * @return int The uid of the inserted row
@@ -718,7 +686,7 @@ class Backend implements BackendInterface, SingletonInterface
         $row = [
             $columnMap->getParentKeyFieldName() => (int)$parentUid,
             $columnMap->getChildKeyFieldName() => (int)$object->getUid(),
-            $columnMap->getChildSortByFieldName() => $sortingPosition !== null ? (int)$sortingPosition : 0
+            $columnMap->getChildSortByFieldName() => $sortingPosition !== null ? (int)$sortingPosition : 0,
         ];
         $relationTableName = $columnMap->getRelationTableName();
         if ($columnMap->getRelationTablePageIdColumnName() !== null) {
@@ -739,8 +707,8 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Updates mm-relation in a relation table
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object The related object
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject The parent object
+     * @param DomainObjectInterface $object The related object
+     * @param DomainObjectInterface $parentObject The parent object
      * @param string $propertyName The name of the parent object's property where the related objects are stored in
      * @param int $sortingPosition Defaults to NULL
      * @return bool TRUE if update was successfully
@@ -752,7 +720,7 @@ class Backend implements BackendInterface, SingletonInterface
         $row = [
             $columnMap->getParentKeyFieldName() => (int)$parentObject->getUid(),
             $columnMap->getChildKeyFieldName() => (int)$object->getUid(),
-            $columnMap->getChildSortByFieldName() => (int)$sortingPosition
+            $columnMap->getChildSortByFieldName() => (int)$sortingPosition,
         ];
         $relationTableName = $columnMap->getRelationTableName();
         $relationTableMatchFields = $columnMap->getRelationTableMatchFields();
@@ -769,7 +737,7 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Delete all mm-relations of a parent from a relation table
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject The parent object
+     * @param DomainObjectInterface $parentObject The parent object
      * @param string $parentPropertyName The name of the parent object's property where the related objects are stored in
      * @return bool TRUE if delete was successfully
      */
@@ -779,7 +747,7 @@ class Backend implements BackendInterface, SingletonInterface
         $columnMap = $dataMap->getColumnMap($parentPropertyName);
         $relationTableName = $columnMap->getRelationTableName();
         $relationMatchFields = [
-            $columnMap->getParentKeyFieldName() => (int)$parentObject->getUid()
+            $columnMap->getParentKeyFieldName() => (int)$parentObject->getUid(),
         ];
         $relationTableMatchFields = $columnMap->getRelationTableMatchFields();
         if (is_array($relationTableMatchFields)) {
@@ -792,8 +760,8 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Delete an mm-relation from a relation table
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $relatedObject The related object
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject The parent object
+     * @param DomainObjectInterface $relatedObject The related object
+     * @param DomainObjectInterface $parentObject The parent object
      * @param string $parentPropertyName The name of the parent object's property where the related objects are stored in
      * @return bool
      */
@@ -804,7 +772,7 @@ class Backend implements BackendInterface, SingletonInterface
         $relationTableName = $columnMap->getRelationTableName();
         $relationMatchFields = [
             $columnMap->getParentKeyFieldName() => (int)$parentObject->getUid(),
-            $columnMap->getChildKeyFieldName() => (int)$relatedObject->getUid()
+            $columnMap->getChildKeyFieldName() => (int)$relatedObject->getUid(),
         ];
         $relationTableMatchFields = $columnMap->getRelationTableMatchFields();
         if (is_array($relationTableMatchFields)) {
@@ -815,65 +783,9 @@ class Backend implements BackendInterface, SingletonInterface
     }
 
     /**
-     * Fetches maximal value currently used for sorting field in parent table
-     *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $parentObject The parent object
-     * @param string $parentPropertyName The name of the parent object's property where the related objects are stored in
-     * @throws \TYPO3\CMS\Extbase\Persistence\Exception\IllegalRelationTypeException
-     * @return mixed the max value
-     */
-    protected function fetchMaxSortingFromParentTable(DomainObjectInterface $parentObject, $parentPropertyName)
-    {
-        $parentDataMap = $this->dataMapFactory->buildDataMap(get_class($parentObject));
-        $parentColumnMap = $parentDataMap->getColumnMap($parentPropertyName);
-        if ($parentColumnMap->getTypeOfRelation() === ColumnMap::RELATION_HAS_MANY) {
-            $tableName = $parentColumnMap->getChildTableName();
-            $sortByFieldName = $parentColumnMap->getChildSortByFieldName();
-
-            if (empty($sortByFieldName)) {
-                return false;
-            }
-            $matchFields = [];
-            $parentKeyFieldName = $parentColumnMap->getParentKeyFieldName();
-            if ($parentKeyFieldName !== null) {
-                $matchFields[$parentKeyFieldName] = $parentObject->getUid();
-                $parentTableFieldName = $parentColumnMap->getParentTableFieldName();
-                if ($parentTableFieldName !== null) {
-                    $matchFields[$parentTableFieldName] = $parentDataMap->getTableName();
-                }
-            }
-
-            if (empty($matchFields)) {
-                return false;
-            }
-        } elseif ($parentColumnMap->getTypeOfRelation() === ColumnMap::RELATION_HAS_AND_BELONGS_TO_MANY) {
-            $tableName = $parentColumnMap->getRelationTableName();
-            $sortByFieldName = $parentColumnMap->getChildSortByFieldName();
-
-            $matchFields = [
-                $parentColumnMap->getParentKeyFieldName() => (int)$parentObject->getUid()
-            ];
-
-            $relationTableMatchFields = $parentColumnMap->getRelationTableMatchFields();
-            if (is_array($relationTableMatchFields)) {
-                $matchFields = array_merge($relationTableMatchFields, $matchFields);
-            }
-        } else {
-            throw new IllegalRelationTypeException('Unexpected parent column relation type: ' . $parentColumnMap->getTypeOfRelation(), 1345368106);
-        }
-
-        $result = $this->storageBackend->getMaxValueFromTable(
-            $tableName,
-            $matchFields,
-            $sortByFieldName
-        );
-        return $result;
-    }
-
-    /**
      * Updates a given object in the storage
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object The object to be updated
+     * @param DomainObjectInterface $object The object to be updated
      * @param array $row Row to be stored
      * @return bool
      */
@@ -892,7 +804,7 @@ class Backend implements BackendInterface, SingletonInterface
         $this->eventDispatcher->dispatch(new EntityUpdatedInPersistenceEvent($object));
 
         $frameworkConfiguration = $this->configurationManager->getConfiguration(ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK);
-        if ($frameworkConfiguration['persistence']['updateReferenceIndex'] === '1') {
+        if (($frameworkConfiguration['persistence']['updateReferenceIndex'] ?? '') === '1') {
             $this->referenceIndex->updateRefIndexTable($dataMap->getTableName(), $row['uid']);
         }
         return true;
@@ -901,7 +813,7 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Adds common database fields to a row
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object
+     * @param DomainObjectInterface $object
      * @param array $row
      */
     protected function addCommonFieldsToRow(DomainObjectInterface $object, array &$row)
@@ -919,7 +831,7 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Adjusts the common date fields of the given row to the current time
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object
+     * @param DomainObjectInterface $object
      * @param array $row The row to be updated
      */
     protected function addCommonDateFieldsToRow(DomainObjectInterface $object, array &$row)
@@ -951,7 +863,7 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Deletes an object
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object The object to be removed from the storage
+     * @param DomainObjectInterface $object The object to be removed from the storage
      * @param bool $markAsDeleted Whether to just flag the row deleted (default) or really delete it
      */
     protected function removeEntity(DomainObjectInterface $object, $markAsDeleted = true)
@@ -962,7 +874,7 @@ class Backend implements BackendInterface, SingletonInterface
             $deletedColumnName = $dataMap->getDeletedFlagColumnName();
             $row = [
                 'uid' => $object->getUid(),
-                $deletedColumnName => 1
+                $deletedColumnName => 1,
             ];
             $this->addCommonDateFieldsToRow($object, $row);
             $this->storageBackend->updateRow($tableName, $row);
@@ -973,7 +885,7 @@ class Backend implements BackendInterface, SingletonInterface
 
         $this->removeRelatedObjects($object);
         $frameworkConfiguration = $this->configurationManager->getConfiguration(ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK);
-        if ($frameworkConfiguration['persistence']['updateReferenceIndex'] === '1') {
+        if (($frameworkConfiguration['persistence']['updateReferenceIndex'] ?? '') === '1') {
             $this->referenceIndex->updateRefIndexTable($tableName, $object->getUid());
         }
     }
@@ -981,20 +893,20 @@ class Backend implements BackendInterface, SingletonInterface
     /**
      * Remove related objects
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object The object to scanned for related objects
+     * @param DomainObjectInterface $object The object to scanned for related objects
      */
     protected function removeRelatedObjects(DomainObjectInterface $object)
     {
         $className = get_class($object);
         $dataMap = $this->dataMapFactory->buildDataMap($className);
         $classSchema = $this->reflectionService->getClassSchema($className);
-        $properties = $object->_getProperties();
-        foreach ($properties as $propertyName => $propertyValue) {
+        foreach ($classSchema->getDomainObjectProperties() as $property) {
+            $propertyName = $property->getName();
             $columnMap = $dataMap->getColumnMap($propertyName);
             if ($columnMap === null) {
                 continue;
             }
-            $property = $classSchema->getProperty($propertyName);
+            $propertyValue = $object->_getProperty($propertyName);
             if ($property->getCascadeValue() === 'remove') {
                 if ($columnMap->getTypeOfRelation() === ColumnMap::RELATION_HAS_MANY) {
                     foreach ($propertyValue as $containedObject) {
@@ -1019,10 +931,10 @@ class Backend implements BackendInterface, SingletonInterface
      * - If there is a TypoScript configuration "classes.CLASSNAME.newRecordStoragePid", that is used to store new records.
      * - If there is no such TypoScript configuration, it uses the first value of The "storagePid" taken for reading records.
      *
-     * @param \TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface $object
+     * @param DomainObjectInterface|null $object
      * @return int the storage Page ID where the object should be stored
      */
-    protected function determineStoragePageIdForNewRecord(DomainObjectInterface $object = null)
+    protected function determineStoragePageIdForNewRecord(?DomainObjectInterface $object = null)
     {
         $frameworkConfiguration = $this->configurationManager->getConfiguration(ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK);
         if ($object !== null) {
@@ -1049,15 +961,13 @@ class Backend implements BackendInterface, SingletonInterface
      * Checks explicitly for null values as DataMapper's getPlainValue would convert this to 'NULL'
      *
      * @param mixed $input The value that will be converted
-     * @param ColumnMap $columnMap Optional column map for retrieving the date storage format
+     * @param ColumnMap|null $columnMap Optional column map for retrieving the date storage format
      * @return int|string|null
      */
-    protected function getPlainValue($input, ColumnMap $columnMap = null)
+    protected function getPlainValue($input, ?ColumnMap $columnMap = null)
     {
-        $objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        $dataMapper = $objectManager->get(DataMapper::class);
         return $input !== null
-            ? $dataMapper->getPlainValue($input, $columnMap)
+            ? GeneralUtility::makeInstance(DataMapper::class)->getPlainValue($input, $columnMap)
             : null;
     }
 }

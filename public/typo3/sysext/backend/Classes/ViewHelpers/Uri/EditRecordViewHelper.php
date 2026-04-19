@@ -37,14 +37,14 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
  *
  *    <be:uri.editRecord uid="42" table="a_table" returnUrl="foo/bar" />
  *
- * ``/typo3/index.php?route=/record/edit&edit[a_table][42]=edit&returnUrl=foo/bar``
+ * ``/typo3/record/edit?edit[a_table][42]=edit&returnUrl=foo/bar``
  *
  * URI to the edit record action: edit only the fields title and subtitle of
  * page uid=42 and return to foo/bar::
  *
  *    <be:uri.editRecord uid="42" table="pages" fields="title,subtitle" returnUrl="foo/bar" />
  *
- * ``<a href="/typo3/index.php?route=/record/edit&edit[pages][42]=edit&returnUrl=foo/bar&columnsOnly=title,subtitle">``
+ * ``<a href="/typo3/record/edit&edit[pages][42]=edit&returnUrl=foo/bar&columnsOnly=title,subtitle">``
  */
 class EditRecordViewHelper extends AbstractViewHelper
 {
@@ -72,12 +72,12 @@ class EditRecordViewHelper extends AbstractViewHelper
             throw new \InvalidArgumentException('Uid must be a positive integer, ' . $arguments['uid'] . ' given.', 1526128259);
         }
         if (empty($arguments['returnUrl'])) {
-            $arguments['returnUrl'] = GeneralUtility::getIndpEnv('REQUEST_URI');
+            $arguments['returnUrl'] = $renderingContext->getRequest()->getAttribute('normalizedParams')->getRequestUri();
         }
 
         $params = [
             'edit' => [$arguments['table'] => [$arguments['uid'] => 'edit']],
-            'returnUrl' => $arguments['returnUrl']
+            'returnUrl' => $arguments['returnUrl'],
         ];
         if ($arguments['fields'] ?? false) {
             $params['columnsOnly'] = $arguments['fields'];

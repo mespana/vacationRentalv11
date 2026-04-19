@@ -28,6 +28,7 @@ use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Crypto\PasswordHashing\PasswordHashFactory;
 use TYPO3\CMS\Core\Crypto\PasswordHashing\PasswordHashInterface;
 use TYPO3\CMS\Core\Crypto\Random;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
@@ -38,6 +39,7 @@ use TYPO3\CMS\Core\Database\Query\Restriction\StartTimeRestriction;
 use TYPO3\CMS\Core\Http\NormalizedParams;
 use TYPO3\CMS\Core\Mail\FluidEmail;
 use TYPO3\CMS\Core\Mail\Mailer;
+use TYPO3\CMS\Core\Session\SessionManager;
 use TYPO3\CMS\Core\SysLog\Action\Login as SystemLogLoginAction;
 use TYPO3\CMS\Core\SysLog\Error as SystemLogErrorClassification;
 use TYPO3\CMS\Core\SysLog\Type as SystemLogType;
@@ -75,33 +77,28 @@ class PasswordReset implements LoggerAwareInterface
             ->select('uid')
             ->from('be_users')
             ->setMaxResults(1)
-            ->execute();
-        return (int)$statement->fetchColumn() > 0;
+            ->executeQuery();
+        return (int)$statement->fetchOne() > 0;
     }
 
     /**
-     * Check if a specific backend user can be used to trigger an email reset. Basically checks if the functionality
-     * is enabled in general, and if the user has email + password set.
+     * Check if a specific backend user can be used to trigger an email reset for (email + password set)
      *
      * @param int $userId
      * @return bool
      */
     public function isEnabledForUser(int $userId): bool
     {
-        // Option not explicitly enabled
-        if (!($GLOBALS['TYPO3_CONF_VARS']['BE']['passwordReset'] ?? false)) {
-            return false;
-        }
         $queryBuilder = $this->getPreparedQueryBuilder();
         $statement = $queryBuilder
             ->select('uid')
             ->from('be_users')
             ->andWhere(
-                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($userId, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($userId, Connection::PARAM_INT))
             )
             ->setMaxResults(1)
-            ->execute();
-        return $statement->fetchColumn() > 0;
+            ->executeQuery();
+        return $statement->fetchOne() > 0;
     }
 
     /**
@@ -122,18 +119,18 @@ class PasswordReset implements LoggerAwareInterface
             return;
         }
         if ($this->hasExceededMaximumAttemptsForReset($context, $emailAddress)) {
-            $this->logger->alert('Password reset requested for email "' . $emailAddress . '" . but was requested too many times.');
+            $this->logger->alert('Password reset requested for email {email} but was requested too many times.', ['email' => $emailAddress]);
             return;
         }
         $queryBuilder = $this->getPreparedQueryBuilder();
         $users = $queryBuilder
-            ->select('uid', 'email', 'username', 'realName', 'uc', 'lang')
+            ->select('uid', 'email', 'username', 'realName', 'lang')
             ->from('be_users')
             ->andWhere(
                 $queryBuilder->expr()->eq('email', $queryBuilder->createNamedParameter($emailAddress))
             )
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
         if (!is_array($users) || count($users) === 0) {
             // No user found, do nothing, also no log to sys_log in order avoid log flooding
             $this->logger->warning('Password reset requested for email but no valid users');
@@ -164,14 +161,14 @@ class PasswordReset implements LoggerAwareInterface
             ->setTemplate('PasswordReset/AmbiguousResetRequested');
 
         GeneralUtility::makeInstance(Mailer::class)->send($emailObject);
-        $this->logger->warning('Password reset sent to email address ' . $emailAddress . ' but multiple accounts found');
+        $this->logger->warning('Password reset sent to email address {email} but multiple accounts found', ['email' => $emailAddress]);
         $this->log(
             'Sent password reset email to email address %s but with multiple accounts attached.',
             SystemLogLoginAction::PASSWORD_RESET_REQUEST,
             SystemLogErrorClassification::WARNING,
             0,
             [
-                'email' => $emailAddress
+                'email' => $emailAddress,
             ],
             NormalizedParams::createFromRequest($request)->getRemoteAddress(),
             $context
@@ -188,7 +185,6 @@ class PasswordReset implements LoggerAwareInterface
      */
     protected function sendResetEmail(ServerRequestInterface $request, Context $context, array $user, string $emailAddress): void
     {
-        $uc = unserialize($user['uc'] ?? '', ['allowed_classes' => false]);
         $resetLink = $this->generateResetLinkForUser($context, (int)$user['uid'], (string)$user['email']);
         $emailObject = GeneralUtility::makeInstance(FluidEmail::class);
         $emailObject
@@ -196,19 +192,22 @@ class PasswordReset implements LoggerAwareInterface
             ->setRequest($request)
             ->assign('name', $user['realName'])
             ->assign('email', $user['email'])
-            ->assign('language', $uc['lang'] ?? $user['lang'] ?: 'default')
+            ->assign('language', $user['lang'] ?: 'default')
             ->assign('resetLink', $resetLink)
             ->setTemplate('PasswordReset/ResetRequested');
 
         GeneralUtility::makeInstance(Mailer::class)->send($emailObject);
-        $this->logger->info('Sent password reset email to email address ' . $emailAddress . ' for user ' . $user['username']);
+        $this->logger->info('Sent password reset email to email address {email} for user {username}', [
+            'email' => $emailAddress,
+            'username' => $user['username'],
+        ]);
         $this->log(
             'Sent password reset email to email address %s',
             SystemLogLoginAction::PASSWORD_RESET_REQUEST,
             SystemLogErrorClassification::SECURITY_NOTICE,
             (int)$user['uid'],
             [
-                'email' => $user['email']
+                'email' => $user['email'],
             ],
             NormalizedParams::createFromRequest($request)->getRemoteAddress(),
             $context
@@ -249,7 +248,7 @@ class PasswordReset implements LoggerAwareInterface
                 // "expiration date"
                 'e' => $expiresOn->getTimestamp(),
                 // "identity"
-                'i' => hash('sha1', $emailAddress . (string)$userId)
+                'i' => hash('sha1', $emailAddress . (string)$userId),
             ],
             UriBuilder::ABSOLUTE_URL
         );
@@ -281,6 +280,11 @@ class PasswordReset implements LoggerAwareInterface
      */
     protected function findValidUserForToken(string $token, string $identity, int $expirationTimestamp): ?array
     {
+        // Early return if token expired
+        if ($expirationTimestamp < time()) {
+            return null;
+        }
+
         $user = null;
         // Find the token in the database
         $queryBuilder = $this->getPreparedQueryBuilder();
@@ -292,11 +296,11 @@ class PasswordReset implements LoggerAwareInterface
             $queryBuilder->andWhere(
                 $queryBuilder->expr()->comparison('SHA1(CONCAT(' . $queryBuilder->quoteIdentifier('email') . ', ' . $queryBuilder->quoteIdentifier('uid') . '))', $queryBuilder->expr()::EQ, $queryBuilder->createNamedParameter($identity))
             );
-            $user = $queryBuilder->execute()->fetch();
+            $user = $queryBuilder->executeQuery()->fetchAssociative();
         } else {
             // no native SHA1/ CONCAT functionality, has to be done in PHP
-            $stmt = $queryBuilder->execute();
-            while ($row = $stmt->fetch()) {
+            $stmt = $queryBuilder->executeQuery();
+            while ($row = $stmt->fetchAssociative()) {
                 if (hash_equals(hash('sha1', $row['email'] . (string)$row['uid']), $identity)) {
                     $user = $row;
                     break;
@@ -328,8 +332,8 @@ class PasswordReset implements LoggerAwareInterface
         $expirationTimestamp = (int)($request->getQueryParams()['e'] ?? '');
         $identityHash = (string)($request->getQueryParams()['i'] ?? '');
         $token = (string)($request->getQueryParams()['t'] ?? '');
-        $newPassword = (string)$request->getParsedBody()['password'];
-        $newPasswordRepeat = (string)$request->getParsedBody()['passwordrepeat'];
+        $newPassword = (string)($request->getParsedBody()['password'] ?? '');
+        $newPasswordRepeat = (string)($request->getParsedBody()['passwordrepeat'] ?? '');
         if (strlen($newPassword) < 8 || $newPassword !== $newPasswordRepeat) {
             $this->logger->debug('Password reset not possible due to weak password');
             return false;
@@ -345,7 +349,9 @@ class PasswordReset implements LoggerAwareInterface
             ->getConnectionForTable('be_users')
             ->update('be_users', ['password_reset_token' => '', 'password' => $this->getHasher()->getHashedPassword($newPassword)], ['uid' => $userId]);
 
-        $this->logger->info('Password reset successful for user ' . $userId);
+        $this->invalidateUserSessions($userId);
+
+        $this->logger->info('Password reset successful for user {user_id)', ['user_id' => $userId]);
         $this->log(
             'Password reset successful for user %s',
             SystemLogLoginAction::PASSWORD_RESET_ACCOMPLISHED,
@@ -353,7 +359,7 @@ class PasswordReset implements LoggerAwareInterface
             $userId,
             [
                 'email' => $user['email'],
-                'user' => $userId
+                'user' => $userId,
             ],
             NormalizedParams::createFromRequest($request)->getRemoteAddress(),
             $context
@@ -390,7 +396,7 @@ class PasswordReset implements LoggerAwareInterface
         );
         if (!($GLOBALS['TYPO3_CONF_VARS']['BE']['passwordResetForAdmins'] ?? false)) {
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->eq('admin', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('admin', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT))
             );
         }
         return $queryBuilder;
@@ -417,6 +423,8 @@ class PasswordReset implements LoggerAwareInterface
         $fields = [
             'userid' => $userId,
             'type' => SystemLogType::LOGIN,
+            'channel' => SystemLogType::toChannel(SystemLogType::LOGIN),
+            'level' => SystemLogType::toLevel(SystemLogType::LOGIN),
             'action' => $action,
             'error' => $error,
             'details_nr' => 1,
@@ -428,7 +436,7 @@ class PasswordReset implements LoggerAwareInterface
             'tstamp' => $context->getAspect('date')->get('timestamp'),
             'event_pid' => 0,
             'NEWid' => '',
-            'workspace' => 0
+            'workspace' => 0,
         ];
 
         $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('sys_log');
@@ -436,20 +444,22 @@ class PasswordReset implements LoggerAwareInterface
             'sys_log',
             $fields,
             [
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_STR,
+                Connection::PARAM_INT,
+                Connection::PARAM_INT,
+                Connection::PARAM_STR,
+                Connection::PARAM_STR,
+                Connection::PARAM_INT,
+                Connection::PARAM_INT,
+                Connection::PARAM_INT,
+                Connection::PARAM_STR,
+                Connection::PARAM_STR,
+                Connection::PARAM_STR,
+                Connection::PARAM_INT,
+                Connection::PARAM_STR,
+                Connection::PARAM_INT,
+                Connection::PARAM_INT,
+                Connection::PARAM_STR,
+                Connection::PARAM_STR,
             ]
         );
     }
@@ -486,9 +496,19 @@ class PasswordReset implements LoggerAwareInterface
                 $queryBuilder->expr()->eq('type', $queryBuilder->createNamedParameter(SystemLogType::LOGIN)),
                 $queryBuilder->expr()->eq('action', $queryBuilder->createNamedParameter(SystemLogLoginAction::PASSWORD_RESET_REQUEST)),
                 $queryBuilder->expr()->eq('log_data', $queryBuilder->createNamedParameter(serialize(['email' => $email]))),
-                $queryBuilder->expr()->gte('tstamp', $queryBuilder->createNamedParameter($since->getTimestamp(), \PDO::PARAM_INT))
+                $queryBuilder->expr()->gte('tstamp', $queryBuilder->createNamedParameter($since->getTimestamp(), Connection::PARAM_INT))
             )
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
+    }
+
+    /**
+     * Invalidate all backend user sessions by given user id
+     */
+    protected function invalidateUserSessions(int $userId): void
+    {
+        $sessionManager = GeneralUtility::makeInstance(SessionManager::class);
+        $sessionBackend = $sessionManager->getSessionBackend('BE');
+        $sessionManager->invalidateAllSessionsByUserId($sessionBackend, $userId);
     }
 }

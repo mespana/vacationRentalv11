@@ -15,10 +15,13 @@
 
 namespace TYPO3\CMS\Core\Error;
 
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
+use Psr\Log\LogLevel;
+use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Database\ConnectionPool;
-use TYPO3\CMS\Core\Log\LogLevel;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Log\LogManager;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
@@ -39,24 +42,33 @@ class ErrorHandler implements ErrorHandlerInterface, LoggerAwareInterface
 
     /**
      * Error levels which should result in an exception thrown.
-     *
-     * @var int
      */
-    protected $exceptionalErrors = 0;
+    protected int $exceptionalErrors = 0;
 
     /**
      * Error levels which should be handled.
-     *
-     * @var int
      */
-    protected $errorHandlerErrors = 0;
+    protected int $errorHandlerErrors = 0;
 
     /**
      * Whether to write a flash message in case of an error
-     *
-     * @var bool
      */
-    protected $debugMode = false;
+    protected bool $debugMode = false;
+
+    protected const ERROR_LEVEL_LABELS = [
+        E_WARNING => 'PHP Warning',
+        E_NOTICE => 'PHP Notice',
+        E_USER_ERROR => 'PHP User Error',
+        E_USER_WARNING => 'PHP User Warning',
+        E_USER_NOTICE => 'PHP User Notice',
+        E_RECOVERABLE_ERROR => 'PHP Catchable Fatal Error',
+        E_USER_DEPRECATED => 'TYPO3 Deprecation Notice',
+        E_DEPRECATED => 'PHP Runtime Deprecation Notice',
+        // @todo: Remove 2048 (deprecated E_STRICT) in v14, as this value is no longer used by PHP itself
+        //        and only kept here here because possible custom PHP extensions may still use it.
+        //        See https://wiki.php.net/rfc/deprecations_php_8_4#remove_e_strict_error_level_and_deprecate_e_strict_constant
+        2048 /* deprecated E_STRICT */ => 'PHP Runtime Notice',
+    ];
 
     /**
      * Registers this class as default error handler
@@ -93,15 +105,15 @@ class ErrorHandler implements ErrorHandlerInterface, LoggerAwareInterface
 
     public function registerErrorHandler()
     {
-        set_error_handler([$this, 'handleError'], $this->errorHandlerErrors);
+        set_error_handler([$this, 'handleError']);
     }
 
     /**
      * Handles an error.
      * If the error is registered as exceptionalError it will by converted into an exception, to be handled
      * by the configured exceptionhandler. Additionally the error message is written to the configured logs.
-     * If TYPO3_MODE is 'BE' the error message is also added to the flashMessageQueue, in FE the error message
-     * is displayed in the admin panel (as TsLog message)
+     * If application is backend, the error message is also added to the flashMessageQueue, in frontend the
+     * error message is displayed in the admin panel (as TsLog message).
      *
      * @param int $errorLevel The error level - one of the E_* constants
      * @param string $errorMessage The error message
@@ -112,98 +124,114 @@ class ErrorHandler implements ErrorHandlerInterface, LoggerAwareInterface
      */
     public function handleError($errorLevel, $errorMessage, $errorFile, $errorLine)
     {
-        $flashMessageSeverity = FlashMessage::OK;
-        // Don't do anything if error_reporting is disabled by an @ sign or $errorLevel is something we won't handle
-        $shouldHandleErrorLevel = (bool)($this->errorHandlerErrors & $errorLevel);
-        if (error_reporting() === 0 || !$shouldHandleErrorLevel) {
-            return true;
+        // Filter all errors, that should not be reported/ handled from current error reporting
+        $reportingLevel = $this->errorHandlerErrors & error_reporting();
+        // Since symfony does this:
+        // @trigger_error('...', E_USER_DEPRECATED), and we DO want to log these,
+        // we always enforce deprecation messages to be handled, even when they are silenced
+        $reportingLevel |= E_USER_DEPRECATED;
+        $shouldHandleError = (bool)($reportingLevel & $errorLevel);
+        if (!$shouldHandleError) {
+            return self::ERROR_HANDLED;
         }
-        $errorLevels = [
-            E_WARNING => 'PHP Warning',
-            E_NOTICE => 'PHP Notice',
-            E_USER_ERROR => 'PHP User Error',
-            E_USER_WARNING => 'PHP User Warning',
-            E_USER_NOTICE => 'PHP User Notice',
-            E_STRICT => 'PHP Runtime Notice',
-            E_RECOVERABLE_ERROR => 'PHP Catchable Fatal Error',
-            E_USER_DEPRECATED => 'TYPO3 Deprecation Notice',
-            E_DEPRECATED => 'PHP Runtime Deprecation Notice'
-        ];
-        $message = $errorLevels[$errorLevel] . ': ' . $errorMessage . ' in ' . $errorFile . ' line ' . $errorLine;
+
+        $message = self::ERROR_LEVEL_LABELS[$errorLevel] . ': ' . $errorMessage . ' in ' . $errorFile . ' line ' . $errorLine;
         if ($errorLevel & $this->exceptionalErrors) {
             throw new Exception($message, 1476107295);
         }
+
+        $message = $this->getFormattedLogMessage($message);
+
+        if ($errorLevel === E_USER_DEPRECATED || $errorLevel === E_DEPRECATED) {
+            $logger = GeneralUtility::makeInstance(LogManager::class)->getLogger('TYPO3.CMS.deprecations');
+            $logger->notice($message);
+            return self::ERROR_HANDLED;
+        }
+
         switch ($errorLevel) {
             case E_USER_ERROR:
             case E_RECOVERABLE_ERROR:
-                // no $flashMessageSeverity, as there will be no flash message for errors
-                $severity = 2;
+                $logLevel = LogLevel::ERROR;
                 break;
             case E_USER_WARNING:
             case E_WARNING:
-                $flashMessageSeverity = FlashMessage::WARNING;
-                $severity = 1;
+                $logLevel = LogLevel::WARNING;
                 break;
             default:
-                $flashMessageSeverity = FlashMessage::NOTICE;
-                $severity = 0;
+                $logLevel = LogLevel::NOTICE;
         }
-        $logTitle = 'Core: Error handler (' . TYPO3_MODE . ')';
-        $message = $logTitle . ': ' . $message;
 
-        if ($errorLevel === E_USER_DEPRECATED) {
-            $logger = GeneralUtility::makeInstance(LogManager::class)->getLogger('TYPO3.CMS.deprecations');
-            $logger->notice($message);
-            return true;
-        }
         if ($this->logger) {
-            $this->logger->log(LogLevel::normalizeLevel(LogLevel::NOTICE) - $severity, $message);
+            $this->logger->log($logLevel, $message);
         }
 
         try {
             // Write error message to TSlog (admin panel)
-            $this->getTimeTracker()->setTSlogMessage($message, $severity + 1);
+            $this->getTimeTracker()->setTSlogMessage($message, $logLevel);
         } catch (\Throwable $e) {
             // Silently catch in case an error occurs before the DI container is in place
         }
         // Write error message to sys_log table (ext: belog, Tools->Log)
-        if ($errorLevel & $GLOBALS['TYPO3_CONF_VARS']['SYS']['belogErrorReporting']) {
+        if ($errorLevel & ($GLOBALS['TYPO3_CONF_VARS']['SYS']['belogErrorReporting'] ?? 0)) {
             // Silently catch in case an error occurs before a database connection exists.
             try {
-                $this->writeLog($message, $severity);
+                $this->writeLog($message, $logLevel);
             } catch (\Exception $e) {
             }
         }
-        if ($severity === 2) {
+        if ($logLevel === LogLevel::ERROR) {
             // Let the internal handler continue. This will stop the script
-            return false;
+            return self::PROPAGATE_ERROR;
         }
         if ($this->debugMode) {
-            /** @var \TYPO3\CMS\Core\Messaging\FlashMessage $flashMessage */
-            $flashMessage = GeneralUtility::makeInstance(
-                FlashMessage::class,
-                $message,
-                $errorLevels[$errorLevel],
-                $flashMessageSeverity
-            );
-            /** @var \TYPO3\CMS\Core\Messaging\FlashMessageService $flashMessageService */
-            $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
-            /** @var \TYPO3\CMS\Core\Messaging\FlashMessageQueue $defaultFlashMessageQueue */
-            $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
-            $defaultFlashMessageQueue->enqueue($flashMessage);
+            $this->createAndEnqueueFlashMessage($message, $errorLevel);
         }
         // Don't execute PHP internal error handler
-        return true;
+        return self::ERROR_HANDLED;
+    }
+
+    protected function createAndEnqueueFlashMessage(string $message, int $errorLevel): void
+    {
+        switch ($errorLevel) {
+            case E_USER_WARNING:
+            case E_WARNING:
+                $flashMessageSeverity = FlashMessage::WARNING;
+                break;
+            default:
+                $flashMessageSeverity = FlashMessage::NOTICE;
+        }
+        $flashMessage = GeneralUtility::makeInstance(
+            FlashMessage::class,
+            $message,
+            self::ERROR_LEVEL_LABELS[$errorLevel],
+            $flashMessageSeverity
+        );
+        $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
+        $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
+        $defaultFlashMessageQueue->enqueue($flashMessage);
     }
 
     /**
      * Writes an error in the sys_log table
      *
      * @param string $logMessage Default text that follows the message (in english!).
-     * @param int $severity The error level of the message (0 = OK, 1 = warning, 2 = error)
+     * @param string $logLevel The error level, see LogLevel::* constants
      */
-    protected function writeLog($logMessage, $severity)
+    protected function writeLog($logMessage, string $logLevel)
     {
+        // Avoid ConnectionPool usage prior boot completion, as that is deprecated since #94979.
+        if (!GeneralUtility::getContainer()->get('boot.state')->complete) {
+            if ($this->logger) {
+                // Log via debug(), the original message has already been logged with the original serverity in handleError().
+                // This log entry is targeted for users that try to debug why a log record is missing in sys_log
+                // while it has been logged to the logging framework.
+                $this->logger->debug(
+                    'An error could not be logged to database as it appeared during early bootstrap (ext_tables.php or ext_localconf.php loading).',
+                    ['original_message' => $logMessage, 'original_loglevel' => $logLevel]
+                );
+            }
+            return;
+        }
         $connection = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getConnectionForTable('sys_log');
         if ($connection->isConnected()) {
@@ -218,8 +246,8 @@ class ErrorHandler implements ErrorHandlerInterface, LoggerAwareInterface
                 if (isset($backendUser->workspace)) {
                     $workspace = $backendUser->workspace;
                 }
-                if (!empty($backendUser->user['ses_backuserid'])) {
-                    $data['originalUser'] = $backendUser->user['ses_backuserid'];
+                if ($backUserId = $backendUser->getOriginalUserIdWhenInSwitchUserMode()) {
+                    $data['originalUser'] = $backUserId;
                 }
             }
 
@@ -228,33 +256,37 @@ class ErrorHandler implements ErrorHandlerInterface, LoggerAwareInterface
                 [
                     'userid' => $userId,
                     'type' => SystemLogType::ERROR,
+                    'channel' => SystemLogType::toChannel(SystemLogType::ERROR),
                     'action' => SystemLogGenericAction::UNDEFINED,
                     'error' => SystemLogErrorClassification::SYSTEM_ERROR,
-                    'level' => $severity,
+                    'level' => $logLevel,
                     'details_nr' => 0,
                     'details' => str_replace('%', '%%', $logMessage),
                     'log_data' => empty($data) ? '' : serialize($data),
                     'IP' => (string)GeneralUtility::getIndpEnv('REMOTE_ADDR'),
                     'tstamp' => $GLOBALS['EXEC_TIME'],
-                    'workspace' => $workspace
+                    'workspace' => $workspace,
                 ]
             );
         }
     }
 
-    /**
-     * @return TimeTracker
-     */
-    protected function getTimeTracker()
+    protected function getFormattedLogMessage(string $message): string
+    {
+        // String 'FE' if in FrontendApplication, else 'BE' (also in CLI without request object)
+        $applicationType = ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+        && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend() ? 'FE' : 'BE';
+        $logPrefix = 'Core: Error handler (' . $applicationType . ')';
+        return $logPrefix . ': ' . $message;
+    }
+
+    protected function getTimeTracker(): TimeTracker
     {
         return GeneralUtility::makeInstance(TimeTracker::class);
     }
 
-    /**
-     * @return \TYPO3\CMS\Core\Authentication\BackendUserAuthentication
-     */
-    protected function getBackendUser()
+    protected function getBackendUser(): ?BackendUserAuthentication
     {
-        return $GLOBALS['BE_USER'];
+        return $GLOBALS['BE_USER'] ?? null;
     }
 }

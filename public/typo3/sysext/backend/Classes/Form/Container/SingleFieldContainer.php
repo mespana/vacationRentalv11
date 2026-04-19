@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Backend\Form\Container;
 
+use TYPO3\CMS\Backend\Form\Behavior\UpdateValueOnFieldChange;
 use TYPO3\CMS\Backend\Form\InlineStackProcessor;
 use TYPO3\CMS\Backend\Form\Utility\FormEngineUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
@@ -56,7 +57,7 @@ class SingleFieldContainer extends AbstractContainer
         // This field decides whether the current record is an overlay (as opposed to being a standalone record)
         // Based on this decision we need to trigger field exclusion or special rendering (like readOnly)
         if (isset($this->data['processedTca']['ctrl']['transOrigPointerField'])
-            && is_array($this->data['processedTca']['columns'][$this->data['processedTca']['ctrl']['transOrigPointerField']])
+            && is_array($this->data['processedTca']['columns'][$this->data['processedTca']['ctrl']['transOrigPointerField']] ?? null)
         ) {
             $parentValue = $row[$this->data['processedTca']['ctrl']['transOrigPointerField']];
             if (MathUtility::canBeInterpretedAsInteger($parentValue)) {
@@ -74,23 +75,18 @@ class SingleFieldContainer extends AbstractContainer
         }
 
         // A couple of early returns in case the field should not be rendered
-        // Check if this field is configured and editable according to exclude fields and other configuration
-        if (// Return if BE-user has no access rights to this field, @todo: another user access rights check!
-            $parameterArray['fieldConf']['exclude'] && !$backendUser->check('non_exclude_fields', $table . ':' . $fieldName)
-            // Return if field should not be rendered in translated records
-            || $isOverlay && empty($parameterArray['fieldConf']['l10n_display']) && $parameterArray['fieldConf']['l10n_mode'] === 'exclude'
-            || $this->inlineFieldShouldBeSkipped()
-        ) {
+        $fieldIsExcluded = $parameterArray['fieldConf']['exclude'] ?? false;
+        $fieldNotExcludable = $backendUser->check('non_exclude_fields', $table . ':' . $fieldName);
+        $fieldExcludedFromTranslatedRecords = empty($parameterArray['fieldConf']['l10n_display']) && ($parameterArray['fieldConf']['l10n_mode'] ?? '') === 'exclude';
+        // Return if BE-user has no access rights to this field, @todo: another user access rights check!
+        if (($fieldIsExcluded && !$fieldNotExcludable) || ($isOverlay && $fieldExcludedFromTranslatedRecords) || $this->inlineFieldShouldBeSkipped()) {
             return $resultArray;
         }
 
-        $parameterArray['fieldTSConfig'] = [];
-        if (isset($this->data['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.'])
-            && is_array($this->data['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.'])
-        ) {
-            $parameterArray['fieldTSConfig'] = $this->data['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.'];
-        }
-        if ($parameterArray['fieldTSConfig']['disabled']) {
+        $tsConfig = $this->data['pageTsConfig']['TCEFORM.'][$table . '.'][$fieldName . '.'] ?? [];
+        $parameterArray['fieldTSConfig'] = is_array($tsConfig) ? $tsConfig : [];
+
+        if ($parameterArray['fieldTSConfig']['disabled'] ?? false) {
             return $resultArray;
         }
 
@@ -98,56 +94,32 @@ class SingleFieldContainer extends AbstractContainer
         $parameterArray['fieldConf']['config'] = FormEngineUtility::overrideFieldConf($parameterArray['fieldConf']['config'], $parameterArray['fieldTSConfig']);
         $parameterArray['itemFormElName'] = 'data[' . $table . '][' . $row['uid'] . '][' . $fieldName . ']';
         $parameterArray['itemFormElID'] = 'data_' . $table . '_' . $row['uid'] . '_' . $fieldName;
-        $newElementBaseName = $this->data['elementBaseName'] . '[' . $table . '][' . $row['uid'] . '][' . $fieldName . ']';
+        $newElementBaseName = isset($this->data['elementBaseName']) ? $this->data['elementBaseName'] . '[' . $table . '][' . $row['uid'] . '][' . $fieldName . ']' : '';
 
         // The value to show in the form field.
         $parameterArray['itemFormElValue'] = $row[$fieldName];
         // Set field to read-only if configured for translated records to show default language content as readonly
-        if ($parameterArray['fieldConf']['l10n_display']
+        // Note: In such case, the database value of this field was already overridden by DatabaseRowDefaultAsReadonly.
+        if (($parameterArray['fieldConf']['l10n_display'] ?? false)
             && GeneralUtility::inList($parameterArray['fieldConf']['l10n_display'], 'defaultAsReadonly')
             && $isOverlay
         ) {
             $parameterArray['fieldConf']['config']['readOnly'] = true;
-            $parameterArray['itemFormElValue'] = $this->data['defaultLanguageRow'][$fieldName];
         }
 
-        if (strpos($this->data['processedTca']['ctrl']['type'], ':') === false) {
-            $typeField = $this->data['processedTca']['ctrl']['type'];
-        } else {
-            $typeField = substr($this->data['processedTca']['ctrl']['type'], 0, strpos($this->data['processedTca']['ctrl']['type'], ':'));
-        }
-        // Create a JavaScript code line which will ask the user to save/update the form due to changing the element.
-        // This is used for eg. "type" fields and others configured with "onChange"
-        if (!empty($this->data['processedTca']['ctrl']['type']) && $fieldName === $typeField
-            || isset($parameterArray['fieldConf']['onChange']) && $parameterArray['fieldConf']['onChange'] === 'reload'
-        ) {
-            if ($backendUser->jsConfirmation(JsConfirmation::TYPE_CHANGE)) {
-                $alertMsgOnChange = 'Modal.confirm('
-                    . 'TYPO3.lang["FormEngine.refreshRequiredTitle"],'
-                    . ' TYPO3.lang["FormEngine.refreshRequiredContent"]'
-                    . ')'
-                    . '.on('
-                    . '"button.clicked",'
-                    . ' function(e) { if (e.target.name == "ok") { FormEngine.saveDocument(); } Modal.dismiss(); }'
-                    . ');';
-            } else {
-                $alertMsgOnChange = 'FormEngine.saveDocument();';
-            }
-        } else {
-            $alertMsgOnChange = '';
-        }
+        $processedTcaType = $this->data['processedTca']['ctrl']['type'] ?? '';
+        $typeField = !str_contains($processedTcaType, ':')
+            ? $processedTcaType
+            : substr($processedTcaType, 0, (int)strpos($processedTcaType, ':'));
 
         // JavaScript code for event handlers:
         $parameterArray['fieldChangeFunc'] = [];
-        $parameterArray['fieldChangeFunc']['TBE_EDITOR_fieldChanged'] = 'TBE_EDITOR.fieldChanged('
-            . GeneralUtility::quoteJSvalue($table) . ','
-            . GeneralUtility::quoteJSvalue($row['uid']) . ','
-            . GeneralUtility::quoteJSvalue($fieldName) . ','
-            . GeneralUtility::quoteJSvalue($parameterArray['itemFormElName'])
-            . ');';
-        if ($alertMsgOnChange) {
-            $parameterArray['fieldChangeFunc']['alert'] = 'require([\'TYPO3/CMS/Backend/FormEngine\', \'TYPO3/CMS/Backend/Modal\'], function (FormEngine, Modal) {' . $alertMsgOnChange . '});';
-        }
+        $parameterArray['fieldChangeFunc']['TBE_EDITOR_fieldChanged'] = new UpdateValueOnFieldChange(
+            $table,
+            (string)$row['uid'],
+            $fieldName,
+            $parameterArray['itemFormElName']
+        );
 
         // Based on the type of the item, call a render function on a child element
         $options = $this->data;
@@ -160,6 +132,19 @@ class SingleFieldContainer extends AbstractContainer
             $options['renderType'] = $parameterArray['fieldConf']['config']['type'];
         }
         $resultArray = $this->nodeFactory->create($options)->render();
+
+        // Render a custom HTML element which will ask the user to save/update the form due to changing the element.
+        // This is used for eg. "type" fields and others configured with "onChange"
+        // (https://docs.typo3.org/m/typo3/reference-tca/main/en-us/Columns/Properties/OnChange.html)
+        $requestFormEngineUpdate =
+            (!empty($this->data['processedTca']['ctrl']['type']) && $fieldName === $typeField)
+            || (isset($parameterArray['fieldConf']['onChange']) && $parameterArray['fieldConf']['onChange'] === 'reload');
+        if ($requestFormEngineUpdate) {
+            $askForUpdate = $backendUser->jsConfirmation(JsConfirmation::TYPE_CHANGE);
+            $requestMode = $askForUpdate ? 'ask' : 'enforce';
+            $fieldSelector = sprintf('[name="%s"]', $parameterArray['itemFormElName']);
+            $resultArray['html'] .= '<typo3-formengine-updater mode="' . htmlspecialchars($requestMode) . '" field="' . htmlspecialchars($fieldSelector) . '"></typo3-formengine-updater>';
+        }
         return $resultArray;
     }
 
@@ -174,7 +159,6 @@ class SingleFieldContainer extends AbstractContainer
      */
     protected function isInlineChildAndLabelField($table, $field)
     {
-        /** @var InlineStackProcessor $inlineStackProcessor */
         $inlineStackProcessor = GeneralUtility::makeInstance(InlineStackProcessor::class);
         $inlineStackProcessor->initializeByGivenStructure($this->data['inlineStructure']);
         $level = $inlineStackProcessor->getStructureLevel(-1);
@@ -197,7 +181,13 @@ class SingleFieldContainer extends AbstractContainer
         $fieldName = $this->data['fieldName'];
         $fieldConfig = $this->data['processedTca']['columns'][$fieldName]['config'];
 
-        /** @var InlineStackProcessor $inlineStackProcessor */
+        $fieldConfig += [
+            'MM' => '',
+            'foreign_table' => '',
+            'foreign_selector' => '',
+            'foreign_field' => '',
+        ];
+
         $inlineStackProcessor = GeneralUtility::makeInstance(InlineStackProcessor::class);
         $inlineStackProcessor->initializeByGivenStructure($this->data['inlineStructure']);
         $structureDepth = $inlineStackProcessor->getStructureDepth();
@@ -213,23 +203,23 @@ class SingleFieldContainer extends AbstractContainer
                                 '%OR' => [
                                     '%AND' => [
                                         'appearance' => ['useCombination' => true],
-                                        'foreign_selector' => $fieldName
+                                        'foreign_selector' => $fieldName,
                                     ],
-                                    'MM' => $fieldConfig['MM']
-                                ]
-                            ]
+                                    'MM' => $fieldConfig['MM'],
+                                ],
+                            ],
                         ],
                         1 => [
                             '%AND' => [
                                 'foreign_table' => $fieldConfig['foreign_table'],
-                                'foreign_selector' => $fieldConfig['foreign_field']
-                            ]
-                        ]
-                    ]
-                ]
+                                'foreign_selector' => $fieldConfig['foreign_field'],
+                            ],
+                        ],
+                    ],
+                ],
             ];
             // Get the parent record from structure stack
-            $level = $inlineStackProcessor->getStructureLevel(-1);
+            $level = $inlineStackProcessor->getStructureLevel(-1) ?: [];
             // If we have symmetric fields, check on which side we are and hide fields, that are set automatically:
             if ($this->data['isOnSymmetricSide']) {
                 $searchArray['%OR']['config'][0]['%AND']['%OR']['symmetric_field'] = $fieldName;

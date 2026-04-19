@@ -15,6 +15,8 @@
 
 namespace TYPO3\CMS\Fluid\ViewHelpers\Be;
 
+use TYPO3\CMS\Core\Page\PageRenderer;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Utility\LocalizationUtility;
 
 /**
@@ -45,6 +47,8 @@ use TYPO3\CMS\Extbase\Utility\LocalizationUtility;
  * JavaScript files :file:`EXT:your_extension/Resources/Public/JavaScript/Library1.js` and
  * :file:`EXT:your_extension/Resources/Public/JavaScript/Library2.js`
  * will be loaded, plus some inline labels for usage in JS code.
+ *
+ * @deprecated since v11, will be removed in v12.
  */
 class ContainerViewHelper extends AbstractBackendViewHelper
 {
@@ -77,6 +81,7 @@ class ContainerViewHelper extends AbstractBackendViewHelper
      */
     public function render()
     {
+        trigger_error(__CLASS__ . ' will be removed in TYPO3 v12.', E_USER_DEPRECATED);
         $pageTitle = $this->arguments['pageTitle'];
         $includeCssFiles = $this->arguments['includeCssFiles'];
         $includeJsFiles = $this->arguments['includeJsFiles'];
@@ -84,7 +89,7 @@ class ContainerViewHelper extends AbstractBackendViewHelper
         $includeRequireJsModules = $this->arguments['includeRequireJsModules'];
 
         $moduleTemplate = $this->getModuleTemplate();
-        $pageRenderer = $moduleTemplate->getPageRenderer();
+        $pageRenderer = GeneralUtility::makeInstance(PageRenderer::class);
 
         // Include custom CSS and JS files
         if (is_array($includeCssFiles) && count($includeCssFiles) > 0) {
@@ -104,7 +109,7 @@ class ContainerViewHelper extends AbstractBackendViewHelper
         }
         // Add inline language labels
         if (is_array($addJsInlineLabels) && count($addJsInlineLabels) > 0) {
-            $extensionKey = $this->renderingContext->getControllerContext()->getRequest()->getControllerExtensionKey();
+            $extensionKey = $this->renderingContext->getRequest()->getControllerExtensionKey();
             foreach ($addJsInlineLabels as $key) {
                 $label = LocalizationUtility::translate($key, $extensionKey);
                 $pageRenderer->addInlineLanguageLabel($key, $label);

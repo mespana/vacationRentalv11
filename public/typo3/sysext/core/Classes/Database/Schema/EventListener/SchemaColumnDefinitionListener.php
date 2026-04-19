@@ -19,6 +19,7 @@ namespace TYPO3\CMS\Core\Database\Schema\EventListener;
 
 use Doctrine\DBAL\Event\SchemaColumnDefinitionEventArgs;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Platforms\MariaDb1027Platform;
 use Doctrine\DBAL\Schema\Column;
 use Doctrine\DBAL\Types\Type;
 
@@ -33,7 +34,7 @@ class SchemaColumnDefinitionListener
      * for custom doctrine types and builds the appropriate Column Object.
      *
      * @param \Doctrine\DBAL\Event\SchemaColumnDefinitionEventArgs $event
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      */
     public function onSchemaColumnDefinition(SchemaColumnDefinitionEventArgs $event)
     {
@@ -47,7 +48,7 @@ class SchemaColumnDefinitionListener
 
         $column = $this->getEnumerationTableColumnDefinition(
             $tableColumn,
-            $event->getDatabasePlatform()
+            $event->getConnection()->getDatabasePlatform()
         );
 
         $event->setColumn($column);
@@ -60,16 +61,23 @@ class SchemaColumnDefinitionListener
      * @param array $tableColumn
      * @param \Doctrine\DBAL\Platforms\AbstractPlatform $platform
      * @return \Doctrine\DBAL\Schema\Column
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      * @todo: The $tableColumn source currently only support MySQL definition style.
      */
     protected function getEnumerationTableColumnDefinition(array $tableColumn, AbstractPlatform $platform): Column
     {
+        $default = $tableColumn['default'] ?? null;
+        // Doctrine DBAL retrieves for MariaDB `ENUM()` and `SET()` field default values quotes with single quotes,
+        // which leads to an endless field change reporting recursion in the database analyzer. The default value
+        // is now trimmed to ensure a working field compare within `TYPO3\CMS\Core\Database\Schema\Comparator`.
+        if (is_string($default) && $platform instanceof MariaDb1027Platform && str_starts_with($default, "'") && str_ends_with($default, "'")) {
+            $default = trim($default, "'");
+        }
         $options = [
             'length' => $tableColumn['length'] ?? null,
             'unsigned' => false,
             'fixed' => false,
-            'default' => $tableColumn['default'] ?? null,
+            'default' => $default,
             'notnull' => ($tableColumn['null'] ?? '') !== 'YES',
             'scale' => null,
             'precision' => null,
@@ -80,7 +88,7 @@ class SchemaColumnDefinitionListener
         $dbType = $this->getDatabaseType($tableColumn['type']);
         $doctrineType = $platform->getDoctrineTypeMapping($dbType);
 
-        $column = new Column($tableColumn['field'] ?? null, Type::getType($doctrineType), $options);
+        $column = new Column($tableColumn['field'] ?? '', Type::getType($doctrineType), $options);
         $column->setPlatformOption('unquotedValues', $this->getUnquotedEnumerationValues($tableColumn['type']));
 
         return $column;
@@ -116,10 +124,10 @@ class SchemaColumnDefinitionListener
             $valuesDefinition
         ) ?? '';
 
-        $values = explode($quoteChar . ',' . $quoteChar, substr($valuesDefinition, 1, -1)) ?: [];
+        $values = explode($quoteChar . ',' . $quoteChar, substr($valuesDefinition, 1, -1));
 
         return array_map(
-            function (string $value) use ($quoteChar) {
+            static function (string $value) use ($quoteChar) {
                 return str_replace($quoteChar . $quoteChar, $quoteChar, $value);
             },
             $values

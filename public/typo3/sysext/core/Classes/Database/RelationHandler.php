@@ -16,6 +16,8 @@
 namespace TYPO3\CMS\Core\Database;
 
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Configuration\Features;
 use TYPO3\CMS\Core\Database\Platform\PlatformInformation;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
@@ -38,7 +40,7 @@ class RelationHandler
      *
      * @var bool
      */
-    protected $fetchAllFields = false;
+    protected $fetchAllFields = true;
 
     /**
      * If set, values that are not ids in tables are normally discarded. By this options they will be preserved.
@@ -56,7 +58,8 @@ class RelationHandler
     public $tableArray = [];
 
     /**
-     * Contains items in a numeric array (table/id for each). Tablenames here might be "_NO_TABLE"
+     * Contains items in a numeric array (table/id for each). Tablenames here might be "_NO_TABLE". Keeps
+     * the sorting of thee retrieved items.
      *
      * @var array<int, array<string, mixed>>
      */
@@ -86,14 +89,7 @@ class RelationHandler
      *
      * @var string
      */
-    public $firstTable = '';
-
-    /**
-     * Will contain the second table name in the $tablelist (for negative ids)
-     *
-     * @var string
-     */
-    public $secondTable = '';
+    protected $firstTable = '';
 
     /**
      * If TRUE, uid_local and uid_foreign are switched, and the current table
@@ -101,42 +97,21 @@ class RelationHandler
      *
      * @var bool
      */
-    public $MM_is_foreign = false;
-
-    /**
-     * Field name at the "local" side of the MM relation
-     *
-     * @var string
-     */
-    public $MM_oppositeField = '';
-
-    /**
-     * Only set if MM_is_foreign is set
-     *
-     * @var string
-     */
-    public $MM_oppositeTable = '';
-
-    /**
-     * Only set if MM_is_foreign is set
-     *
-     * @var array
-     */
-    public $MM_oppositeFieldConf = [];
+    protected $MM_is_foreign = false;
 
     /**
      * Is empty by default; if MM_is_foreign is set and there is more than one table
      * allowed (on the "local" side), then it contains the first table (as a fallback)
      * @var string
      */
-    public $MM_isMultiTableRelationship = '';
+    protected $MM_isMultiTableRelationship = '';
 
     /**
      * Current table => Only needed for reverse relations
      *
      * @var string
      */
-    public $currentTable;
+    protected $currentTable;
 
     /**
      * If a record should be undeleted
@@ -152,31 +127,31 @@ class RelationHandler
      *
      * @var array
      */
-    public $MM_match_fields = [];
+    protected $MM_match_fields = [];
 
     /**
      * This is set to TRUE if the MM table has a UID field.
      *
      * @var bool
      */
-    public $MM_hasUidField;
+    protected $MM_hasUidField;
 
     /**
      * Array of fields and value pairs used for insert in MM table
      *
      * @var array
      */
-    public $MM_insert_fields = [];
+    protected $MM_insert_fields = [];
 
     /**
      * Extra MM table where
      *
      * @var string
      */
-    public $MM_table_where = '';
+    protected $MM_table_where = '';
 
     /**
-     * Usage of a MM field on the opposite relation.
+     * Usage of an MM field on the opposite relation.
      *
      * @var array
      */
@@ -186,6 +161,7 @@ class RelationHandler
      * If false, reference index is not updated.
      *
      * @var bool
+     * @deprecated since v11, will be removed in v12
      */
     protected $updateReferenceIndex = true;
 
@@ -226,10 +202,11 @@ class RelationHandler
      *
      * @return int
      */
-    public function getWorkspaceId(): int
+    protected function getWorkspaceId(): int
     {
+        $backendUser = $GLOBALS['BE_USER'] ?? null;
         if (!isset($this->workspaceId)) {
-            $this->workspaceId = (int)$GLOBALS['BE_USER']->workspace;
+            $this->workspaceId = $backendUser instanceof BackendUserAuthentication ? (int)($backendUser->workspace) : 0;
         }
         return $this->workspaceId;
     }
@@ -271,7 +248,7 @@ class RelationHandler
      * @param string $itemlist List of group/select items
      * @param string $tablelist Comma list of tables, first table takes priority if no table is set for an entry in the list.
      * @param string $MMtable Name of a MM table.
-     * @param int $MMuid Local UID for MM lookup
+     * @param int|string $MMuid Local UID for MM lookup. May be a string for newly created elements.
      * @param string $currentTable Current table name
      * @param array $conf TCA configuration for current field
      */
@@ -280,7 +257,6 @@ class RelationHandler
         $conf = (array)$conf;
         // SECTION: MM reverse relations
         $this->MM_is_foreign = (bool)($conf['MM_opposite_field'] ?? false);
-        $this->MM_oppositeField = $conf['MM_opposite_field'] ?? null;
         $this->MM_table_where = $conf['MM_table_where'] ?? null;
         $this->MM_hasUidField = $conf['MM_hasUidField'] ?? null;
         $this->MM_match_fields = (isset($conf['MM_match_fields']) && is_array($conf['MM_match_fields'])) ? $conf['MM_match_fields'] : [];
@@ -289,19 +265,21 @@ class RelationHandler
         if (!empty($conf['MM_oppositeUsage']) && is_array($conf['MM_oppositeUsage'])) {
             $this->MM_oppositeUsage = $conf['MM_oppositeUsage'];
         }
+        $mmOppositeTable = '';
         if ($this->MM_is_foreign) {
             $allowedTableList = $conf['type'] === 'group' ? $conf['allowed'] : $conf['foreign_table'];
             // Normally, $conf['allowed'] can contain a list of tables,
             // but as we are looking at a MM relation from the foreign side,
-            // it only makes sense to allow one one table in $conf['allowed']
-            [$this->MM_oppositeTable] = GeneralUtility::trimExplode(',', $allowedTableList);
-            // Only add the current table name if there is more than one allowed field
-            // We must be sure this has been done at least once before accessing the "columns" part of TCA for a table.
-            $this->MM_oppositeFieldConf = $GLOBALS['TCA'][$this->MM_oppositeTable]['columns'][$this->MM_oppositeField]['config'];
-            if ($this->MM_oppositeFieldConf['allowed']) {
-                $oppositeFieldConf_allowed = explode(',', $this->MM_oppositeFieldConf['allowed']);
-                if (count($oppositeFieldConf_allowed) > 1 || $this->MM_oppositeFieldConf['allowed'] === '*') {
-                    $this->MM_isMultiTableRelationship = $oppositeFieldConf_allowed[0];
+            // it only makes sense to allow one table in $conf['allowed'].
+            [$mmOppositeTable] = GeneralUtility::trimExplode(',', $allowedTableList);
+            // Only add the current table name if there is more than one allowed
+            // field. We must be sure this has been done at least once before accessing
+            // the "columns" part of TCA for a table.
+            $mmOppositeAllowed = (string)($GLOBALS['TCA'][$mmOppositeTable]['columns'][$conf['MM_opposite_field'] ?? '']['config']['allowed'] ?? '');
+            if ($mmOppositeAllowed !== '') {
+                $mmOppositeAllowedTables = explode(',', $mmOppositeAllowed);
+                if ($mmOppositeAllowed === '*' || count($mmOppositeAllowedTables) > 1) {
+                    $this->MM_isMultiTableRelationship = $mmOppositeAllowedTables[0];
                 }
             }
         }
@@ -318,6 +296,9 @@ class RelationHandler
             $deleteField = $GLOBALS['TCA'][$tName]['ctrl']['delete'] ?? false;
             if ($this->checkIfDeleted && $deleteField) {
                 $fieldN = $tName . '.' . $deleteField;
+                if (!isset($this->additionalWhere[$tName])) {
+                    $this->additionalWhere[$tName] = '';
+                }
                 $this->additionalWhere[$tName] .= ' AND ' . $fieldN . '=0';
             }
         }
@@ -329,23 +310,20 @@ class RelationHandler
         }
         // Set first and second tables:
         // Is the first table
-        $this->firstTable = key($this->tableArray);
+        $this->firstTable = (string)key($this->tableArray);
         next($this->tableArray);
-        // If the second table is set and the ID number is less than zero (later)
-        // then the record is regarded to come from the second table...
-        $this->secondTable = key($this->tableArray);
         // Now, populate the internal itemArray and tableArray arrays:
         // If MM, then call this function to do that:
         if ($MMtable) {
             if ($MMuid) {
-                $this->readMM($MMtable, $MMuid);
+                $this->readMM($MMtable, $MMuid, $mmOppositeTable);
                 $this->purgeItemArray();
             } else {
                 // Revert to readList() for new records in order to load possible default values from $itemlist
                 $this->readList($itemlist, $conf);
                 $this->purgeItemArray();
             }
-        } elseif ($MMuid && isset($conf['foreign_field']) && (bool)$conf['foreign_field']) {
+        } elseif ($MMuid && ($conf['foreign_field'] ?? false)) {
             // If not MM but foreign_field, the read the records by the foreign_field
             $this->readForeignField($MMuid, $conf);
         } else {
@@ -372,10 +350,14 @@ class RelationHandler
      * Sets whether the reference index shall be updated.
      *
      * @param bool $updateReferenceIndex Whether the reference index shall be updated
-     * @todo: Unused in core, should be removed, use ReferenceIndexUpdater instead
+     * @deprecated since v11, will be removed in v12
      */
     public function setUpdateReferenceIndex($updateReferenceIndex)
     {
+        trigger_error(
+            'Calling RelationHandler->setUpdateReferenceIndex() is deprecated. Use setReferenceIndexUpdater() instead.',
+            E_USER_DEPRECATED
+        );
         $this->updateReferenceIndex = (bool)$updateReferenceIndex;
     }
 
@@ -401,12 +383,15 @@ class RelationHandler
      * @param string $itemlist Item list
      * @param array $configuration Parent field configuration
      */
-    public function readList($itemlist, array $configuration)
+    protected function readList($itemlist, array $configuration)
     {
-        if ((string)trim($itemlist) != '') {
-            $tempItemArray = GeneralUtility::trimExplode(',', $itemlist);
+        if (trim((string)$itemlist) !== '') {
             // Changed to trimExplode 31/3 04; HMENU special type "list" didn't work
             // if there were spaces in the list... I suppose this is better overall...
+            $tempItemArray = GeneralUtility::trimExplode(',', $itemlist);
+            // If the second table is set and the ID number is less than zero (later)
+            // then the record is regarded to come from the second table...
+            $secondTable = (string)(key($this->tableArray) ?? '');
             foreach ($tempItemArray as $key => $val) {
                 // Will be set to "true" if the entry was a real table/id
                 $isSet = false;
@@ -421,16 +406,11 @@ class RelationHandler
                     // Otherwise if the id number is LESS than zero, use the second table, otherwise the first table
                     $theTable = trim($parts[1] ?? '')
                         ? strrev(trim($parts[1] ?? ''))
-                        : ($this->secondTable && $theID < 0 ? $this->secondTable : $this->firstTable);
+                        : ($secondTable && $theID < 0 ? $secondTable : $this->firstTable);
                     // If the ID is not blank and the table name is among the names in the inputted tableList
-                    if (
-                        (string)$theID != ''
-                        // allow the default language '0' for the special languages configuration
-                        && ($theID || ($configuration['special'] ?? null) === 'languages')
-                        && $theTable && isset($this->tableArray[$theTable])
-                    ) {
+                    if ((string)$theID != '' && $theID && $theTable && isset($this->tableArray[$theTable])) {
                         // Get ID as the right value:
-                        $theID = $this->secondTable ? abs((int)$theID) : (int)$theID;
+                        $theID = $secondTable ? abs((int)$theID) : (int)$theID;
                         // Register ID/table name in internal arrays:
                         $this->itemArray[$key]['id'] = $theID;
                         $this->itemArray[$key]['table'] = $theTable;
@@ -449,9 +429,11 @@ class RelationHandler
             }
 
             // Skip if not dealing with IRRE in a CSV list on a workspace
-            if ($configuration['type'] !== 'inline' || empty($configuration['foreign_table']) || !empty($configuration['foreign_field'])
+            if (!isset($configuration['type']) || $configuration['type'] !== 'inline'
+                || empty($configuration['foreign_table']) || !empty($configuration['foreign_field'])
                 || !empty($configuration['MM']) || count($this->tableArray) !== 1 || empty($this->tableArray[$configuration['foreign_table']])
-                || $this->getWorkspaceId() === 0 || !BackendUtility::isTableWorkspaceEnabled($configuration['foreign_table'])) {
+                || $this->getWorkspaceId() === 0 || !BackendUtility::isTableWorkspaceEnabled($configuration['foreign_table'])
+            ) {
                 return;
             }
 
@@ -482,13 +464,13 @@ class RelationHandler
      *
      * @param string $sortby The default_sortby field/command (e.g. 'price DESC')
      */
-    public function sortList($sortby)
+    protected function sortList($sortby)
     {
         // Sort directly without fetching additional data
         if ($sortby === 'uid') {
             usort(
                 $this->itemArray,
-                function ($a, $b) {
+                static function ($a, $b) {
                     return $a['id'] < $b['id'] ? -1 : 1;
                 }
             );
@@ -518,8 +500,8 @@ class RelationHandler
                     [$fieldName, $order] = $orderPair;
                     $queryBuilder->addOrderBy($fieldName, $order);
                 }
-                $statement = $queryBuilder->execute();
-                while ($row = $statement->fetch()) {
+                $statement = $queryBuilder->executeQuery();
+                while ($row = $statement->fetchAssociative()) {
                     $this->itemArray[] = ['id' => $row['uid'], 'table' => $table];
                     $this->tableArray[$table][] = $row['uid'];
                 }
@@ -529,12 +511,17 @@ class RelationHandler
 
     /**
      * Reads the record tablename/id into the internal arrays itemArray and tableArray from MM records.
-     * You can call this function after start if you supply no list to start()
+     *
+     * @todo: The source record is not checked for correct workspace. Say there is a category 5 in
+     *        workspace 1. setWorkspace(0) is called, after that readMM('sys_category_record_mm', 5 ...).
+     *        readMM will *still* return the list of records connected to this workspace 1 item,
+     *        even though workspace 0 has been set.
      *
      * @param string $tableName MM Tablename
-     * @param int $uid Local UID
+     * @param int|string $uid Local UID
+     * @param string $mmOppositeTable Opposite table name
      */
-    public function readMM($tableName, $uid)
+    protected function readMM($tableName, $uid, $mmOppositeTable)
     {
         $key = 0;
         $theTable = null;
@@ -554,22 +541,22 @@ class RelationHandler
                     $expression = $queryBuilder->expr()->orX(
                         $queryBuilder->expr()->eq(
                             'tablenames',
-                            $queryBuilder->createNamedParameter($this->currentTable, \PDO::PARAM_STR)
+                            $queryBuilder->createNamedParameter($this->currentTable, Connection::PARAM_STR)
                         ),
                         $queryBuilder->expr()->eq(
                             'tablenames',
-                            $queryBuilder->createNamedParameter('', \PDO::PARAM_STR)
+                            $queryBuilder->createNamedParameter('', Connection::PARAM_STR)
                         )
                     );
                 } else {
                     $expression = $queryBuilder->expr()->eq(
                         'tablenames',
-                        $queryBuilder->createNamedParameter($this->currentTable, \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter($this->currentTable, Connection::PARAM_STR)
                     );
                 }
                 $queryBuilder->andWhere($expression);
             }
-            $theTable = $this->MM_oppositeTable;
+            $theTable = $mmOppositeTable;
         } else {
             // Default
             $uidLocal_field = 'uid_local';
@@ -577,29 +564,35 @@ class RelationHandler
             $sorting_field = 'sorting';
         }
         if ($this->MM_table_where) {
-            $queryBuilder->andWhere(
-                QueryHelper::stripLogicalOperatorPrefix(str_replace('###THIS_UID###', (string)$uid, $this->MM_table_where))
-            );
+            if (GeneralUtility::makeInstance(Features::class)->isFeatureEnabled('runtimeDbQuotingOfTcaConfiguration')) {
+                $queryBuilder->andWhere(
+                    QueryHelper::stripLogicalOperatorPrefix(str_replace('###THIS_UID###', (string)$uid, QueryHelper::quoteDatabaseIdentifiers($queryBuilder->getConnection(), $this->MM_table_where)))
+                );
+            } else {
+                $queryBuilder->andWhere(
+                    QueryHelper::stripLogicalOperatorPrefix(str_replace('###THIS_UID###', (string)$uid, $this->MM_table_where))
+                );
+            }
         }
         foreach ($this->MM_match_fields as $field => $value) {
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->eq($field, $queryBuilder->createNamedParameter($value, \PDO::PARAM_STR))
+                $queryBuilder->expr()->eq($field, $queryBuilder->createNamedParameter($value, Connection::PARAM_STR))
             );
         }
         $queryBuilder->andWhere(
             $queryBuilder->expr()->eq(
                 $uidLocal_field,
-                $queryBuilder->createNamedParameter((int)$uid, \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter((int)$uid, Connection::PARAM_INT)
             )
         );
         $queryBuilder->orderBy($sorting_field);
         $queryBuilder->addOrderBy($uidForeign_field);
-        $statement = $queryBuilder->execute();
-        while ($row = $statement->fetch()) {
+        $statement = $queryBuilder->executeQuery();
+        while ($row = $statement->fetchAssociative()) {
             // Default
             if (!$this->MM_is_foreign) {
                 // If tablesnames columns exists and contain a name, then this value is the table, else it's the firstTable...
-                $theTable = $row['tablenames'] ?: $this->firstTable;
+                $theTable = !empty($row['tablenames']) ? $row['tablenames'] : $this->firstTable;
             }
             if (($row[$uidForeign_field] || $theTable === 'pages') && $theTable && isset($this->tableArray[$theTable])) {
                 $this->itemArray[$key]['id'] = $row[$uidForeign_field];
@@ -670,7 +663,7 @@ class RelationHandler
                 ->from($MM_tableName)
                 ->where($queryBuilder->expr()->eq(
                     $uidLocal_field,
-                    $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                 ))
                 ->orderBy($sorting_field);
 
@@ -687,20 +680,20 @@ class RelationHandler
                 $queryBuilder->andWhere($additionalWhere);
             }
 
-            $result = $queryBuilder->execute();
+            $result = $queryBuilder->executeQuery();
             $oldMMs = [];
             // This array is similar to $oldMMs but also holds the uid of the MM-records, if any (configured by MM_hasUidField).
             // If the UID is present it will be used to update sorting and delete MM-records.
             // This is necessary if the "multiple" feature is used for the MM relations.
             // $oldMMs is still needed for the in_array() search used to look if an item from $this->itemArray is in $oldMMs
             $oldMMs_inclUid = [];
-            while ($row = $result->fetch()) {
+            while ($row = $result->fetchAssociative()) {
                 if (!$this->MM_is_foreign && $prep) {
                     $oldMMs[] = [$row['tablenames'], $row[$uidForeign_field]];
                 } else {
                     $oldMMs[] = $row[$uidForeign_field];
                 }
-                $oldMMs_inclUid[] = [$row['tablenames'], $row[$uidForeign_field], $row['uid']];
+                $oldMMs_inclUid[] = (int)($row['uid'] ?? 0);
             }
             // For each item, insert it:
             foreach ($this->itemArray as $val) {
@@ -731,11 +724,11 @@ class RelationHandler
                         ->where(
                             $expressionBuilder->eq(
                                 $uidLocal_field,
-                                $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                             ),
                             $expressionBuilder->eq(
                                 $uidForeign_field,
-                                $queryBuilder->createNamedParameter($val['id'], \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($val['id'], Connection::PARAM_INT)
                             )
                         );
 
@@ -746,7 +739,7 @@ class RelationHandler
                         $queryBuilder->andWhere(
                             $expressionBuilder->eq(
                                 'uid',
-                                $queryBuilder->createNamedParameter($oldMMs_inclUid[$oldMMs_index][2], \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($oldMMs_inclUid[$oldMMs_index], Connection::PARAM_INT)
                             )
                         );
                     }
@@ -754,12 +747,12 @@ class RelationHandler
                         $queryBuilder->andWhere(
                             $expressionBuilder->eq(
                                 'tablenames',
-                                $queryBuilder->createNamedParameter($tablename, \PDO::PARAM_STR)
+                                $queryBuilder->createNamedParameter($tablename, Connection::PARAM_STR)
                             )
                         );
                     }
 
-                    $queryBuilder->execute();
+                    $queryBuilder->executeStatement();
                     // Remove the item from the $oldMMs array so after this
                     // foreach loop only the ones that need to be deleted are in there.
                     unset($oldMMs[$oldMMs_index]);
@@ -791,7 +784,7 @@ class RelationHandler
                     if ($this->MM_hasUidField) {
                         $removeClauses->add($queryBuilder->expr()->eq(
                             'uid',
-                            $queryBuilder->createNamedParameter($oldMMs_inclUid[$oldMM_key][2], \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($oldMMs_inclUid[$oldMM_key], Connection::PARAM_INT)
                         ));
                     } else {
                         if (is_array($mmItem)) {
@@ -799,11 +792,11 @@ class RelationHandler
                                 $queryBuilder->expr()->andX(
                                     $queryBuilder->expr()->eq(
                                         'tablenames',
-                                        $queryBuilder->createNamedParameter($mmItem[0], \PDO::PARAM_STR)
+                                        $queryBuilder->createNamedParameter($mmItem[0], Connection::PARAM_STR)
                                     ),
                                     $queryBuilder->expr()->eq(
                                         $uidForeign_field,
-                                        $queryBuilder->createNamedParameter($mmItem[1], \PDO::PARAM_INT)
+                                        $queryBuilder->createNamedParameter($mmItem[1], Connection::PARAM_INT)
                                     )
                                 )
                             );
@@ -811,7 +804,7 @@ class RelationHandler
                             $removeClauses->add(
                                 $queryBuilder->expr()->eq(
                                     $uidForeign_field,
-                                    $queryBuilder->createNamedParameter($mmItem, \PDO::PARAM_INT)
+                                    $queryBuilder->createNamedParameter($mmItem, Connection::PARAM_INT)
                                 )
                             );
                         }
@@ -829,7 +822,7 @@ class RelationHandler
                     ->where(
                         $queryBuilder->expr()->eq(
                             $uidLocal_field,
-                            $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                         ),
                         $removeClauses
                     );
@@ -841,7 +834,7 @@ class RelationHandler
                     $queryBuilder->andWhere($additionalWhere);
                 }
 
-                $queryBuilder->execute();
+                $queryBuilder->executeStatement();
 
                 // Update ref index:
                 foreach ($updateRefIndex_records as $pair) {
@@ -863,9 +856,15 @@ class RelationHandler
      * @param int $uid Local, current UID
      * @param int $newUid Local, new UID
      * @param bool $prependTableName If set, then table names will always be written.
+     * @deprecated since v11, will be removed with v12.
      */
     public function remapMM($MM_tableName, $uid, $newUid, $prependTableName = false)
     {
+        trigger_error(
+            'Method ' . __METHOD__ . ' of class ' . __CLASS__ . ' is deprecated since v11 and will be removed in v12.',
+            E_USER_DEPRECATED
+        );
+
         // In case of a reverse relation
         if ($this->MM_is_foreign) {
             $uidLocal_field = 'uid_foreign';
@@ -882,7 +881,7 @@ class RelationHandler
                 ->set($uidLocal_field, (int)$newUid)
                 ->where($queryBuilder->expr()->eq(
                     $uidLocal_field,
-                    $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                 ));
             // Boolean: does the field "tablename" need to be filled?
             $prep = $tableC > 1 || $prependTableName || $this->MM_isMultiTableRelationship;
@@ -890,7 +889,7 @@ class RelationHandler
                 $queryBuilder->andWhere(
                     $queryBuilder->expr()->eq(
                         'tablenames',
-                        $queryBuilder->createNamedParameter($this->currentTable, \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter($this->currentTable, Connection::PARAM_STR)
                     )
                 );
             }
@@ -903,7 +902,7 @@ class RelationHandler
             // Select, update or delete only those relations that match the configured fields
             foreach ($this->MM_match_fields as $field => $value) {
                 $queryBuilder->andWhere(
-                    $queryBuilder->expr()->eq($field, $queryBuilder->createNamedParameter($value, \PDO::PARAM_STR))
+                    $queryBuilder->expr()->eq($field, $queryBuilder->createNamedParameter($value, Connection::PARAM_STR))
                 );
             }
             $queryBuilder->execute();
@@ -914,10 +913,10 @@ class RelationHandler
      * Reads items from a foreign_table, that has a foreign_field (uid of the parent record) and
      * stores the parts in the internal array itemArray and tableArray.
      *
-     * @param int $uid The uid of the parent record (this value is also on the foreign_table in the foreign_field)
+     * @param int|string $uid The uid of the parent record (this value is also on the foreign_table in the foreign_field)
      * @param array $conf TCA configuration for current field
      */
-    public function readForeignField($uid, $conf)
+    protected function readForeignField($uid, $conf)
     {
         if ($this->useLiveParentIds) {
             $uid = $this->getLiveDefaultId($this->currentTable, $uid);
@@ -932,9 +931,9 @@ class RelationHandler
         }
 
         $foreign_table = $conf['foreign_table'];
-        $foreign_table_field = $conf['foreign_table_field'];
+        $foreign_table_field = $conf['foreign_table_field'] ?? '';
         $useDeleteClause = !$this->undeleteRecord;
-        $foreign_match_fields = is_array($conf['foreign_match_fields']) ? $conf['foreign_match_fields'] : [];
+        $foreign_match_fields = is_array($conf['foreign_match_fields'] ?? false) ? $conf['foreign_match_fields'] : [];
         $queryBuilder = $this->getConnectionForTableName($foreign_table)
             ->createQueryBuilder();
         $queryBuilder->getRestrictions()
@@ -948,23 +947,23 @@ class RelationHandler
             ->from($foreign_table);
 
         // Search for $uid in foreign_field, and if we have symmetric relations, do this also on symmetric_field
-        if ($conf['symmetric_field']) {
+        if (!empty($conf['symmetric_field'])) {
             $queryBuilder->where(
                 $queryBuilder->expr()->orX(
                     $queryBuilder->expr()->eq(
                         $conf['foreign_field'],
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->eq(
                         $conf['symmetric_field'],
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                     )
                 )
             );
         } else {
             $queryBuilder->where($queryBuilder->expr()->eq(
                 $conf['foreign_field'],
-                $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
             ));
         }
         // If it's requested to look for the parent uid AND the parent table,
@@ -973,14 +972,14 @@ class RelationHandler
             $queryBuilder->andWhere(
                 $queryBuilder->expr()->eq(
                     $foreign_table_field,
-                    $queryBuilder->createNamedParameter($this->currentTable, \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($this->currentTable, Connection::PARAM_STR)
                 )
             );
         }
         // Add additional where clause if foreign_match_fields are defined
         foreach ($foreign_match_fields as $field => $value) {
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->eq($field, $queryBuilder->createNamedParameter($value, \PDO::PARAM_STR))
+                $queryBuilder->expr()->eq($field, $queryBuilder->createNamedParameter($value, Connection::PARAM_STR))
             );
         }
         // Select children from the live(!) workspace only
@@ -992,8 +991,8 @@ class RelationHandler
         // Get the correct sorting field
         // Specific manual sortby for data handled by this field
         $sortby = '';
-        if ($conf['foreign_sortby']) {
-            if ($conf['symmetric_sortby'] && $conf['symmetric_field']) {
+        if (!empty($conf['foreign_sortby'])) {
+            if (!empty($conf['symmetric_sortby']) && !empty($conf['symmetric_field'])) {
                 // Sorting depends on, from which side of the relation we're looking at it
                 // This requires bypassing automatic quoting and setting of the default sort direction
                 // @TODO: Doctrine: generalize to standard SQL to guarantee database independency
@@ -1009,13 +1008,13 @@ class RelationHandler
                 // Regular single-side behaviour
                 $sortby = $conf['foreign_sortby'];
             }
-        } elseif ($conf['foreign_default_sortby']) {
+        } elseif (!empty($conf['foreign_default_sortby'])) {
             // Specific default sortby for data handled by this field
             $sortby = $conf['foreign_default_sortby'];
-        } elseif ($GLOBALS['TCA'][$foreign_table]['ctrl']['sortby']) {
+        } elseif (!empty($GLOBALS['TCA'][$foreign_table]['ctrl']['sortby'])) {
             // Manual sortby for all table records
             $sortby = $GLOBALS['TCA'][$foreign_table]['ctrl']['sortby'];
-        } elseif ($GLOBALS['TCA'][$foreign_table]['ctrl']['default_sortby']) {
+        } elseif (!empty($GLOBALS['TCA'][$foreign_table]['ctrl']['default_sortby'])) {
             // Default sortby for all table records
             $sortby = $GLOBALS['TCA'][$foreign_table]['ctrl']['default_sortby'];
         }
@@ -1029,8 +1028,8 @@ class RelationHandler
 
         // Get the rows from storage
         $rows = [];
-        $result = $queryBuilder->execute();
-        while ($row = $result->fetch()) {
+        $result = $queryBuilder->executeQuery();
+        while ($row = $result->fetchAssociative()) {
             $rows[(int)$row['uid']] = $row;
         }
         if (!empty($rows)) {
@@ -1052,10 +1051,19 @@ class RelationHandler
      * @param array $conf TCA configuration for current field
      * @param int $parentUid The uid of the parent record
      * @param int $updateToUid If this is larger than zero it will be used as foreign UID instead of the given $parentUid (on Copy)
-     * @param bool $skipSorting Do not update the sorting columns, this could happen for imported values
+     * @param bool $skipSorting @deprecated since v11, will be dropped with v12. Simplify the if below when removing argument.
      */
-    public function writeForeignField($conf, $parentUid, $updateToUid = 0, $skipSorting = false)
+    public function writeForeignField($conf, $parentUid, $updateToUid = 0, $skipSorting = null)
     {
+        // @deprecated since v11, will be removed with v12.
+        if ($skipSorting !== null) {
+            trigger_error(
+                'Calling ' . __METHOD__ . ' with 4th argument $skipSorting is deprecated and will be removed in v12.',
+                E_USER_DEPRECATED
+            );
+        }
+        $skipSorting = (bool)$skipSorting;
+
         if ($this->useLiveParentIds) {
             $parentUid = $this->getLiveDefaultId($this->currentTable, $parentUid);
             if (!empty($updateToUid)) {
@@ -1063,12 +1071,21 @@ class RelationHandler
             }
         }
 
+        // Ensure all values are set.
+        $conf += [
+            'foreign_table' => '',
+            'foreign_field' => '',
+            'symmetric_field' => '',
+            'foreign_table_field' => '',
+            'foreign_match_fields' => [],
+        ];
+
         $c = 0;
         $foreign_table = $conf['foreign_table'];
         $foreign_field = $conf['foreign_field'];
-        $symmetric_field = $conf['symmetric_field'];
+        $symmetric_field = $conf['symmetric_field'] ?? '';
         $foreign_table_field = $conf['foreign_table_field'];
-        $foreign_match_fields = is_array($conf['foreign_match_fields']) ? $conf['foreign_match_fields'] : [];
+        $foreign_match_fields = $conf['foreign_match_fields'];
         // If there are table items and we have a proper $parentUid
         if (MathUtility::canBeInterpretedAsInteger($parentUid) && !empty($this->tableArray)) {
             // If updateToUid is not a positive integer, set it to '0', so it will be ignored
@@ -1115,14 +1132,15 @@ class RelationHandler
                     if ($foreign_table_field && $this->currentTable) {
                         $updateValues[$foreign_table_field] = $this->currentTable;
                     }
-                    // Update sorting columns if not to be skipped
+                    // Update sorting columns if not to be skipped.
+                    // @deprecated since v11, will be removed with v12. Drop if() below, assume $skipSorting false, keep body.
                     if (!$skipSorting) {
                         // Get the correct sorting field
                         // Specific manual sortby for data handled by this field
                         $sortby = '';
-                        if ($conf['foreign_sortby']) {
+                        if ($conf['foreign_sortby'] ?? false) {
                             $sortby = $conf['foreign_sortby'];
-                        } elseif ($GLOBALS['TCA'][$foreign_table]['ctrl']['sortby']) {
+                        } elseif ($GLOBALS['TCA'][$foreign_table]['ctrl']['sortby'] ?? false) {
                             // manual sortby for all table records
                             $sortby = $GLOBALS['TCA'][$foreign_table]['ctrl']['sortby'];
                         }
@@ -1166,18 +1184,6 @@ class RelationHandler
                             ['uid' => (int)$uid]
                         );
                     $this->updateRefIndex($table, $uid);
-                }
-                // Update accordant fields in the database for workspaces overlays/placeholders:
-                if ($considerWorkspaces) {
-                    // It's the specific versioned record -> update placeholder (if any)
-                    if (!empty($row['t3ver_oid']) && VersionState::cast($row['t3ver_state'])->equals(VersionState::NEW_PLACEHOLDER_VERSION)) {
-                        $this->getConnectionForTableName($table)
-                            ->update(
-                                $table,
-                                $updateValues,
-                                ['uid' => (int)$row['t3ver_oid']]
-                            );
-                    }
                 }
             }
         }
@@ -1224,38 +1230,21 @@ class RelationHandler
                 $maxBindParameters = PlatformInformation::getMaxBindParameters($connection->getDatabasePlatform());
 
                 foreach (array_chunk($ids, $maxBindParameters - 10, true) as $chunk) {
-                    if ($this->fetchAllFields) {
-                        $fields = '*';
-                    } else {
-                        $fields = 'uid,pid';
-                        if ($GLOBALS['TCA'][$table]['ctrl']['label']) {
-                            // Title
-                            $fields .= ',' . $GLOBALS['TCA'][$table]['ctrl']['label'];
-                        }
-                        if ($GLOBALS['TCA'][$table]['ctrl']['label_alt']) {
-                            // Alternative Title-Fields
-                            $fields .= ',' . $GLOBALS['TCA'][$table]['ctrl']['label_alt'];
-                        }
-                        if ($GLOBALS['TCA'][$table]['ctrl']['thumbnail']) {
-                            // Thumbnail
-                            $fields .= ',' . $GLOBALS['TCA'][$table]['ctrl']['thumbnail'];
-                        }
-                    }
                     $queryBuilder = $connection->createQueryBuilder();
                     $queryBuilder->getRestrictions()->removeAll();
-                    $queryBuilder->select(...GeneralUtility::trimExplode(',', $fields, true))
+                    $queryBuilder->select('*')
                         ->from($table)
                         ->where($queryBuilder->expr()->in(
                             'uid',
                             $queryBuilder->createNamedParameter($chunk, Connection::PARAM_INT_ARRAY)
                         ));
-                    if ($this->additionalWhere[$table]) {
+                    if ($this->additionalWhere[$table] ?? false) {
                         $queryBuilder->andWhere(
                             QueryHelper::stripLogicalOperatorPrefix($this->additionalWhere[$table])
                         );
                     }
-                    $statement = $queryBuilder->execute();
-                    while ($row = $statement->fetch()) {
+                    $statement = $queryBuilder->executeQuery();
+                    while ($row = $statement->fetchAssociative()) {
                         $this->results[$table][$row['uid']] = $row;
                     }
                 }
@@ -1275,6 +1264,9 @@ class RelationHandler
      * the return array to always contain both table name and uid, and keep incoming
      * "itemArray" sort order and keeps "multiple" selections.
      *
+     * In addition, the item array contains the full record to be used later-on and save database queries.
+     * This method keeps the ordering intact.
+     *
      * @return array
      */
     public function getResolvedItemArray(): array
@@ -1285,6 +1277,7 @@ class RelationHandler
                 $itemArray[] = [
                     'table' => $item['table'],
                     'uid' => $item['id'],
+                    'record' => $this->results[$item['table']][$item['id']],
                 ];
             }
         }
@@ -1314,9 +1307,8 @@ class RelationHandler
      * @param string $table Table name
      * @param int $uid Record uid
      * @return array Result from ReferenceIndex->updateRefIndexTable() updated directly, else empty array
-     * @internal Should be protected
      */
-    public function updateRefIndex($table, $uid): array
+    protected function updateRefIndex($table, $uid): array
     {
         if (!$this->updateReferenceIndex) {
             return [];
@@ -1326,12 +1318,12 @@ class RelationHandler
             $this->referenceIndexUpdater->registerForUpdate((string)$table, (int)$uid, $this->getWorkspaceId());
             $statisticsArray = [];
         } else {
+            // @deprecated else branch can be dropped when setUpdateReferenceIndex() is dropped.
             // Update reference index directly if enabled
             $referenceIndex = GeneralUtility::makeInstance(ReferenceIndex::class);
             if (BackendUtility::isTableWorkspaceEnabled($table)) {
                 $referenceIndex->setWorkspaceId($this->getWorkspaceId());
             }
-            $referenceIndex->enableRuntimeCache();
             $statisticsArray = $referenceIndex->updateRefIndexTable($table, $uid);
         }
         return $statisticsArray;
@@ -1390,8 +1382,15 @@ class RelationHandler
     }
 
     /**
+     * @todo: It *should* be possible to drop all three 'purge' methods by using
+     *        a clever join within readMM - that sounds doable now with pid -1 and
+     *        ws-pair records being gone since v11. It would resolve this indirect
+     *        callback logic and would reduce some queries. The (workspace) mm tests
+     *        should be complete enough now to verify if a change like that would do.
+     *
      * @param int|null $workspaceId
      * @return bool Whether items have been purged
+     * @internal
      */
     public function purgeItemArray($workspaceId = null)
     {
@@ -1444,9 +1443,9 @@ class RelationHandler
             }
 
             $purgedItemIds = [];
-            $callable =[$this, $purgeCallback];
+            $callable = [$this, $purgeCallback];
             if (is_callable($callable)) {
-                $purgedItemIds = call_user_func($callable, $itemTableName, $itemIds);
+                $purgedItemIds = $callable($itemTableName, $itemIds);
             }
 
             $removedItemIds = array_diff($itemIds, $purgedItemIds);
@@ -1483,18 +1482,18 @@ class RelationHandler
                 ->from($tableName)
                 ->where(
                     $queryBuilder->expr()->in(
-                        't3ver_oid',
+                        'uid',
                         $queryBuilder->createNamedParameter($chunk, Connection::PARAM_INT_ARRAY)
                     ),
                     $queryBuilder->expr()->neq(
                         't3ver_wsid',
-                        $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                     )
                 )
                 ->orderBy('t3ver_state', 'DESC')
-                ->execute();
+                ->executeQuery();
 
-            while ($version = $result->fetch()) {
+            while ($version = $result->fetchAssociative()) {
                 $versionId = $version['uid'];
                 if (isset($ids[$versionId])) {
                     unset($ids[$versionId]);
@@ -1531,13 +1530,13 @@ class RelationHandler
                     ),
                     $queryBuilder->expr()->neq(
                         't3ver_wsid',
-                        $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                     )
                 )
                 ->orderBy('t3ver_state', 'DESC')
-                ->execute();
+                ->executeQuery();
 
-            while ($version = $result->fetch()) {
+            while ($version = $result->fetchAssociative()) {
                 $versionId = $version['uid'];
                 $liveId = $version['t3ver_oid'];
                 if (isset($ids[$liveId]) && isset($ids[$versionId])) {
@@ -1577,20 +1576,20 @@ class RelationHandler
                         't3ver_wsid',
                         $queryBuilder->createNamedParameter(
                             $this->getWorkspaceId(),
-                            \PDO::PARAM_INT
+                            Connection::PARAM_INT
                         )
                     ),
                     $queryBuilder->expr()->eq(
                         't3ver_state',
                         $queryBuilder->createNamedParameter(
                             (string)VersionState::cast(VersionState::DELETE_PLACEHOLDER),
-                            \PDO::PARAM_INT
+                            Connection::PARAM_INT
                         )
                     )
                 )
-                ->execute();
+                ->executeQuery();
 
-            while ($version = $result->fetch()) {
+            while ($version = $result->fetchAssociative()) {
                 $liveId = $version['t3ver_oid'];
                 if (isset($ids[$liveId])) {
                     unset($ids[$liveId]);
@@ -1620,7 +1619,7 @@ class RelationHandler
      * @param array $childRec The record row of the child record
      * @return bool Returns TRUE if looking from the symmetric ("other") side to the relation.
      */
-    public static function isOnSymmetricSide($parentUid, $parentConf, $childRec)
+    protected static function isOnSymmetricSide($parentUid, $parentConf, $childRec)
     {
         return MathUtility::canBeInterpretedAsInteger($childRec['uid'])
             && $parentConf['symmetric_field']
@@ -1638,6 +1637,19 @@ class RelationHandler
     protected function completeOppositeUsageValues($tableName, array $referenceValues)
     {
         if (empty($this->MM_oppositeUsage[$tableName]) || count($this->MM_oppositeUsage[$tableName]) > 1) {
+            // @todo: count($this->MM_oppositeUsage[$tableName]) > 1 is buggy.
+            //        Scenario: Suppose a foreign table has two (!) fields that link to a sys_category. Relations can
+            //        then be correctly set for both fields when editing the foreign records. But when editing a sys_category
+            //        record (local side) and adding a relation to a table that has two category relation fields, the 'fieldname'
+            //        entry in mm-table can not be decided and ends up empty. Neither of the foreign table fields then recognize
+            //        the relation as being set.
+            //        One simple solution is to either simply pick the *first* field, or set *both* relations, but this
+            //        is a) guesswork and b) it may be that in practice only *one* field is actually shown due to record
+            //        types "showitem".
+            //        Brain melt increases with tt_content field 'selected_category' in combination with
+            //        'category_field' for record types 'menu_categorized_pages' and 'menu_categorized_content' next
+            //        to casual 'categories' field. However, 'selected_category' is a 'oneToMany' and not a 'manyToMany'.
+            //        Hard nut ...
             return $referenceValues;
         }
 
@@ -1648,8 +1660,18 @@ class RelationHandler
 
         $configuration = $GLOBALS['TCA'][$tableName]['columns'][$fieldName]['config'];
         if (!empty($configuration['MM_insert_fields'])) {
+            // @todo: MM_insert_fields does not make sense and should be probably dropped altogether.
+            //        No core usages, not even with sys_category. There is no point in having data fields that
+            //        are filled with static content, especially since the mm table can't be edited directly.
             $referenceValues = array_merge($configuration['MM_insert_fields'], $referenceValues);
         } elseif (!empty($configuration['MM_match_fields'])) {
+            // @todo: In the end, MM_match_fields does not make sense. The 'tablename' and 'fieldname' restriction
+            //        in addition to uid_local and uid_foreign used when multiple 'foreign' tables and/or multiple fields
+            //        of one table refer to a single 'local' table having an mm table with these four fields, is already
+            //        clear when looking at 'MM_oppositeUsage' of the local table. 'MM_match_fields' should thus probably
+            //        fall altogether. The only information carried here are the field names of 'tablename' and 'fieldname'
+            //        within the mm table itself, which we should hard code. This is partially assumed in DefaultTcaSchema
+            //        already.
             $referenceValues = array_merge($configuration['MM_match_fields'], $referenceValues);
         }
 
@@ -1661,7 +1683,7 @@ class RelationHandler
      * pointing to the live record, the submitted record uid is returned.
      *
      * @param string $tableName
-     * @param int $id
+     * @param int|string $id
      * @return int
      */
     protected function getLiveDefaultId($tableName, $id)
@@ -1687,12 +1709,11 @@ class RelationHandler
     /**
      * @param string $tableName
      * @param int[] $ids
-     * @param array $sortingStatement
+     * @param array|null $sortingStatement
      * @return PlainDataResolver
      */
-    protected function getResolver($tableName, array $ids, array $sortingStatement = null)
+    protected function getResolver($tableName, array $ids, ?array $sortingStatement = null)
     {
-        /** @var PlainDataResolver $resolver */
         $resolver = GeneralUtility::makeInstance(
             PlainDataResolver::class,
             $tableName,

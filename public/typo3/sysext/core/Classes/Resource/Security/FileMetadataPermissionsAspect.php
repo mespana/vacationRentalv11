@@ -59,7 +59,7 @@ class FileMetadataPermissionsAspect implements DataHandlerCheckModifyAccessListH
      * We "abuse" it here to actually check if access is allowed to sys_file_metadata.
      *
      *
-     * @param int $accessAllowed Whether the user has access to modify a table
+     * @param bool $accessAllowed Whether the user has access to modify a table
      * @param string $table The name of the table to be modified
      * @param DataHandler $parent The calling parent object
      * @throws \UnexpectedValueException
@@ -91,8 +91,8 @@ class FileMetadataPermissionsAspect implements DataHandlerCheckModifyAccessListH
                 foreach ($parent->datamap[$table] as $id => $data) {
                     $recordAccessAllowed = false;
 
-                    if (strpos((string)$id, 'NEW') === false) {
-                        $fileMetadataRecord = BackendUtility::getRecord('sys_file_metadata', $id);
+                    if (!str_contains((string)$id, 'NEW')) {
+                        $fileMetadataRecord = BackendUtility::getRecord('sys_file_metadata', (int)$id);
                         if ($fileMetadataRecord !== null) {
                             if ($parent->isImporting && empty($fileMetadataRecord['file'])) {
                                 // When importing the record was added with an empty file relation as first step
@@ -161,7 +161,7 @@ class FileMetadataPermissionsAspect implements DataHandlerCheckModifyAccessListH
         if (is_array($fileMetadataRecord) && !empty($fileMetadataRecord['file'])) {
             $file = $fileMetadataRecord['file'];
             // The file relation could be written as sys_file_[uid], strip this off before checking the rights
-            if (strpos($file, 'sys_file_') !== false) {
+            if (str_contains($file, 'sys_file_')) {
                 $file = substr($file, strlen('sys_file_'));
             }
             $fileObject = GeneralUtility::makeInstance(ResourceFactory::class)->getFileObject((int)$file);

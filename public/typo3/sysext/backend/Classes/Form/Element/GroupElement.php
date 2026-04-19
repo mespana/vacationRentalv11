@@ -15,9 +15,11 @@
 
 namespace TYPO3\CMS\Backend\Form\Element;
 
+use TYPO3\CMS\Backend\Form\Behavior\OnFieldChangeTrait;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
@@ -27,6 +29,8 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class GroupElement extends AbstractFormElement
 {
+    use OnFieldChangeTrait;
+
     /**
      * Default field information enabled for this element.
      *
@@ -114,21 +118,19 @@ class GroupElement extends AbstractFormElement
         $parameterArray = $this->data['parameterArray'];
         $config = $parameterArray['fieldConf']['config'];
         $elementName = $parameterArray['itemFormElName'];
+        $recordTypeValue = $this->data['recordTypeValue'] ?? null;
 
         $selectedItems = $parameterArray['itemFormElValue'];
-        $selectedItemsCount = count($selectedItems);
-
         $maxItems = $config['maxitems'];
-        $autoSizeMax = MathUtility::forceIntegerInRange($config['autoSizeMax'], 0);
-        $size = 5;
-        if (isset($config['size'])) {
-            $size = (int)$config['size'];
-        }
-        if ($autoSizeMax >= 1) {
-            $size = MathUtility::forceIntegerInRange($selectedItemsCount + 1, MathUtility::forceIntegerInRange($size, 1), $autoSizeMax);
+
+        $size = (int)($config['size'] ?? 5);
+        $autoSizeMax = (int)($config['autoSizeMax'] ?? 0);
+        if ($autoSizeMax > 0) {
+            $size = MathUtility::forceIntegerInRange($size, 1);
+            $size = MathUtility::forceIntegerInRange(count($selectedItems) + 1, $size, $autoSizeMax);
         }
 
-        $internalType = (string)$config['internal_type'];
+        $internalType = (string)($config['internal_type'] ?? 'db');
         $maxTitleLength = $backendUser->uc['titleLen'];
 
         $listOfSelectedValues = [];
@@ -158,7 +160,7 @@ class GroupElement extends AbstractFormElement
             }
         } else {
             throw new \RuntimeException(
-                'internal_type missing on type="group" field',
+                'Invalid TCA internal_type "' . $internalType . '" on type="group", field "' . $fieldName . '", table "' . $table . '"',
                 1485007097
             );
         }
@@ -177,13 +179,11 @@ class GroupElement extends AbstractFormElement
             $html[] =           '<select';
             $html[] =               ' size="' . $size . '"';
             $html[] =               ' disabled="disabled"';
-            $html[] =               ' class="form-control tceforms-multiselect"';
+            $html[] =               ' class="form-select"';
             $html[] =               ($maxItems !== 1 && $size !== 1) ? ' multiple="multiple"' : '';
             $html[] =           '>';
             $html[] =               implode(LF, $selectorOptionsHtml);
             $html[] =           '</select>';
-            $html[] =       '</div>';
-            $html[] =       '<div class="form-wizards-items-aside">';
             $html[] =       '</div>';
             $html[] =   '</div>';
             $html[] = '</div>';
@@ -249,14 +249,7 @@ class GroupElement extends AbstractFormElement
             'data-maxitems' => (string)$maxItems,
             'size' => (string)$size,
         ];
-        $selectorClasses = [
-            'form-control',
-            'tceforms-multiselect',
-        ];
-        if ($maxItems === 1) {
-            $selectorClasses[] = 'form-select-no-siblings';
-        }
-        $selectorAttributes['class'] = implode(' ', $selectorClasses);
+        $selectorAttributes['class'] = 'form-select';
         if ($maxItems !== 1 && $size !== 1) {
             $selectorAttributes['multiple'] = 'multiple';
         }
@@ -294,6 +287,9 @@ class GroupElement extends AbstractFormElement
             $html[] =                   ' data-flexformfieldname="' . htmlspecialchars($flexFormFieldName) . '"';
             $html[] =                   ' data-flexformcontainername="' . htmlspecialchars($flexFormContainerName) . '"';
             $html[] =                   ' data-flexformcontainerfieldname="' . htmlspecialchars($flexFormContainerFieldName) . '"';
+            if ($recordTypeValue !== null && $recordTypeValue !== '') {
+                $html[] =                   ' data-recordtypevalue="' . htmlspecialchars($recordTypeValue) . '"';
+            }
             $html[] =               '/>';
             $html[] =           '</div>';
             $html[] =       '</div>';
@@ -305,78 +301,85 @@ class GroupElement extends AbstractFormElement
         $html[] =               implode(LF, $selectorOptionsHtml);
         $html[] =           '</select>';
         $html[] =       '</div>';
-        $html[] =       '<div class="form-wizards-items-aside">';
-        $html[] =           '<div class="btn-group-vertical">';
-        if ($maxItems > 1 && $size >=5 && $showMoveIcons) {
-            $html[] =           '<a href="#"';
-            $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-moveoption-top"';
-            $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
-            $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.move_to_top')) . '"';
-            $html[] =           '>';
-            $html[] =               $this->iconFactory->getIcon('actions-move-to-top', Icon::SIZE_SMALL)->render();
-            $html[] =           '</a>';
+        if (($maxItems > 1 && $size > 1 && $showMoveIcons) || $showDeleteControl) {
+            $html[] =       '<div class="form-wizards-items-aside form-wizards-items-aside--move">';
+            $html[] =           '<div class="btn-group-vertical">';
+            if ($maxItems > 1 && $size >= 5 && $showMoveIcons) {
+                $html[] =           '<a href="#"';
+                $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-moveoption-top"';
+                $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
+                $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.move_to_top')) . '"';
+                $html[] =           '>';
+                $html[] =               $this->iconFactory->getIcon('actions-move-to-top', Icon::SIZE_SMALL)->render();
+                $html[] =           '</a>';
+            }
+            if ($maxItems > 1 && $size > 1 && $showMoveIcons) {
+                $html[] =           '<a href="#"';
+                $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-moveoption-up"';
+                $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
+                $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.move_up')) . '"';
+                $html[] =           '>';
+                $html[] =               $this->iconFactory->getIcon('actions-move-up', Icon::SIZE_SMALL)->render();
+                $html[] =           '</a>';
+                $html[] =           '<a href="#"';
+                $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-moveoption-down"';
+                $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
+                $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.move_down')) . '"';
+                $html[] =           '>';
+                $html[] =               $this->iconFactory->getIcon('actions-move-down', Icon::SIZE_SMALL)->render();
+                $html[] =           '</a>';
+            }
+            if ($maxItems > 1 && $size >= 5 && $showMoveIcons) {
+                $html[] =           '<a href="#"';
+                $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-moveoption-bottom"';
+                $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
+                $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.move_to_bottom')) . '"';
+                $html[] =           '>';
+                $html[] =               $this->iconFactory->getIcon('actions-move-to-bottom', Icon::SIZE_SMALL)->render();
+                $html[] =           '</a>';
+            }
+            if ($showDeleteControl) {
+                $html[] =           '<a href="#"';
+                $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-removeoption t3js-revert-unique"';
+                $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
+                $html[] =               ' data-uid="' . htmlspecialchars($row['uid']) . '"';
+                $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.remove_selected')) . '"';
+                $html[] =           '>';
+                $html[] =               $this->iconFactory->getIcon('actions-selection-delete', Icon::SIZE_SMALL)->render();
+                $html[] =           '</a>';
+            }
+            $html[] =           '</div>';
+            $html[] =       '</div>';
         }
-        if ($maxItems > 1 && $size > 1 && $showMoveIcons) {
-            $html[] =           '<a href="#"';
-            $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-moveoption-up"';
-            $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
-            $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.move_up')) . '"';
-            $html[] =           '>';
-            $html[] =               $this->iconFactory->getIcon('actions-move-up', Icon::SIZE_SMALL)->render();
-            $html[] =           '</a>';
-            $html[] =           '<a href="#"';
-            $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-moveoption-down"';
-            $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
-            $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.move_down')) . '"';
-            $html[] =           '>';
-            $html[] =               $this->iconFactory->getIcon('actions-move-down', Icon::SIZE_SMALL)->render();
-            $html[] =           '</a>';
+        if ($fieldControlHtml !== '') {
+            $html[] =       '<div class="form-wizards-items-aside form-wizards-items-aside--field-control">';
+            $html[] =           '<div class="btn-group-vertical">';
+            $html[] =               $fieldControlHtml;
+            $html[] =           '</div>';
+            $html[] =       '</div>';
         }
-        if ($maxItems > 1 && $size >= 5 && $showMoveIcons) {
-            $html[] =           '<a href="#"';
-            $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-moveoption-bottom"';
-            $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
-            $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.move_to_bottom')) . '"';
-            $html[] =           '>';
-            $html[] =               $this->iconFactory->getIcon('actions-move-to-bottom', Icon::SIZE_SMALL)->render();
-            $html[] =           '</a>';
-        }
-        if ($showDeleteControl) {
-            $html[] =           '<a href="#"';
-            $html[] =               ' class="btn btn-default t3js-btn-option t3js-btn-removeoption t3js-revert-unique"';
-            $html[] =               ' data-fieldname="' . htmlspecialchars($elementName) . '"';
-            $html[] =               ' data-uid="' . htmlspecialchars($row['uid']) . '"';
-            $html[] =               ' title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.remove_selected')) . '"';
-            $html[] =           '>';
-            $html[] =               $this->iconFactory->getIcon('actions-selection-delete', Icon::SIZE_SMALL)->render();
-            $html[] =           '</a>';
-        }
-        $html[] =           '</div>';
-        $html[] =       '</div>';
-        $html[] =       '<div class="form-wizards-items-aside">';
-        $html[] =           '<div class="btn-group-vertical">';
-        $html[] =               $fieldControlHtml;
-        $html[] =           '</div>';
-        $html[] =       '</div>';
         if (!empty($fieldWizardHtml)) {
             $html[] = '<div class="form-wizards-items-bottom">';
             $html[] = $fieldWizardHtml;
             $html[] = '</div>';
         }
         $html[] =   '</div>';
-        $html[] =   '<input type="hidden"';
-        $html[] =       ' data-formengine-validation-rules="' . htmlspecialchars($this->getValidationDataAsJsonString($config)) . '"';
-        $html[] =       ' name="' . htmlspecialchars($elementName) . '"';
-        $html[] =       ' value="' . htmlspecialchars(implode(',', $listOfSelectedValues)) . '"';
-        $html[] =       ' onchange="' . htmlspecialchars(implode('', $parameterArray['fieldChangeFunc'])) . '"';
-        $html[] =   ' />';
+
+        $hiddenElementAttrs = array_merge(
+            [
+                'type' => 'hidden',
+                'name' => $elementName,
+                'data-formengine-validation-rules' => $this->getValidationDataAsJsonString($config),
+                'value' => implode(',', $listOfSelectedValues),
+            ],
+            $this->getOnFieldChangeAttrs('change', $parameterArray['fieldChangeFunc'] ?? [])
+        );
+        $html[] =   '<input ' . GeneralUtility::implodeAttributes($hiddenElementAttrs, true) . '>';
         $html[] = '</div>';
 
-        $resultArray['requireJsModules'][] = ['TYPO3/CMS/Backend/FormEngine/Element/GroupElement' => '
-            function(GroupElement) {
-                new GroupElement(' . GeneralUtility::quoteJSvalue($fieldId) . ');
-            }'
-        ];
+        $resultArray['requireJsModules'][] = JavaScriptModuleInstruction::forRequireJS(
+            'TYPO3/CMS/Backend/FormEngine/Element/GroupElement'
+        )->instance($fieldId);
 
         $resultArray['html'] = implode(LF, $html);
         return $resultArray;

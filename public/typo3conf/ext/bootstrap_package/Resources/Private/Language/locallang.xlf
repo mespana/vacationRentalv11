@@ -25,6 +25,10 @@
                 <source>To top</source>
             </trans-unit>
 
+            <trans-unit id="navigation.link.screenreader.current">
+                <source>current</source>
+            </trans-unit>
+
             <trans-unit id="breadcrumb">
                 <source>You are here:</source>
             </trans-unit>
@@ -46,6 +50,13 @@
 
             <trans-unit id="externalmediaunsupported">
                 <source>The external media source %s is not supported. Please provide a valid YouTube or Vimeo URL.</source>
+            </trans-unit>
+
+            <trans-unit id="contact.label">
+                <source>Contact</source>
+            </trans-unit>
+            <trans-unit id="contact.button.label">
+                <source>Contact us</source>
             </trans-unit>
 
             <trans-unit id="form.browse">
@@ -98,6 +109,16 @@
                 <source>Summary</source>
             </trans-unit>
 
+            <trans-unit id="searchForm.element.defaultOperand.label">
+                <source>Match in</source>
+            </trans-unit>
+            <trans-unit id="searchForm.element.language.label">
+                <source>Language</source>
+            </trans-unit>
+            <trans-unit id="searchForm.element.sortDesc.label">
+                <source>Show in order</source>
+            </trans-unit>
+
             <trans-unit id="cookieconsent.common.header">
                 <source>Cookies used on the website!</source>
             </trans-unit>
@@ -115,19 +136,6 @@
             </trans-unit>
             <trans-unit id="cookieconsent.common.link">
                 <source>Learn more</source>
-            </trans-unit>
-
-            <trans-unit id="googleanalyticsstatus.title">
-                <source>Google Analytics Status</source>
-            </trans-unit>
-            <trans-unit id="googleanalyticsstatus.description">
-                <source>Here you can object to the anonymous collection by Google Analytics on this website for your browser by using an "Opt-Out-Cookie". Please note that if you delete the exclusion cookie or use a different computer or web browser, you will need to re-set the exclusion.</source>
-            </trans-unit>
-            <trans-unit id="googleanalyticsstatus.link.enable">
-                <source>Enable Google Analytics (Opt-In)</source>
-            </trans-unit>
-            <trans-unit id="googleanalyticsstatus.link.disable">
-                <source>Deactivate Google Analytics (Opt-Out)</source>
             </trans-unit>
 
             <trans-unit id="pagination.aria.label" xml:space="preserve">

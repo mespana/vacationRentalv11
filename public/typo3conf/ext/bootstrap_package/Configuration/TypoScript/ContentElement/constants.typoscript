@@ -1,6 +1,4 @@
-##################
-### CATEGORIES ###
-##################
+# CATEGORIES
 # customsubcategory=100_contentelement=Templates
 # customsubcategory=110_contentelement=Header
 # customsubcategory=120_contentelement=Subheader
@@ -14,9 +12,7 @@
 # customsubcategory=190_contentelement=Uploads
 
 
-########################
-### CONTENT ELEMENTS ###
-########################
+# CONTENT ELEMENTS
 plugin.bootstrap_package_contentelements {
     view {
         # cat=bootstrap package: content elements/100_contentelement/001_layoutRootPath; type=string; label=Layout Root Path: Path to layouts
@@ -64,10 +60,12 @@ plugin.bootstrap_package_contentelements {
             enablejsapi = 1
             # cat=bootstrap package: content elements/131_contentelement/005_showinfo; type=boolean; label=Show Info
             showinfo = 0
-            # cat=bootstrap package: content elements/131_contentelement/005_relatedVideos; type=boolean; label=Related Videos
+            # cat=bootstrap package: content elements/131_contentelement/006_relatedVideos; type=boolean; label=Related Videos
             relatedVideos = 0
-            # cat=bootstrap package: content elements/131_contentelement/005_relatedVideos; type=boolean; label=Modest Branding
+            # cat=bootstrap package: content elements/131_contentelement/007_modestbranding; type=boolean; label=Modest Branding
             modestbranding = 0
+            # cat=bootstrap package: content elements/131_contentelement/008_nocookie; type=boolean; label=No Cookie
+            nocookie = 1
         }
     }
     gallery {

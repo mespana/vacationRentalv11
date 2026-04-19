@@ -22,6 +22,7 @@ use TYPO3\CMS\Backend\View\PageLayoutContext;
 use TYPO3\CMS\Backend\View\PageLayoutView;
 use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Cache\Frontend\VariableFrontend;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
@@ -77,7 +78,7 @@ class ContentFetcher
         if (empty($this->fetchedContentRecords)) {
             $isLanguageMode = $this->context->getDrawingConfiguration()->getLanguageMode();
             $queryBuilder = $this->getQueryBuilder();
-            $result = $queryBuilder->execute();
+            $result = $queryBuilder->executeQuery();
             $records = $this->getResult($result);
             foreach ($records as $record) {
                 $recordLanguage = (int)$record['sys_language_uid'];
@@ -224,7 +225,7 @@ class ContentFetcher
         $queryBuilder->andWhere(
             $queryBuilder->expr()->eq(
                 'tt_content.pid',
-                $queryBuilder->createNamedParameter($this->context->getPageId(), \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter($this->context->getPageId(), Connection::PARAM_INT)
             )
         );
 
@@ -233,7 +234,7 @@ class ContentFetcher
             'table' => 'tt_content',
             'fields' => $fields,
             'groupBy' => null,
-            'orderBy' => null
+            'orderBy' => null,
         ];
 
         $sortBy = (string)($GLOBALS['TCA']['tt_content']['ctrl']['sortby'] ?: $GLOBALS['TCA']['tt_content']['ctrl']['default_sortby']);
@@ -261,7 +262,7 @@ class ContentFetcher
     protected function getResult($result): array
     {
         $output = [];
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             BackendUtility::workspaceOL('tt_content', $row, -99, true);
             if ($row && !VersionState::cast($row['t3ver_state'] ?? 0)->equals(VersionState::DELETE_PLACEHOLDER)) {
                 $output[] = $row;

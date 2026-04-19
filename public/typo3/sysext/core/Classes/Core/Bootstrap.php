@@ -16,10 +16,12 @@
 namespace TYPO3\CMS\Core\Core;
 
 use Composer\Autoload\ClassLoader;
+use Composer\InstalledVersions;
 use Doctrine\Common\Annotations\AnnotationReader;
 use Doctrine\Common\Annotations\AnnotationRegistry;
 use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Cache\Backend\BackendInterface;
 use TYPO3\CMS\Core\Cache\Backend\NullBackend;
@@ -31,20 +33,22 @@ use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
 use TYPO3\CMS\Core\Cache\Frontend\PhpFrontend;
 use TYPO3\CMS\Core\Cache\Frontend\VariableFrontend;
 use TYPO3\CMS\Core\Configuration\ConfigurationManager;
+use TYPO3\CMS\Core\Core\Event\BootCompletedEvent;
 use TYPO3\CMS\Core\Database\TableConfigurationPostProcessingHookInterface;
 use TYPO3\CMS\Core\DependencyInjection\Cache\ContainerBackend;
 use TYPO3\CMS\Core\DependencyInjection\ContainerBuilder;
-use TYPO3\CMS\Core\Imaging\IconRegistry;
 use TYPO3\CMS\Core\IO\PharStreamWrapperInterceptor;
-use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Localization\LanguageServiceFactory;
 use TYPO3\CMS\Core\Log\LogManager;
+use TYPO3\CMS\Core\Package\Cache\ComposerPackageArtifact;
+use TYPO3\CMS\Core\Package\Cache\PackageCacheInterface;
+use TYPO3\CMS\Core\Package\Cache\PackageStatesPackageCache;
 use TYPO3\CMS\Core\Package\FailsafePackageManager;
 use TYPO3\CMS\Core\Package\PackageManager;
 use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Service\DependencyOrderingService;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\PharStreamWrapper\Behavior;
 use TYPO3\PharStreamWrapper\Interceptor\ConjunctionInterceptor;
 use TYPO3\PharStreamWrapper\Interceptor\PharMetaDataInterceptor;
@@ -76,7 +80,7 @@ class Bootstrap
         ClassLoader $classLoader,
         bool $failsafe = false
     ): ContainerInterface {
-        $requestId = substr(md5(StringUtility::getUniqueId()), 0, 13);
+        $requestId = new RequestId();
 
         static::initializeClassLoader($classLoader);
         if (!Environment::isComposerMode() && ClassLoadingInformation::isClassLoadingInformationAvailable()) {
@@ -91,7 +95,7 @@ class Bootstrap
         }
         static::populateLocalConfiguration($configurationManager);
 
-        $logManager = new LogManager($requestId);
+        $logManager = new LogManager((string)$requestId);
         // LogManager is used by the core ErrorHandler (using GeneralUtility::makeInstance),
         // therefore we have to push the LogManager to GeneralUtility, in case there
         // happen errors before we call GeneralUtility::setContainer().
@@ -102,17 +106,11 @@ class Bootstrap
 
         $disableCaching = $failsafe ? true : false;
         $coreCache = static::createCache('core', $disableCaching);
+        $packageCache = static::createPackageCache($coreCache);
         $packageManager = static::createPackageManager(
             $failsafe ? FailsafePackageManager::class : PackageManager::class,
-            $coreCache
+            $packageCache
         );
-
-        // Push PackageManager instance to ExtensionManagementUtility
-        // Should be fetched through the container (later) but currently a PackageManager
-        // singleton instance is required by PackageManager->activePackageDuringRuntime
-        GeneralUtility::setSingletonInstance(PackageManager::class, $packageManager);
-        ExtensionManagementUtility::setPackageManager($packageManager);
-        static::initializeRuntimeActivatedPackagesFromConfiguration($packageManager);
 
         static::setDefaultTimezone();
         static::setMemoryLimit();
@@ -122,6 +120,8 @@ class Bootstrap
 
         $bootState = new \stdClass();
         $bootState->done = false;
+        // After a deprecation grace period, only one of those flag will remain, likely ->done
+        $bootState->complete = false;
         $bootState->cacheDisabled = $disableCaching;
 
         $builder = new ContainerBuilder([
@@ -129,6 +129,7 @@ class Bootstrap
             ApplicationContext::class => Environment::getContext(),
             ConfigurationManager::class => $configurationManager,
             LogManager::class => $logManager,
+            RequestId::class => $requestId,
             'cache.di' => $dependencyInjectionContainerCache,
             'cache.core' => $coreCache,
             'cache.assets' => $assetsCache,
@@ -144,24 +145,29 @@ class Bootstrap
         // makeInstance() method creates classes using the container from now on.
         GeneralUtility::setContainer($container);
 
-        // Reset singleton instances in order for GeneralUtility::makeInstance() to use
-        // ContainerInterface->get() for early services from now on.
+        // Reset LogManager singleton instance in order for GeneralUtility::makeInstance()
+        // to proxy LogManager retrieval to ContainerInterface->get() from now on.
         GeneralUtility::removeSingletonInstance(LogManager::class, $logManager);
-        GeneralUtility::removeSingletonInstance(PackageManager::class, $packageManager);
+
+        // Push PackageManager instance to ExtensionManagementUtility
+        ExtensionManagementUtility::setPackageManager($packageManager);
 
         if ($failsafe) {
             $bootState->done = true;
+            $bootState->complete = true;
             return $container;
         }
 
-        IconRegistry::setCache($assetsCache);
+        $eventDispatcher = $container->get(EventDispatcherInterface::class);
         PageRenderer::setCache($assetsCache);
-        ExtensionManagementUtility::setEventDispatcher($container->get(EventDispatcherInterface::class));
+        ExtensionManagementUtility::setEventDispatcher($eventDispatcher);
         static::loadTypo3LoadedExtAndExtLocalconf(true, $coreCache);
         static::unsetReservedGlobalVariables();
         $bootState->done = true;
         static::loadBaseTca(true, $coreCache);
         static::checkEncryptionKey();
+        $bootState->complete = true;
+        $eventDispatcher->dispatch(new BootCompletedEvent($disableCaching));
 
         return $container;
     }
@@ -225,10 +231,10 @@ class Bootstrap
      * @return bool TRUE when the essential configuration is available, otherwise FALSE
      * @internal This is not a public API method, do not use in own extensions
      */
-    protected static function checkIfEssentialConfigurationExists(ConfigurationManager $configurationManager): bool
+    public static function checkIfEssentialConfigurationExists(ConfigurationManager $configurationManager): bool
     {
         return file_exists($configurationManager->getLocalConfigurationFileLocation())
-            && file_exists(Environment::getLegacyConfigPath() . '/PackageStates.php');
+            && (Environment::isComposerMode() || file_exists(Environment::getLegacyConfigPath() . '/PackageStates.php'));
     }
 
     /**
@@ -236,46 +242,49 @@ class Bootstrap
      * provided by the packages.
      *
      * @param string $packageManagerClassName Define an alternative package manager implementation (usually for the installer)
-     * @param FrontendInterface $coreCache
+     * @param PackageCacheInterface $packageCache
      * @return PackageManager
      * @internal This is not a public API method, do not use in own extensions
      */
-    public static function createPackageManager($packageManagerClassName, FrontendInterface $coreCache): PackageManager
+    public static function createPackageManager($packageManagerClassName, PackageCacheInterface $packageCache): PackageManager
     {
         $dependencyOrderingService = GeneralUtility::makeInstance(DependencyOrderingService::class);
-        /** @var \TYPO3\CMS\Core\Package\PackageManager $packageManager */
+        /** @var PackageManager $packageManager */
         $packageManager = new $packageManagerClassName($dependencyOrderingService);
-        $packageManager->injectCoreCache($coreCache);
+        $packageManager->setPackageCache($packageCache);
         $packageManager->initialize();
 
         return $packageManager;
     }
 
     /**
-     * Activates a package during runtime. This is used in AdditionalConfiguration.php
-     * to enable extensions under conditions.
+     * @internal
      *
-     * @param PackageManager $packageManager
+     * @param FrontendInterface $coreCache
+     * @return PackageCacheInterface
      */
-    protected static function initializeRuntimeActivatedPackagesFromConfiguration(PackageManager $packageManager)
+    public static function createPackageCache(FrontendInterface $coreCache): PackageCacheInterface
     {
-        $packages = $GLOBALS['TYPO3_CONF_VARS']['EXT']['runtimeActivatedPackages'] ?? [];
-        if (!empty($packages)) {
-            trigger_error('Support for runtime activated packages will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-            foreach ($packages as $runtimeAddedPackageKey) {
-                $packageManager->activatePackageDuringRuntime($runtimeAddedPackageKey);
-            }
+        if (!Environment::isComposerMode()) {
+            return new PackageStatesPackageCache(Environment::getLegacyConfigPath() . '/PackageStates.php', $coreCache);
         }
+
+        $composerInstallersPath = InstalledVersions::getInstallPath('typo3/cms-composer-installers');
+        if ($composerInstallersPath === null) {
+            throw new \RuntimeException('Package "typo3/cms-composer-installers" not found. Replacing the package is not allowed. Fork the package instead and pull in the fork with the same name.', 1636145677);
+        }
+
+        return new ComposerPackageArtifact(dirname($composerInstallersPath));
     }
 
     /**
      * Load ext_localconf of extensions
      *
      * @param bool $allowCaching
-     * @param FrontendInterface $coreCache
+     * @param FrontendInterface|null $coreCache
      * @internal This is not a public API method, do not use in own extensions
      */
-    public static function loadTypo3LoadedExtAndExtLocalconf($allowCaching = true, FrontendInterface $coreCache = null)
+    public static function loadTypo3LoadedExtAndExtLocalconf($allowCaching = true, ?FrontendInterface $coreCache = null)
     {
         if ($allowCaching) {
             $coreCache = $coreCache ?? GeneralUtility::makeInstance(CacheManager::class)->getCache('core');
@@ -380,9 +389,6 @@ class Bootstrap
      */
     protected static function initializeErrorHandling()
     {
-        static::initializeBasicErrorReporting();
-        $displayErrors = 0;
-        $exceptionHandlerClassName = null;
         $productionExceptionHandlerClassName = $GLOBALS['TYPO3_CONF_VARS']['SYS']['productionExceptionHandler'];
         $debugExceptionHandlerClassName = $GLOBALS['TYPO3_CONF_VARS']['SYS']['debugExceptionHandler'];
 
@@ -407,13 +413,13 @@ class Bootstrap
                 $displayErrors = 1;
                 break;
             default:
-                if (!(TYPO3_REQUESTTYPE & TYPO3_REQUESTTYPE_INSTALL)) {
-                    // Throw exception if an invalid option is set.
-                    throw new \RuntimeException(
-                        'The option $TYPO3_CONF_VARS[SYS][displayErrors] is not set to "-1", "0" or "1".',
-                        1476046290
-                    );
-                }
+                // Throw exception if an invalid option is set. A default for displayErrors is set
+                // in very early install tool, coming from DefaultConfiguration.php. It is safe here
+                // to just throw if there is no value for whatever reason.
+                throw new \RuntimeException(
+                    'The option $TYPO3_CONF_VARS[SYS][displayErrors] is not set to "-1", "0" or "1".',
+                    1476046290
+                );
         }
         @ini_set('display_errors', (string)$displayErrors);
 
@@ -435,25 +441,6 @@ class Bootstrap
     }
 
     /**
-     * Initialize basic error reporting.
-     *
-     * There are a lot of extensions that have no strict / notice / deprecated free
-     * ext_localconf or ext_tables. Since the final error reporting must be set up
-     * after those extension files are read, a default configuration is needed to
-     * suppress error reporting meanwhile during further bootstrap.
-     *
-     * Please note: if you comment out this code, TYPO3 would never set any error reporting
-     * which would need to have TYPO3 Core and ALL used extensions to be notice free and deprecation
-     * free. However, commenting this out and running functional and acceptance tests shows what
-     * needs to be done to make TYPO3 Core mostly notice-free (unit tests do not execute this code here).
-     */
-    protected static function initializeBasicErrorReporting(): void
-    {
-        // Core should be notice free at least until this point ...
-        error_reporting(E_ALL & ~(E_STRICT | E_NOTICE | E_DEPRECATED));
-    }
-
-    /**
      * Initializes IO and stream wrapper related behavior.
      */
     protected static function initializeIO()
@@ -465,7 +452,7 @@ class Bootstrap
                 (new Behavior())
                     ->withAssertion(new ConjunctionInterceptor([
                         new PharStreamWrapperInterceptor(),
-                        new PharMetaDataInterceptor()
+                        new PharMetaDataInterceptor(),
                     ]))
             );
 
@@ -501,7 +488,6 @@ class Bootstrap
         // Those set otherwise:
         unset($GLOBALS['TBE_MODULES_EXT']);
         unset($GLOBALS['TCA_DESCR']);
-        unset($GLOBALS['LOCAL_LANG']);
     }
 
     /**
@@ -510,10 +496,10 @@ class Bootstrap
      * This will mainly set up $TCA through extMgm API.
      *
      * @param bool $allowCaching True, if loading TCA from cache is allowed
-     * @param FrontendInterface $coreCache
+     * @param FrontendInterface|null $coreCache
      * @internal This is not a public API method, do not use in own extensions
      */
-    public static function loadBaseTca(bool $allowCaching = true, FrontendInterface $coreCache = null)
+    public static function loadBaseTca(bool $allowCaching = true, ?FrontendInterface $coreCache = null)
     {
         if ($allowCaching) {
             $coreCache = $coreCache ?? GeneralUtility::makeInstance(CacheManager::class)->getCache('core');
@@ -543,9 +529,12 @@ class Bootstrap
      * @param bool $allowCaching True, if reading compiled ext_tables file from cache is allowed
      * @internal This is not a public API method, do not use in own extensions
      */
-    public static function loadExtTables(bool $allowCaching = true)
+    public static function loadExtTables(bool $allowCaching = true, ?FrontendInterface $coreCache = null)
     {
-        ExtensionManagementUtility::loadExtTables($allowCaching);
+        if ($allowCaching) {
+            $coreCache = $coreCache ?? GeneralUtility::makeInstance(CacheManager::class)->getCache('core');
+        }
+        ExtensionManagementUtility::loadExtTables($allowCaching, $coreCache);
         static::runExtTablesPostProcessingHooks();
     }
 
@@ -553,11 +542,15 @@ class Bootstrap
      * Check for registered ext tables hooks and run them
      *
      * @throws \UnexpectedValueException
+     * @deprecated will be removed in TYPO3 v12.0, use the PSR-14 based BootCompletedEvent instead.
      */
     protected static function runExtTablesPostProcessingHooks()
     {
+        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['GLOBAL']['extTablesInclusion-PostProcessing'])) {
+            trigger_error('Using the hook $TYPO3_CONF_VARS[SC_OPTIONS][GLOBAL][extTablesInclusion-PostProcessing] will be removed in TYPO3 v12.0. in favor of the new PSR-14 BootCompletedEvent', E_USER_DEPRECATED);
+        }
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['GLOBAL']['extTablesInclusion-PostProcessing'] ?? [] as $className) {
-            /** @var \TYPO3\CMS\Core\Database\TableConfigurationPostProcessingHookInterface $hookObject */
+            /** @var TableConfigurationPostProcessingHookInterface $hookObject */
             $hookObject = GeneralUtility::makeInstance($className);
             if (!$hookObject instanceof TableConfigurationPostProcessingHookInterface) {
                 throw new \UnexpectedValueException(
@@ -570,32 +563,20 @@ class Bootstrap
     }
 
     /**
-     * Initialize the Routing for the TYPO3 Backend
-     * Loads all routes registered inside all packages and stores them inside the Router
-     *
-     * @internal This is not a public API method, do not use in own extensions
-     * @deprecated this does not do anything anymore, as TYPO3's dependency injection already loads the routes on demand.
-     */
-    public static function initializeBackendRouter()
-    {
-        // TODO: Once typo3/testing-framework is adapted, this code can be dropped / deprecated. As DI is already
-        // loading all routes on demand, this method is not needed anymore.
-    }
-
-    /**
      * Initialize backend user object in globals
      *
      * @param string $className usually \TYPO3\CMS\Core\Authentication\BackendUserAuthentication::class but can be used for CLI
+     * @param ServerRequestInterface|null $request
      * @internal This is not a public API method, do not use in own extensions
      */
-    public static function initializeBackendUser($className = BackendUserAuthentication::class)
+    public static function initializeBackendUser($className = BackendUserAuthentication::class, ?ServerRequestInterface $request = null)
     {
-        /** @var \TYPO3\CMS\Core\Authentication\BackendUserAuthentication $backendUser */
+        /** @var BackendUserAuthentication $backendUser */
         $backendUser = GeneralUtility::makeInstance($className);
         // The global must be available very early, because methods below
         // might trigger code which relies on it. See: #45625
         $GLOBALS['BE_USER'] = $backendUser;
-        $backendUser->start();
+        $backendUser->start($request);
     }
 
     /**
@@ -616,7 +597,6 @@ class Bootstrap
      */
     public static function initializeLanguageObject()
     {
-        /** @var \TYPO3\CMS\Core\Localization\LanguageService $GLOBALS['LANG'] */
-        $GLOBALS['LANG'] = LanguageService::createFromUserPreferences($GLOBALS['BE_USER']);
+        $GLOBALS['LANG'] = GeneralUtility::makeInstance(LanguageServiceFactory::class)->createFromUserPreferences($GLOBALS['BE_USER']);
     }
 }

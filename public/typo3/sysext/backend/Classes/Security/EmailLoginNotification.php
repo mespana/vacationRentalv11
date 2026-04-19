@@ -73,9 +73,14 @@ class EmailLoginNotification implements LoggerAwareInterface
     public function emailAtLogin(array $parameters, BackendUserAuthentication $currentUser): void
     {
         $user = $parameters['user'];
+        $genericLoginWarning = $this->warningMode > 0 && !empty($this->warningEmailRecipient);
+        $userLoginNotification = ($currentUser->uc['emailMeAtLogin'] ?? null) && GeneralUtility::validEmail($user['email']);
+        if (!$genericLoginWarning && !$userLoginNotification) {
+            return;
+        }
         $this->request = $parameters['request'] ?? $GLOBALS['TYPO3_REQUEST'] ?? ServerRequestFactory::fromGlobals();
 
-        if ($this->warningMode > 0 && !empty($this->warningEmailRecipient)) {
+        if ($genericLoginWarning) {
             $prefix = $currentUser->isAdmin() ? '[AdminLoginWarning]' : '[LoginWarning]';
             if ($this->warningMode & 1) {
                 // First bit: Send warning email on any login
@@ -86,7 +91,7 @@ class EmailLoginNotification implements LoggerAwareInterface
             }
         }
         // Trigger an email to the current BE user, if this has been enabled in the user configuration
-        if (($currentUser->uc['emailMeAtLogin'] ?? null) && GeneralUtility::validEmail($user['email'])) {
+        if ($userLoginNotification) {
             $this->sendEmail($user['email'], $currentUser);
         }
     }
@@ -98,7 +103,7 @@ class EmailLoginNotification implements LoggerAwareInterface
      * @param AbstractUserAuthentication $user
      * @param string|null $subjectPrefix
      */
-    protected function sendEmail(string $recipient, AbstractUserAuthentication $user, string $subjectPrefix = null): void
+    protected function sendEmail(string $recipient, AbstractUserAuthentication $user, ?string $subjectPrefix = null): void
     {
         $headline = 'TYPO3 Backend Login notification';
         $recipients = explode(',', $recipient);
@@ -109,22 +114,24 @@ class EmailLoginNotification implements LoggerAwareInterface
             ->assignMultiple([
                 'user' => $user->user,
                 'prefix' => $subjectPrefix,
-                'language' => $user->uc['lang'] ?? 'default',
-                'headline' => $headline
+                'language' => ($user->user['lang'] ?? '') ?: 'default',
+                'headline' => $headline,
             ]);
         try {
             GeneralUtility::makeInstance(Mailer::class)->send($email);
         } catch (TransportException $e) {
-            $this->logger->warning('Could not send notification email to "' . $recipient . '" due to mailer settings error', [
+            $this->logger->warning('Could not send notification email to "{recipient}" due to mailer settings error', [
+                'recipient' => $recipient,
                 'userId' => $user->user['uid'] ?? 0,
                 'recipientList' => $recipients,
-                'exception' => $e
+                'exception' => $e,
             ]);
         } catch (RfcComplianceException $e) {
-            $this->logger->warning('Could not send notification email to "' . $recipient . '" due to invalid email address', [
+            $this->logger->warning('Could not send notification email to "{recipient}" due to invalid email address', [
+                'recipient' => $recipient,
                 'userId' => $user->user['uid'] ?? 0,
                 'recipientList' => $recipients,
-                'exception' => $e
+                'exception' => $e,
             ]);
         }
     }

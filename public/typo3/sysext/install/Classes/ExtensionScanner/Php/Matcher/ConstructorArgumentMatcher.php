@@ -61,25 +61,26 @@ class ConstructorArgumentMatcher extends AbstractCoreMatcher
      * Test for "->deprecated()" (weak match)
      *
      * @param Node $node
+     * @return void|null
      */
     public function enterNode(Node $node)
     {
         if ($this->isFileIgnored($node) || $this->isLineIgnored($node)) {
-            return;
+            return null;
         }
         $resolvedNode = $node->getAttribute(self::NODE_RESOLVED_AS, null) ?? $node;
         if (!$resolvedNode instanceof New_
             || !isset($resolvedNode->class)
-            || is_object($node->class) && !method_exists($node->class, '__toString')
+            || (isset($node->class) && is_object($node->class) && !method_exists($node->class, '__toString'))
             || !array_key_exists((string)$resolvedNode->class, $this->matcherDefinitions)
         ) {
-            return;
+            return null;
         }
 
         // A method call is considered a match if it is not called with argument unpacking
         // and number of used arguments is lower than numberOfMandatoryArguments
         if ($this->isArgumentUnpackingUsed($resolvedNode->args)) {
-            return;
+            return null;
         }
 
         // $node reflects invocation, e.g. `GeneralUtility::makeInstance(MyClass::class, 123)`
@@ -97,10 +98,10 @@ class ConstructorArgumentMatcher extends AbstractCoreMatcher
      */
     protected function handleRequiredArguments(Node $node, Node $resolvedNode): bool
     {
-        $className = (string)$resolvedNode->class;
+        $className = (string)($resolvedNode->class ?? '');
         $candidate = $this->matcherDefinitions[$className][self::TOPIC_TYPE_REQUIRED] ?? null;
         $mandatoryArguments = $candidate['numberOfMandatoryArguments'] ?? null;
-        $numberOfArguments = count($resolvedNode->args);
+        $numberOfArguments = count($resolvedNode->args ?? []);
 
         if ($candidate === null || $numberOfArguments >= $mandatoryArguments) {
             return false;
@@ -127,10 +128,10 @@ class ConstructorArgumentMatcher extends AbstractCoreMatcher
      */
     protected function handleDroppedArguments(Node $node, Node $resolvedNode): bool
     {
-        $className = (string)$resolvedNode->class;
+        $className = (string)($resolvedNode->class ?? '');
         $candidate = $this->matcherDefinitions[$className][self::TOPIC_TYPE_DROPPED] ?? null;
         $maximumArguments = $candidate['maximumNumberOfArguments'] ?? null;
-        $numberOfArguments = count($resolvedNode->args);
+        $numberOfArguments = count($resolvedNode->args ?? []);
 
         if ($candidate === null || $numberOfArguments <= $maximumArguments) {
             return false;
@@ -157,12 +158,12 @@ class ConstructorArgumentMatcher extends AbstractCoreMatcher
      */
     protected function handleCalledArguments(Node $node, Node $resolvedNode): bool
     {
-        $className = (string)$resolvedNode->class;
+        $className = (string)($resolvedNode->class ?? '');
         $candidate = $this->matcherDefinitions[$className][self::TOPIC_TYPE_CALLED] ?? null;
-        $isArgumentUnpackingUsed = $this->isArgumentUnpackingUsed($resolvedNode->args);
+        $isArgumentUnpackingUsed = $this->isArgumentUnpackingUsed($resolvedNode->args ?? []);
         $mandatoryArguments = $candidate['numberOfMandatoryArguments'] ?? null;
         $maximumArguments = $candidate['maximumNumberOfArguments'] ?? null;
-        $numberOfArguments = count($resolvedNode->args);
+        $numberOfArguments = count($resolvedNode->args ?? []);
 
         if ($candidate === null
             || !$isArgumentUnpackingUsed
@@ -190,7 +191,7 @@ class ConstructorArgumentMatcher extends AbstractCoreMatcher
      */
     protected function handleUnusedArguments(Node $node, Node $resolvedNode): bool
     {
-        $className = (string)$resolvedNode->class;
+        $className = (string)($resolvedNode->class ?? '');
         $candidate = $this->matcherDefinitions[$className][self::TOPIC_TYPE_UNUSED] ?? null;
         // values in array (if any) are actual position counts
         // e.g. `[2, 4]` refers to internal argument indexes `[1, 3]`
@@ -200,11 +201,11 @@ class ConstructorArgumentMatcher extends AbstractCoreMatcher
             return false;
         }
 
-        $arguments = $resolvedNode->args;
+        $arguments = $resolvedNode->args ?? [];
         // keeping positions having argument values that are not null
         $unusedArgumentPositions = array_filter(
             $unusedArgumentPositions,
-            function (int $position) use ($arguments) {
+            static function (int $position) use ($arguments) {
                 $index = $position - 1;
                 return isset($arguments[$index]->value)
                     && !$arguments[$index]->value instanceof ConstFetch

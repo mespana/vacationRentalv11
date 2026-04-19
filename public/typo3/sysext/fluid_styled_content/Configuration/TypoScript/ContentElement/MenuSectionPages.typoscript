@@ -20,6 +20,7 @@ tt_content.menu_section_pages {
                 20 {
                     table = tt_content
                     pidInList.field = uid
+                    where = {#sectionIndex} = 1
                     orderBy = sorting
                     as = content
                     dataProcessing {
@@ -33,6 +34,7 @@ tt_content.menu_section_pages {
         }
     }
     stdWrap {
+        # @deprecated since v11: stdWrap.editIcons. Will be removed with v12.
         editIcons = tt_content: header [header_layout], pages
         editIcons {
             iconTitle.data = LLL:EXT:fluid_styled_content/Resources/Private/Language/FrontendEditing.xlf:editIcon.menu

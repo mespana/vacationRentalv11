@@ -20,10 +20,14 @@ namespace TYPO3\CMS\Backend\Http;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
+use TYPO3\CMS\Backend\Resource\PublicUrlPrefixer;
 use TYPO3\CMS\Backend\Routing\Exception\InvalidRequestTokenException;
+use TYPO3\CMS\Backend\Routing\Exception\MissingRequestTokenException;
+use TYPO3\CMS\Backend\Routing\RouteRedirect;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
+use TYPO3\CMS\Core\EventDispatcher\ListenerProvider;
 use TYPO3\CMS\Core\Http\RedirectResponse;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Resource\Event\GeneratePublicUrlForResourceEvent;
 
 /**
  * General RequestHandler for the TYPO3 Backend. This is used for all Backend requests, including AJAX routes.
@@ -37,17 +41,23 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class RequestHandler implements RequestHandlerInterface
 {
-    /**
-     * @var RouteDispatcher
-     */
-    protected $dispatcher;
+    protected RouteDispatcher $dispatcher;
+
+    protected UriBuilder $uriBuilder;
+
+    protected ListenerProvider $listenerProvider;
 
     /**
      * @param RouteDispatcher $dispatcher
      */
-    public function __construct(RouteDispatcher $dispatcher)
-    {
+    public function __construct(
+        RouteDispatcher $dispatcher,
+        UriBuilder $uriBuilder,
+        ListenerProvider $listenerProvider
+    ) {
         $this->dispatcher = $dispatcher;
+        $this->uriBuilder = $uriBuilder;
+        $this->listenerProvider = $listenerProvider;
     }
 
     /**
@@ -86,16 +96,30 @@ class RequestHandler implements RequestHandlerInterface
      */
     public function handle(ServerRequestInterface $request): ResponseInterface
     {
+        // Make sure all FAL resources have absolute URL paths
+        $this->listenerProvider->addListener(
+            GeneratePublicUrlForResourceEvent::class,
+            PublicUrlPrefixer::class,
+            'prefixWithSitePath'
+        );
         // safety net to have the fully-added request object globally available as long as
         // there are Core classes that need the Request object but do not get it handed in
         $this->resetGlobalsToCurrentRequest($request);
         try {
             // Check if the router has the available route and dispatch.
             return $this->dispatcher->dispatch($request);
+        } catch (MissingRequestTokenException $e) {
+            // When token was missing, then redirect to login, but keep the current route as redirect after login
+            $loginUrl = $this->uriBuilder->buildUriWithRedirect(
+                'login',
+                [],
+                RouteRedirect::createFromRoute($request->getAttribute('route'), $request->getQueryParams())
+            );
+            return new RedirectResponse($loginUrl);
         } catch (InvalidRequestTokenException $e) {
-            // When token was invalid redirect to login
-            $loginPage = GeneralUtility::makeInstance(UriBuilder::class)->buildUriFromRoute('login');
-            return new RedirectResponse((string)$loginPage);
+            // When token was invalid, then redirect to login
+            $loginForm = $this->uriBuilder->buildUriFromRoute('login');
+            return new RedirectResponse($loginForm);
         }
     }
 }

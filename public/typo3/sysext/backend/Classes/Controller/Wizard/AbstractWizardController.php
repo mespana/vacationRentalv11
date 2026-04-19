@@ -35,19 +35,18 @@ class AbstractWizardController
      */
     protected function checkEditAccess($table, $uid)
     {
-        $record = BackendUtility::getRecord($table, $uid);
-        BackendUtility::fixVersioningPid($table, $record);
+        $record = BackendUtility::getRecordWSOL($table, $uid);
         if (is_array($record)) {
             // If pages:
             if ($table === 'pages') {
-                $calculatedPermissions = $this->getBackendUserAuthentication()->calcPerms($record);
-                $hasAccess = $calculatedPermissions & Permission::PAGE_EDIT;
+                $calculatedPermissions = new Permission($this->getBackendUserAuthentication()->calcPerms($record));
+                $hasAccess = $calculatedPermissions->editPagePermissionIsGranted();
             } else {
                 // Fetching pid-record first.
-                $calculatedPermissions = $this->getBackendUserAuthentication()->calcPerms(
+                $calculatedPermissions = new Permission($this->getBackendUserAuthentication()->calcPerms(
                     BackendUtility::getRecord('pages', $record['pid'])
-                );
-                $hasAccess = $calculatedPermissions & Permission::CONTENT_EDIT;
+                ));
+                $hasAccess = $calculatedPermissions->editContentPermissionIsGranted();
             }
             // Check internals regarding access:
             if ($hasAccess) {

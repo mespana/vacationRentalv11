@@ -20,15 +20,16 @@ namespace TYPO3\CMS\Backend\Controller\ContentElement;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
-use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Backend\Tree\View\ContentCreationPagePositionMap;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
-use TYPO3\CMS\Backend\View\BackendLayoutView;
 use TYPO3\CMS\Backend\Wizard\NewContentElementWizardHookInterface;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Http\HtmlResponse;
 use TYPO3\CMS\Core\Imaging\Icon;
+use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Service\DependencyOrderingService;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -76,13 +77,6 @@ class NewContentElementController
     protected $uid_pid;
 
     /**
-     * config of the wizard
-     *
-     * @var array
-     */
-    protected $config;
-
-    /**
      * @var array
      */
     protected $pageInfo;
@@ -92,48 +86,38 @@ class NewContentElementController
      */
     protected $view;
 
-    /**
-     * @var StandaloneView
-     */
-    protected $menuItemView;
+    protected IconFactory $iconFactory;
+    protected PageRenderer $pageRenderer;
+    protected UriBuilder $uriBuilder;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
 
-    /**
-     * ModuleTemplate object
-     *
-     * @var ModuleTemplate
-     */
-    protected $moduleTemplate;
-
-    /**
-     * @var UriBuilder
-     */
-    protected $uriBuilder;
-
-    /**
-     * Constructor
-     */
-    public function __construct()
-    {
-        $this->moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
-        $GLOBALS['SOBE'] = $this;
-        $this->view = $this->getFluidTemplateObject();
-        $this->menuItemView = $this->getFluidTemplateObject('MenuItem.html');
-        $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
+    public function __construct(
+        IconFactory $iconFactory,
+        PageRenderer $pageRenderer,
+        UriBuilder $uriBuilder,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
+        $this->iconFactory = $iconFactory;
+        $this->pageRenderer = $pageRenderer;
+        $this->uriBuilder = $uriBuilder;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
     }
 
     /**
-     * Constructor, initializing internal variables.
+     * Process incoming request and dispatch to the requested action
      *
      * @param ServerRequestInterface $request
+     * @return ResponseInterface
      */
-    protected function init(ServerRequestInterface $request)
+    public function handleRequest(ServerRequestInterface $request): ResponseInterface
     {
-        $lang = $this->getLanguageService();
-        $lang->includeLLFile('EXT:core/Resources/Private/Language/locallang_misc.xlf');
-        $lang->includeLLFile('EXT:backend/Resources/Private/Language/locallang_db_new_content_el.xlf');
-
         $parsedBody = $request->getParsedBody();
         $queryParams = $request->getQueryParams();
+
+        $action = (string)($parsedBody['action'] ?? $queryParams['action'] ?? 'wizard');
+        if (!in_array($action, ['wizard', 'positionMap'], true)) {
+            return new HtmlResponse('Action not allowed', 400);
+        }
 
         // Setting internal vars:
         $this->id = (int)($parsedBody['id'] ?? $queryParams['id'] ?? 0);
@@ -142,210 +126,157 @@ class NewContentElementController
         $colPos = $parsedBody['colPos'] ?? $queryParams['colPos'] ?? null;
         $this->colPos = $colPos === null ? null : (int)$colPos;
         $this->uid_pid = (int)($parsedBody['uid_pid'] ?? $queryParams['uid_pid'] ?? 0);
-        $this->config = BackendUtility::getPagesTSconfig($this->id)['mod.']['wizards.']['newContentElement.']['wizardItems.'] ?? [];
-        // Setting up the context sensitive menu:
-        $this->moduleTemplate->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/ContextMenu');
-        // Getting the current page and receiving access information (used in main())
-        $this->pageInfo = BackendUtility::readPageAccess($this->id, $this->getBackendUser()->getPagePermsClause(Permission::PAGE_SHOW));
+
+        // Getting the current page and receiving access information
+        $this->pageInfo = BackendUtility::readPageAccess($this->id, $this->getBackendUser()->getPagePermsClause(Permission::PAGE_SHOW)) ?: [];
+
+        // Initializing the view by forwarding the requested action as template name
+        $this->view = $this->getFluidTemplateObject(ucfirst($action));
+
+        // Call action and return the response
+        return $this->{$action . 'Action'}($request);
     }
 
     /**
-     * Injects the request object for the current request or subrequest
-     * As this controller goes only through the main() method, it is rather simple for now
-     *
-     * @param ServerRequestInterface $request the current request
-     * @return ResponseInterface the response with the content
-     */
-    public function mainAction(ServerRequestInterface $request): ResponseInterface
-    {
-        $this->init($request);
-        $this->prepareContent('window');
-        $this->moduleTemplate->setContent($this->view->render());
-        return new HtmlResponse($this->moduleTemplate->renderContent());
-    }
-
-    /**
-     * Injects the request object for the current request or subrequest
-     * As this controller goes only through the main() method, it is rather simple for now
-     *
-     * @param ServerRequestInterface $request the current request
-     * @return ResponseInterface the response with the content
+     * Renders the wizard
      */
     public function wizardAction(ServerRequestInterface $request): ResponseInterface
     {
-        $this->init($request);
-        $this->prepareContent('list_frame');
+        $this->prepareWizardContent($request);
         return new HtmlResponse($this->view->render());
     }
 
     /**
-     * Create on-click event value.
-     *
-     * @param string $clientContext
-     * @return string
+     * Renders the position map
      */
-    protected function onClickInsertRecord(string $clientContext): string
+    public function positionMapAction(ServerRequestInterface $request): ResponseInterface
     {
-        // $this->uid_pid can be negative (= pointing to tt_content record) or positive (= "page ID")
-        $location = (string)$this->uriBuilder->buildUriFromRoute('record_edit', [
-            'edit[tt_content][' . $this->uid_pid . ']' => 'new',
-            'defVals[tt_content][colPos]' => $this->colPos,
-            'defVals[tt_content][sys_language_uid]' => $this->sys_language,
-            'returnUrl' => GeneralUtility::_GP('returnUrl')
-        ]);
-        return $clientContext . '.location.href=' . GeneralUtility::quoteJSvalue($location) . '+document.editForm.defValues.value; return false;';
+        $this->preparePositionMap($request);
+        return new HtmlResponse($this->view->render());
     }
 
     /**
      * Creating the module output.
      *
-     * @param string $clientContext JavaScript client context to be used
-     *        + 'window', legacy if rendered in current document
-     *        + 'list_frame', in case rendered in global modal
      * @throws \UnexpectedValueException
      */
-    protected function prepareContent(string $clientContext): void
+    protected function prepareWizardContent(ServerRequestInterface $request): void
     {
-        // Setting up the buttons for docheader
-        $this->getButtons();
-        $hasAccess = $this->id && is_array($this->pageInfo);
-        if ($hasAccess) {
-            // If a column is pre-set
-            if (isset($this->colPos)) {
-                $onClickEvent = $this->onClickInsertRecord($clientContext);
-            } else {
-                $onClickEvent = '';
-            }
-            // ***************************
-            // Creating content
-            // ***************************
-            // Wizard
-            $wizardItems = $this->getWizards();
-            // Wrapper for wizards
-            // Hook for manipulating wizardItems, wrapper, onClickEvent etc.
-            foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['cms']['db_new_content_el']['wizardItemsHook'] ?? [] as $className) {
-                $hookObject = GeneralUtility::makeInstance($className);
-                if (!$hookObject instanceof NewContentElementWizardHookInterface) {
-                    throw new \UnexpectedValueException(
-                        $className . ' must implement interface ' . NewContentElementWizardHookInterface::class,
-                        1227834741
-                    );
-                }
-                $hookObject->manipulateWizardItems($wizardItems, $this);
-            }
-
-            // Traverse items for the wizard.
-            // An item is either a header or an item rendered with a radio button and title/description and icon:
-            $cc = ($key = 0);
-            $menuItems = [];
-
-            $this->view->assignMultiple([
-                'hasClickEvent' => $onClickEvent !== '',
-                'onClickEvent' => 'function goToalt_doc() { ' . $onClickEvent . '}',
-            ]);
-
-            foreach ($wizardItems as $wizardKey => $wInfo) {
-                $wizardOnClick = '';
-                if (isset($wInfo['header'])) {
-                    $menuItems[] = [
-                        'label' => $wInfo['header'] ?: '-',
-                        'content' => ''
-                    ];
-                    $key = count($menuItems) - 1;
-                } else {
-                    if (!$onClickEvent) {
-                        // Radio button:
-                        $wizardOnClick = 'document.editForm.defValues.value=unescape(' . GeneralUtility::quoteJSvalue(rawurlencode($wInfo['params'])) . '); window.location.hash=\'#sel2\';';
-                        // Onclick action for icon/title:
-                        $aOnClick = 'document.getElementsByName(\'tempB\')[' . $cc . '].checked=1;' . $wizardOnClick . 'return false;';
-                    } else {
-                        $aOnClick = "document.editForm.defValues.value=unescape('" . rawurlencode($wInfo['params']) . "');goToalt_doc();";
-                    }
-
-                    // Go to DataHandler directly instead of FormEngine - Only when colPos must not be selected
-                    if (($wInfo['saveAndClose'] ?? false) && $onClickEvent !== '') {
-                        $urlParams = [];
-                        $id = StringUtility::getUniqueId('NEW');
-                        parse_str($wInfo['params'], $urlParams);
-                        $urlParams['data']['tt_content'][$id] = $urlParams['defVals']['tt_content'] ?? [];
-                        $urlParams['data']['tt_content'][$id]['colPos'] = $this->colPos;
-                        $urlParams['data']['tt_content'][$id]['pid'] = $this->uid_pid;
-                        $urlParams['data']['tt_content'][$id]['sys_language_uid'] = $this->sys_language;
-                        $urlParams['redirect'] = GeneralUtility::_GP('returnUrl');
-                        unset($urlParams['defVals']);
-                        $url = $this->uriBuilder->buildUriFromRoute('tce_db', $urlParams);
-                        $aOnClick = 'list_frame.location.href=' . GeneralUtility::quoteJSvalue((string)$url) . '; return false';
-                    }
-                    $icon = $this->moduleTemplate->getIconFactory()->getIcon($wInfo['iconIdentifier'])->render();
-
-                    $this->menuItemView->assignMultiple([
-                        'onClickEvent' => $onClickEvent,
-                        'aOnClick' => $aOnClick,
-                        'wizardInformation' => $wInfo,
-                        'icon' => $icon,
-                        'wizardOnClick' => $wizardOnClick,
-                        'wizardKey' => $wizardKey
-                    ]);
-                    $menuItems[$key]['content'] .= $this->menuItemView->render();
-                    $cc++;
-                }
-            }
-
-            $this->view->assign('renderedTabs', $this->moduleTemplate->getDynamicTabMenu(
-                $menuItems,
-                'new-content-element-wizard'
-            ));
-
-            // If the user must also select a column:
-            if (!$onClickEvent) {
-                $this->definePositionMapEntries($clientContext);
-            }
-        }
+        $hasAccess = $this->id && $this->pageInfo !== [];
         $this->view->assign('hasAccess', $hasAccess);
-    }
-
-    /**
-     * User must select a column as well (when in "main mode"), so the position map is initialized and assigned to
-     * the view.
-     *
-     * @param string $clientContext
-     */
-    protected function definePositionMapEntries(string $clientContext): void
-    {
-        // Load SHARED page-TSconfig settings and retrieve column list from there, if applicable:
-        $colPosArray = GeneralUtility::makeInstance(BackendLayoutView::class)->getColPosListItemsParsed((int)$this->id);
-        $colPosIds = array_column($colPosArray, 1);
-        // Removing duplicates, if any
-        $colPosList = implode(',', array_unique(array_map('intval', $colPosIds)));
-        // Finally, add the content of the column selector to the content:
-        // Init position map object
-        $posMap = GeneralUtility::makeInstance(
-            ContentCreationPagePositionMap::class,
-            null,
-            $clientContext
-        );
-        $posMap->cur_sys_language = $this->sys_language;
-        $this->view->assign('posMap', $posMap->printContentElementColumns($this->id, 0, $colPosList, 1, $this->R_URI));
-    }
-
-    /**
-     * Create the panel of buttons for submitting the form or otherwise perform operations.
-     */
-    protected function getButtons()
-    {
-        $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
-        if ($this->R_URI) {
-            $backButton = $buttonBar->makeLinkButton()
-                ->setHref($this->R_URI)
-                ->setTitle($this->getLanguageService()->getLL('goBack'))
-                ->setIcon($this->moduleTemplate->getIconFactory()->getIcon(
-                    'actions-view-go-back',
-                    Icon::SIZE_SMALL
-                ));
-            $buttonBar->addButton($backButton);
+        if (!$hasAccess) {
+            return;
         }
-        $cshButton = $buttonBar->makeHelpButton()->setModuleName('xMOD_csh_corebe')->setFieldName('new_ce');
-        $buttonBar->addButton($cshButton);
+        // Whether position selection must be performed (no colPos was yet defined)
+        $positionSelection = !isset($this->colPos);
+        $this->view->assign('positionSelection', $positionSelection);
+
+        // Get processed wizard items from configuration
+        $wizardItems = $this->getWizards();
+
+        // Call hooks for manipulating the wizard items
+        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['cms']['db_new_content_el']['wizardItemsHook'] ?? [] as $className) {
+            $hookObject = GeneralUtility::makeInstance($className);
+            if (!$hookObject instanceof NewContentElementWizardHookInterface) {
+                throw new \UnexpectedValueException(
+                    $className . ' must implement interface ' . NewContentElementWizardHookInterface::class,
+                    1227834741
+                );
+            }
+            $hookObject->manipulateWizardItems($wizardItems, $this);
+        }
+
+        $key = 0;
+        $menuItems = [];
+        // Traverse items for the wizard.
+        // An item is either a header or an item rendered with title/description and icon:
+        foreach ($wizardItems as $wizardKey => $wInfo) {
+            if (isset($wInfo['header'])) {
+                $menuItems[] = [
+                    'label' => $wInfo['header'] ?: '-',
+                    'content' => '',
+                ];
+                $key = count($menuItems) - 1;
+            } else {
+                // Initialize the view variables for the item
+                $viewVariables = [
+                    'wizardInformation' => $wInfo,
+                    'wizardKey' => $wizardKey,
+                    'icon' => $this->iconFactory->getIcon(($wInfo['iconIdentifier'] ?? ''), Icon::SIZE_DEFAULT, ($wInfo['iconOverlay'] ?? ''))->render(),
+                ];
+
+                // Check wizardItem for defVals
+                $itemParams = [];
+                parse_str($wInfo['params'] ?? '', $itemParams);
+                $defVals = $itemParams['defVals']['tt_content'] ?? [];
+
+                // In case no position has to be selected, we can just add the target
+                if (!$positionSelection) {
+                    // Go to DataHandler directly instead of FormEngine
+                    if (($wInfo['saveAndClose'] ?? false)) {
+                        $viewVariables['target'] = (string)$this->uriBuilder->buildUriFromRoute('tce_db', [
+                            'data' => [
+                                'tt_content' => [
+                                    StringUtility::getUniqueId('NEW') => array_replace($defVals, [
+                                        'colPos' => $this->colPos,
+                                        'pid' => $this->uid_pid,
+                                        'sys_language_uid' => $this->sys_language,
+                                    ]),
+                                ],
+                            ],
+                            'redirect' => $this->R_URI,
+                        ]);
+                    } else {
+                        $viewVariables['target'] = (string)$this->uriBuilder->buildUriFromRoute('record_edit', [
+                            'edit' => [
+                                'tt_content' => [
+                                    $this->uid_pid => 'new',
+                                ],
+                            ],
+                            'returnUrl' => $this->R_URI,
+                            'defVals' => [
+                                'tt_content' => array_replace($defVals, [
+                                    'colPos' => $this->colPos,
+                                    'sys_language_uid' => $this->sys_language,
+                                ]),
+                            ],
+                        ]);
+                    }
+                } else {
+                    $viewVariables['positionMapArguments'] = GeneralUtility::jsonEncodeForHtmlAttribute([
+                        'url' => (string)$this->uriBuilder->buildUriFromRoute('new_content_element_wizard', [
+                            'action' => 'positionMap',
+                            'id' => $this->id,
+                            'sys_language_uid' => $this->sys_language,
+                            'returnUrl' => $this->R_URI,
+                        ]),
+                        'defVals' => $defVals,
+                        'saveAndClose' => (bool)($wInfo['saveAndClose'] ?? false),
+                    ], true);
+                }
+
+                $menuItems[$key]['content'] .= $this->getFluidTemplateObject('MenuItem')->assignMultiple($viewVariables)->render();
+            }
+        }
+
+        $this->view->assign('renderedTabs', $this->moduleTemplateFactory->create($request)->getDynamicTabMenu(
+            $menuItems,
+            'new-content-element-wizard'
+        ));
+    }
+
+    /**
+     * Creating the position map, necessary in case the position of the element has to be defined
+     */
+    protected function preparePositionMap(ServerRequestInterface $request): void
+    {
+        // Init position map object
+        $posMap = GeneralUtility::makeInstance(ContentCreationPagePositionMap::class);
+        $posMap->cur_sys_language = $this->sys_language;
+        $posMap->defVals = (array)($request->getParsedBody()['defVals'] ?? []);
+        $posMap->saveAndClose = (bool)($request->getParsedBody()['saveAndClose'] ?? false);
+        $posMap->R_URI =  $this->R_URI;
+        $this->view->assign('posMap', $posMap->printContentElementColumns($this->id));
     }
 
     /**
@@ -357,7 +288,7 @@ class NewContentElementController
     protected function getWizards(): array
     {
         $wizardItems = [];
-        $wizards = $this->config;
+        $wizards = BackendUtility::getPagesTSconfig($this->id)['mod.']['wizards.']['newContentElement.']['wizardItems.'] ?? [];
         $appendWizards = $this->getAppendWizards($wizards['elements.'] ?? []);
         if (is_array($wizards)) {
             foreach ($wizards as $groupKey => $wizardGroup) {
@@ -368,13 +299,14 @@ class NewContentElementController
 
             foreach ($wizards as $groupKey => $wizardGroup) {
                 $groupKey = rtrim($groupKey, '.');
-                $showItems = GeneralUtility::trimExplode(',', $wizardGroup['show'], true);
+                $showItems = GeneralUtility::trimExplode(',', $wizardGroup['show'] ?? '', true);
                 $showAll = in_array('*', $showItems, true);
                 $groupItems = [];
-                if (is_array($appendWizards[$groupKey . '.']['elements.'])) {
-                    $wizardElements = array_merge((array)$wizardGroup['elements.'], $appendWizards[$groupKey . '.']['elements.']);
+                $appendWizardElements = $appendWizards[$groupKey . '.']['elements.'] ?? null;
+                if (is_array($appendWizardElements)) {
+                    $wizardElements = array_merge((array)($wizardGroup['elements.'] ?? []), $appendWizardElements);
                 } else {
-                    $wizardElements = $wizardGroup['elements.'];
+                    $wizardElements = $wizardGroup['elements.'] ?? [];
                 }
                 if (is_array($wizardElements)) {
                     foreach ($wizardElements as $itemKey => $itemConf) {
@@ -404,8 +336,13 @@ class NewContentElementController
      */
     protected function getAppendWizards(array $wizardElements): array
     {
-        if (is_array($GLOBALS['TBE_MODULES_EXT']['xMOD_db_new_content_el']['addElClasses'])) {
-            foreach ($GLOBALS['TBE_MODULES_EXT']['xMOD_db_new_content_el']['addElClasses'] as $class => $path) {
+        // @deprecated will be removed in TYPO3 v12.0.
+        $classes = $GLOBALS['TBE_MODULES_EXT']['xMOD_db_new_content_el']['addElClasses'] ?? [];
+        if (is_array($classes)) {
+            if (!empty($classes)) {
+                trigger_error('The hook $TBE_MODULES_EXT[xMOD_db_new_content_el][addElClasses] will be removed in TYPO3 v12.0. Use $GLOBALS[TYPO3_CONF_VARS][SC_OPTIONS][cms][db_new_content_el][wizardItemsHook] instead.', E_USER_DEPRECATED);
+            }
+            foreach ($classes as $class => $path) {
                 if (!class_exists($class) && file_exists($path)) {
                     require_once $path;
                 }
@@ -430,10 +367,10 @@ class NewContentElementController
      */
     protected function getWizardItem(array $itemConf): array
     {
-        $itemConf['title'] = $this->getLanguageService()->sL($itemConf['title']);
-        $itemConf['description'] = $this->getLanguageService()->sL($itemConf['description']);
-        $itemConf['saveAndClose'] = (bool)$itemConf['saveAndClose'];
-        $itemConf['tt_content_defValues'] = $itemConf['tt_content_defValues.'];
+        $itemConf['title'] = trim($this->getLanguageService()->sL($itemConf['title'] ?? ''));
+        $itemConf['description'] = trim($this->getLanguageService()->sL($itemConf['description'] ?? ''));
+        $itemConf['saveAndClose'] = (bool)($itemConf['saveAndClose'] ?? false);
+        $itemConf['tt_content_defValues'] = $itemConf['tt_content_defValues.'] ?? [];
         unset($itemConf['tt_content_defValues.']);
         return $itemConf;
     }
@@ -445,7 +382,7 @@ class NewContentElementController
     protected function getWizardGroupHeader(array $wizardGroup): array
     {
         return [
-            'header' => $this->getLanguageService()->sL($wizardGroup['header'])
+            'header' => $this->getLanguageService()->sL($wizardGroup['header'] ?? ''),
         ];
     }
 
@@ -467,7 +404,7 @@ class NewContentElementController
         // Traverse wizard items:
         foreach ($wizardItems as $key => $cfg) {
             // Exploding parameter string, if any (old style)
-            if ($wizardItems[$key]['params']) {
+            if ($wizardItems[$key]['params'] ?? false) {
                 // Explode GET vars recursively
                 $tempGetVars = [];
                 parse_str($wizardItems[$key]['params'], $tempGetVars);
@@ -484,14 +421,15 @@ class NewContentElementController
                 }
             }
             // If tt_content_defValues are defined...:
-            if (is_array($wizardItems[$key]['tt_content_defValues'])) {
+            if (is_array($wizardItems[$key]['tt_content_defValues'] ?? false)) {
                 $backendUser = $this->getBackendUser();
                 // Traverse field values:
+                $wizardItems[$key]['params'] ??= '';
                 foreach ($wizardItems[$key]['tt_content_defValues'] as $fN => $fV) {
                     if (is_array($GLOBALS['TCA']['tt_content']['columns'][$fN])) {
                         // Get information about if the field value is OK:
                         $config = &$GLOBALS['TCA']['tt_content']['columns'][$fN]['config'];
-                        $authModeDeny = $config['type'] === 'select' && $config['authMode']
+                        $authModeDeny = $config['type'] === 'select' && ($config['authMode'] ?? false)
                             && !$backendUser->checkAuthMode('tt_content', $fN, $fV, $config['authMode']);
                         // explode TSconfig keys only as needed
                         if (!isset($removeItems[$fN]) && isset($TCEFORM_TSconfig[$fN]['removeItems']) && $TCEFORM_TSconfig[$fN]['removeItems'] !== '') {
@@ -525,7 +463,7 @@ class NewContentElementController
         // remove headers without elements
         foreach ($wizardItems as $key => $cfg) {
             $tmp = explode('_', $key);
-            if ($tmp[0] && !$tmp[1] && !in_array($tmp[0], $headersUsed)) {
+            if (($tmp[0] ?? null) && !($tmp[1] ?? null) && !in_array($tmp[0], $headersUsed)) {
                 unset($wizardItems[$key]);
             }
         }
@@ -541,7 +479,7 @@ class NewContentElementController
     {
         if (isset($wizardGroup[$key])) {
             $wizardGroup[$key] = GeneralUtility::trimExplode(',', $wizardGroup[$key]);
-            $wizardGroup[$key] = array_map(function ($s) {
+            $wizardGroup[$key] = array_map(static function ($s) {
                 return $s . '.';
             }, $wizardGroup[$key]);
         }
@@ -564,14 +502,13 @@ class NewContentElementController
     }
 
     /**
-     * @param string $filename
+     * @param string $templateName
      * @return StandaloneView
-     * @throws \TYPO3\CMS\Extbase\Mvc\Exception\InvalidExtensionNameException
      */
-    protected function getFluidTemplateObject(string $filename = 'Main.html'): StandaloneView
+    protected function getFluidTemplateObject(string $templateName): StandaloneView
     {
         $view = GeneralUtility::makeInstance(StandaloneView::class);
-        $view->setTemplatePathAndFilename(GeneralUtility::getFileAbsFileName('EXT:backend/Resources/Private/Templates/NewContentElement/' . $filename));
+        $view->setTemplatePathAndFilename(GeneralUtility::getFileAbsFileName('EXT:backend/Resources/Private/Templates/NewContentElement/' . $templateName . '.html'));
         $view->getRequest()->setControllerExtensionName('Backend');
         return $view;
     }

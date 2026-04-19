@@ -15,36 +15,25 @@
 
 namespace TYPO3\CMS\Extensionmanager\ViewHelpers;
 
+use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Package\PackageManager;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Mvc\Web\Routing\UriBuilder;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
 use TYPO3\CMS\Extbase\Utility\LocalizationUtility;
-use TYPO3\CMS\Fluid\ViewHelpers\Link\ActionViewHelper;
+use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractTagBasedViewHelper;
 
 /**
  * Display a deactivate / activate link
  * @internal
  */
-class ToggleExtensionInstallationStateViewHelper extends ActionViewHelper
+class ToggleExtensionInstallationStateViewHelper extends AbstractTagBasedViewHelper
 {
     /**
      * @var string
      */
     protected $tagName = 'a';
-
-    /** @var \TYPO3\CMS\Extbase\Object\ObjectManager */
-    protected $objectManager;
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
-    {
-        $this->objectManager = $objectManager;
-    }
 
     /**
      * Initialize arguments
@@ -52,6 +41,7 @@ class ToggleExtensionInstallationStateViewHelper extends ActionViewHelper
     public function initializeArguments()
     {
         parent::initializeArguments();
+        $this->registerUniversalTagAttributes();
         $this->registerArgument('extension', 'array', '', true);
     }
 
@@ -62,28 +52,33 @@ class ToggleExtensionInstallationStateViewHelper extends ActionViewHelper
      */
     public function render()
     {
-        $extension = $this->arguments['extension'];
-        // Early return if package is protected or is a runtime activated package and can not be unloaded
-        /** @var \TYPO3\CMS\Core\Package\PackageManager $packageManager */
-        $packageManager = $this->objectManager->get(PackageManager::class);
-        $package = $packageManager->getPackage($extension['key']);
-        if ($package->isProtected() || in_array($extension['key'], $GLOBALS['TYPO3_CONF_VARS']['EXT']['runtimeActivatedPackages'])) {
+        if (Environment::isComposerMode()) {
             return '';
         }
 
-        /** @var UriBuilder $uriBuilder */
-        $uriBuilder = $this->renderingContext->getControllerContext()->getUriBuilder();
-        $action = 'toggleExtensionInstallationState';
-        $uri = $uriBuilder->reset()->uriFor($action, [
-            'extensionKey' => $extension['key']
-        ], 'Action');
+        $extension = $this->arguments['extension'];
+        $extension += [
+            'installed' => false,
+        ];
+        // Early return if package is protected and can not be unloaded
+        $packageManager = GeneralUtility::makeInstance(PackageManager::class);
+        $package = $packageManager->getPackage($extension['key']);
+        if ($package->isProtected()) {
+            return '';
+        }
+
+        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
+        $uriBuilder->setRequest($this->renderingContext->getRequest());
+        $uri = $uriBuilder->reset()->uriFor(
+            'toggleExtensionInstallationState',
+            ['extensionKey' => $extension['key']],
+            'Action'
+        );
         $this->tag->addAttribute('href', $uri);
         $label = $extension['installed'] ? 'deactivate' : 'activate';
         $this->tag->addAttribute('title', LocalizationUtility::translate('extensionList.' . $label, 'extensionmanager'));
         $icon = $extension['installed'] ? 'uninstall' : 'install';
         $this->tag->addAttribute('class', 'onClickMaskExtensionManager btn btn-default');
-
-        /** @var IconFactory $iconFactory */
         $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
         $this->tag->setContent($iconFactory->getIcon('actions-system-extension-' . $icon, Icon::SIZE_SMALL)->render());
         return $this->tag->render();

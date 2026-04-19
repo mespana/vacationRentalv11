@@ -93,7 +93,7 @@ class LinkButton extends AbstractButton
         $attributes = [
             'href' => $this->getHref(),
             'class' => 'btn btn-default btn-sm ' . $this->getClasses(),
-            'title' => $this->getTitle()
+            'title' => $this->getTitle(),
         ];
         $labelText = '';
         if ($this->showLabelText) {
@@ -102,8 +102,8 @@ class LinkButton extends AbstractButton
         foreach ($this->dataAttributes as $attributeName => $attributeValue) {
             $attributes['data-' . $attributeName] = $attributeValue;
         }
-        if ($this->onClick !== '') {
-            $attributes['onclick'] = $this->onClick;
+        if ($this->hasOnClick()) {
+            $attributes['onclick'] = $this->getOnClick();
         }
         if ($this->isDisabled()) {
             $attributes['disabled'] = 'disabled';

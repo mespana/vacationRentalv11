@@ -21,17 +21,16 @@ use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Routing\Route;
-use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Core\Environment;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
-use TYPO3\CMS\Extbase\Configuration\RequestHandlersConfigurationFactory;
+use TYPO3\CMS\Extbase\Mvc\Dispatcher;
 use TYPO3\CMS\Extbase\Mvc\RequestHandlerResolver;
-use TYPO3\CMS\Extbase\Mvc\Response as ExtbaseResponse;
-use TYPO3\CMS\Extbase\Persistence\ClassesConfigurationFactory;
+use TYPO3\CMS\Extbase\Mvc\RequestInterface;
+use TYPO3\CMS\Extbase\Mvc\Web\RequestBuilder;
 use TYPO3\CMS\Extbase\Persistence\PersistenceManagerInterface;
 use TYPO3\CMS\Extbase\Service\CacheService;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
+use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
 
 /**
  * Creates a request and dispatches it to the controller which was specified
@@ -39,7 +38,7 @@ use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
  *
  * This class is the main entry point for extbase extensions.
  */
-class Bootstrap implements BootstrapInterface
+class Bootstrap
 {
     /**
      * @var array
@@ -47,50 +46,46 @@ class Bootstrap implements BootstrapInterface
     public static $persistenceClasses = [];
 
     /**
-     * Back reference to the parent content object
-     * This has to be public as it is set directly from TYPO3
+     * Set by UserContentObject (USER) via setContentObjectRenderer() in frontend
      *
-     * @var \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer
+     * @var ContentObjectRenderer|null
      */
-    public $cObj;
+    protected ?ContentObjectRenderer $cObj = null;
 
-    /**
-     * @var ContainerInterface
-     */
-    protected $container;
-
-    /**
-     * @var ConfigurationManagerInterface
-     */
-    protected $configurationManager;
-
-    /**
-     * @var PersistenceManagerInterface
-     */
-    protected $persistenceManager;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Mvc\RequestHandlerResolver
-     */
-    protected $requestHandlerResolver;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Service\CacheService
-     */
-    protected $cacheService;
+    protected ContainerInterface $container;
+    protected ConfigurationManagerInterface $configurationManager;
+    protected PersistenceManagerInterface $persistenceManager;
+    protected RequestHandlerResolver $requestHandlerResolver;
+    protected CacheService $cacheService;
+    protected Dispatcher $dispatcher;
+    protected RequestBuilder $extbaseRequestBuilder;
 
     public function __construct(
         ContainerInterface $container,
         ConfigurationManagerInterface $configurationManager,
         PersistenceManagerInterface $persistenceManager,
         RequestHandlerResolver $requestHandlerResolver,
-        CacheService $cacheService
+        CacheService $cacheService,
+        Dispatcher $dispatcher,
+        RequestBuilder $extbaseRequestBuilder
     ) {
         $this->container = $container;
         $this->configurationManager = $configurationManager;
         $this->persistenceManager = $persistenceManager;
         $this->requestHandlerResolver = $requestHandlerResolver;
         $this->cacheService = $cacheService;
+        $this->dispatcher = $dispatcher;
+        $this->extbaseRequestBuilder = $extbaseRequestBuilder;
+    }
+
+    /**
+     * Called for frontend plugins from UserContentObject via ContentObjectRenderer->callUserFunction().
+     *
+     * @param ContentObjectRenderer $cObj
+     */
+    public function setContentObjectRenderer(ContentObjectRenderer $cObj)
+    {
+        $this->cObj = $cObj;
     }
 
     /**
@@ -114,8 +109,6 @@ class Bootstrap implements BootstrapInterface
             }
         }
         $this->initializeConfiguration($configuration);
-        $this->initializePersistenceClassesConfiguration();
-        $this->initializeRequestHandlersConfiguration();
     }
 
     /**
@@ -127,9 +120,8 @@ class Bootstrap implements BootstrapInterface
      */
     public function initializeConfiguration(array $configuration): void
     {
-        /** @var \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer $contentObject */
-        $contentObject = $this->cObj ?? $this->container->get(ContentObjectRenderer::class);
-        $this->configurationManager->setContentObject($contentObject);
+        $this->cObj ??= $this->container->get(ContentObjectRenderer::class);
+        $this->configurationManager->setContentObject($this->cObj);
         $this->configurationManager->setConfiguration($configuration);
         // todo: Shouldn't the configuration manager object – which is a singleton – be stateless?
         // todo: At this point we give the configuration manager a state, while we could directly pass the
@@ -140,69 +132,84 @@ class Bootstrap implements BootstrapInterface
     }
 
     /**
-     * @throws \TYPO3\CMS\Core\Cache\Exception\NoSuchCacheException
-     */
-    private function initializePersistenceClassesConfiguration(): void
-    {
-        $cacheManager = GeneralUtility::makeInstance(CacheManager::class);
-        GeneralUtility::makeInstance(ClassesConfigurationFactory::class, $cacheManager)
-            ->createClassesConfiguration();
-    }
-
-    /**
-     * @throws \TYPO3\CMS\Core\Cache\Exception\NoSuchCacheException
-     */
-    private function initializeRequestHandlersConfiguration(): void
-    {
-        $cacheManager = GeneralUtility::makeInstance(CacheManager::class);
-        GeneralUtility::makeInstance(RequestHandlersConfigurationFactory::class, $cacheManager)
-            ->createRequestHandlersConfiguration();
-    }
-
-    /**
      * Runs the the Extbase Framework by resolving an appropriate Request Handler and passing control to it.
      * If the Framework is not initialized yet, it will be initialized.
+     *
+     * This is usually used in Frontend plugins.
      *
      * @param string $content The content. Not used
      * @param array $configuration The TS configuration array
      * @return string $content The processed content
      */
-    public function run(string $content, array $configuration): string
+    public function run(string $content, array $configuration, ?ServerRequestInterface $request = null): string
     {
+        $request = $request ?? $GLOBALS['TYPO3_REQUEST'];
         $this->initialize($configuration);
-        return $this->handleRequest();
+        return $this->handleFrontendRequest($request);
     }
 
-    /**
-     * @return string
-     */
-    protected function handleRequest(): string
+    protected function handleFrontendRequest(ServerRequestInterface $request): string
     {
-        $requestHandler = $this->requestHandlerResolver->resolveRequestHandler();
-
-        $response = $requestHandler->handleRequest();
-        // If response is NULL after handling the request we need to stop
-        // This happens for instance, when a USER object was converted to a USER_INT
-        // @see TYPO3\CMS\Extbase\Mvc\Web\FrontendRequestHandler::handleRequest()
-        if ($response === null) {
-            $content = '';
-        } else {
-            /*
-             * Explicitly cast $content to string here as \TYPO3\CMS\Extbase\Mvc\ResponseInterface::shutdown does not
-             * use strict types yet and response objects possibly return other types than string.
-             *
-             * todo: remove the type cast when \TYPO3\CMS\Extbase\Mvc\ResponseInterface declares strict return types.
-             */
-            $content = (string)$response->shutdown();
-            $this->resetSingletons();
-            $this->cacheService->clearCachesOfRegisteredPageIds();
+        $extbaseRequest = $this->extbaseRequestBuilder->build($request);
+        if (!$this->isExtbaseRequestCacheable($extbaseRequest)) {
+            if ($this->cObj->getUserObjectType() === ContentObjectRenderer::OBJECTTYPE_USER) {
+                // ContentObjectRenderer::convertToUserIntObject() will recreate the object,
+                // so we have to stop the request here before the action is actually called
+                $this->cObj->convertToUserIntObject();
+                return '';
+            }
         }
 
+        // Dispatch the extbase request
+        $requestHandler = $this->requestHandlerResolver->resolveRequestHandler($extbaseRequest);
+        $response = $requestHandler->handleRequest($extbaseRequest);
+        if ($response->getStatusCode() >= 300) {
+            // Avoid caching the plugin when we issue a redirect or error response
+            // This means that even when an action is configured as cachable
+            // we avoid the plugin to be cached, but keep the page cache untouched
+            if ($this->cObj->getUserObjectType() === ContentObjectRenderer::OBJECTTYPE_USER) {
+                $this->cObj->convertToUserIntObject();
+            }
+        }
+        // Usually coming from an error action, ensure all caches are cleared
+        if ($response->getStatusCode() === 400) {
+            $this->clearCacheOnError();
+        }
+
+        // In case TSFE is available and this is a json response, we have to let TSFE know we have a specific Content-Type
+        if (($typoScriptFrontendController = ($GLOBALS['TSFE'] ?? null)) instanceof TypoScriptFrontendController
+            && $response->hasHeader('Content-Type')
+        ) {
+            $typoScriptFrontendController->setContentType($response->getHeaderLine('Content-Type'));
+            // Do not send the header directly (see below)
+            $response = $response->withoutHeader('Content-Type');
+        }
+
+        if (headers_sent() === false) {
+            foreach ($response->getHeaders() as $name => $values) {
+                foreach ($values as $value) {
+                    header(sprintf('%s: %s', $name, $value));
+                }
+            }
+
+            // Set status code from extbase response
+            // @todo: Remove when ContentObjectRenderer is response aware
+            if ($response->getStatusCode() >= 300) {
+                header('HTTP/' . $response->getProtocolVersion() . ' ' . $response->getStatusCode() . ' ' . $response->getReasonPhrase());
+            }
+        }
+        $body = $response->getBody();
+        $body->rewind();
+        $content = $body->getContents();
+        $this->resetSingletons();
+        $this->cacheService->clearCachesOfRegisteredPageIds();
         return $content;
     }
 
     /**
-     * Entrypoint for backend modules, handling PSR-7 requests/responses
+     * Entrypoint for backend modules, handling PSR-7 requests/responses.
+     *
+     * Creates an Extbase Request, dispatches it and then returns the Response
      *
      * @param ServerRequestInterface $request
      * @return ResponseInterface
@@ -216,40 +223,28 @@ class Bootstrap implements BootstrapInterface
         $moduleConfiguration = $route->getOption('moduleConfiguration');
         $configuration = [
             'extensionName' => $moduleConfiguration['extensionName'],
-            'pluginName' => $route->getOption('moduleName')
+            'pluginName' => $route->getOption('moduleName'),
         ];
 
         $this->initialize($configuration);
-
-        $requestHandler = $this->requestHandlerResolver->resolveRequestHandler();
-        /** @var ExtbaseResponse $extbaseResponse */
-        $extbaseResponse = $requestHandler->handleRequest();
-
-        // Convert to PSR-7 response and hand it back to TYPO3 Core
-        $response = $this->convertExtbaseResponseToPsr7Response($extbaseResponse);
+        $extbaseRequest = $this->extbaseRequestBuilder->build($request);
+        $response = $this->dispatcher->dispatch($extbaseRequest);
         $this->resetSingletons();
         $this->cacheService->clearCachesOfRegisteredPageIds();
         return $response;
     }
 
     /**
-     * Converts an Extbase response object into a PSR-7 Response
-     *
-     * @param ExtbaseResponse $extbaseResponse
-     * @return ResponseInterface
+     * Clear cache of current page on error. Needed because we want a re-evaluation of the data.
      */
-    protected function convertExtbaseResponseToPsr7Response(ExtbaseResponse $extbaseResponse): ResponseInterface
+    protected function clearCacheOnError(): void
     {
-        $response = new \TYPO3\CMS\Core\Http\Response(
-            'php://temp',
-            $extbaseResponse->getStatusCode(),
-            $extbaseResponse->getUnpreparedHeaders()
-        );
-        $content = $extbaseResponse->getContent();
-        if ($content !== null) {
-            $response->getBody()->write($content);
+        $extbaseSettings = $this->configurationManager->getConfiguration(ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK);
+        if (isset($extbaseSettings['persistence']['enableAutomaticCacheClearing']) && $extbaseSettings['persistence']['enableAutomaticCacheClearing'] === '1') {
+            if (isset($GLOBALS['TSFE'])) {
+                $this->cacheService->clearPageCache([$GLOBALS['TSFE']->id]);
+            }
         }
-        return $response;
     }
 
     /**
@@ -258,5 +253,17 @@ class Bootstrap implements BootstrapInterface
     protected function resetSingletons(): void
     {
         $this->persistenceManager->persistAll();
+    }
+
+    protected function isExtbaseRequestCacheable(RequestInterface $extbaseRequest): bool
+    {
+        $controllerClassName = $extbaseRequest->getControllerObjectName();
+        $actionName = $extbaseRequest->getControllerActionName();
+        $frameworkConfiguration = $this->configurationManager->getConfiguration(ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK);
+        $nonCacheableActions = $frameworkConfiguration['controllerConfiguration'][$controllerClassName]['nonCacheableActions'] ?? null;
+        if (!is_array($nonCacheableActions)) {
+            return true;
+        }
+        return !in_array($actionName, $nonCacheableActions, true);
     }
 }

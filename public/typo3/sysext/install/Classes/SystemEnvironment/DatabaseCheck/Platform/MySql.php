@@ -49,7 +49,7 @@ class MySql extends AbstractPlatform
      * @var array
      */
     protected $incompatibleSqlModes = [
-        'NO_BACKSLASH_ESCAPES'
+        'NO_BACKSLASH_ESCAPES',
     ];
 
     /**
@@ -58,6 +58,7 @@ class MySql extends AbstractPlatform
      */
     protected $databaseCharsetToCheck = [
         'utf8',
+        'utf8mb3',
         'utf8mb4',
     ];
 
@@ -67,6 +68,7 @@ class MySql extends AbstractPlatform
      */
     protected $databaseServerCharsetToCheck = [
         'utf8',
+        'utf8mb3',
         'utf8mb4',
     ];
 
@@ -75,7 +77,7 @@ class MySql extends AbstractPlatform
      *
      * @return FlashMessageQueue
      * @throws \InvalidArgumentException
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      */
     public function getStatus(): FlashMessageQueue
     {
@@ -155,12 +157,12 @@ class MySql extends AbstractPlatform
             ->where(
                 $queryBuilder->expr()->eq(
                     'SCHEMA_NAME',
-                    $queryBuilder->createNamedParameter($connection->getDatabase(), \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($connection->getDatabase(), Connection::PARAM_STR)
                 )
             )
             ->setMaxResults(1)
-            ->execute()
-            ->fetchColumn();
+            ->executeQuery()
+            ->fetchOne();
 
         if (!in_array($defaultDatabaseCharset, $this->databaseCharsetToCheck, true)) {
             $this->messageQueue->enqueue(new FlashMessage(
@@ -188,8 +190,7 @@ class MySql extends AbstractPlatform
      */
     protected function getIncompatibleSqlModes(Connection $connection): array
     {
-        $sqlModes = explode(',', $connection->executeQuery('SELECT @@SESSION.sql_mode;')
-            ->fetch(0)['@@SESSION.sql_mode']);
+        $sqlModes = explode(',', (string)$connection->executeQuery('SELECT @@SESSION.sql_mode;')->fetchOne());
         return array_intersect($this->incompatibleSqlModes, $sqlModes);
     }
 
@@ -200,7 +201,7 @@ class MySql extends AbstractPlatform
      */
     public function checkDefaultDatabaseServerCharset(Connection $connection): void
     {
-        $defaultServerCharset = $connection->executeQuery('SHOW VARIABLES LIKE \'character_set_server\'')->fetch();
+        $defaultServerCharset = $connection->executeQuery('SHOW VARIABLES LIKE \'character_set_server\'')->fetchAssociative();
 
         if (!in_array($defaultServerCharset['Value'], $this->databaseServerCharsetToCheck, true)) {
             $this->messageQueue->enqueue(new FlashMessage(
@@ -233,7 +234,7 @@ class MySql extends AbstractPlatform
 
     protected function checkDatabaseName(Connection $connection): void
     {
-        if (static::isValidDatabaseName($connection->getDatabase())) {
+        if (static::isValidDatabaseName((string)$connection->getDatabase())) {
             return;
         }
 

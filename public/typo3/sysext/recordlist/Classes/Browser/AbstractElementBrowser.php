@@ -15,8 +15,10 @@
 
 namespace TYPO3\CMS\Recordlist\Browser;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
@@ -37,21 +39,11 @@ abstract class AbstractElementBrowser
     protected $moduleTemplate;
 
     /**
-     * @var PageRenderer
-     */
-    protected $pageRenderer;
-
-    /**
      * URL of current request
      *
      * @var string
      */
     protected $thisScript = '';
-
-    /**
-     * @var IconFactory
-     */
-    protected $iconFactory;
 
     /**
      * Active with TYPO3 Element Browser: Contains the name of the form field for which this window
@@ -71,20 +63,25 @@ abstract class AbstractElementBrowser
      *
      * @var string
      */
-    protected $bparams;
+    protected $bparams = '';
 
-    /**
-     * Construct
-     */
-    public function __construct()
-    {
-        $this->moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
-        $this->moduleTemplate->getDocHeaderComponent()->disable();
-        $this->moduleTemplate->getView()->setTemplate('ElementBrowser');
-        $this->iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        $this->pageRenderer = GeneralUtility::makeInstance(PageRenderer::class);
-        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/ElementBrowser');
-        $this->initialize();
+    protected ?ServerRequestInterface $request = null;
+
+    protected IconFactory $iconFactory;
+    protected PageRenderer $pageRenderer;
+    protected UriBuilder $uriBuilder;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
+
+    public function __construct(
+        IconFactory $iconFactory,
+        PageRenderer $pageRenderer,
+        UriBuilder $uriBuilder,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
+        $this->iconFactory = $iconFactory;
+        $this->pageRenderer = $pageRenderer;
+        $this->uriBuilder = $uriBuilder;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
     }
 
     /**
@@ -92,6 +89,13 @@ abstract class AbstractElementBrowser
      */
     protected function initialize()
     {
+        $this->moduleTemplate = $this->moduleTemplateFactory->create($this->getRequest());
+        $this->moduleTemplate->getDocHeaderComponent()->disable();
+        $this->moduleTemplate->getView()->setTemplate('ElementBrowser');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/ElementBrowser');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Viewport/ResizableNavigation');
+        $this->pageRenderer->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/locallang_misc.xlf');
+        $this->pageRenderer->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/locallang_core.xlf');
         $this->determineScriptUrl();
         $this->initVariables();
     }
@@ -101,20 +105,14 @@ abstract class AbstractElementBrowser
      */
     protected function determineScriptUrl()
     {
-        if ($routePath = GeneralUtility::_GP('route')) {
-            $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-            $this->thisScript = (string)$uriBuilder->buildUriFromRoutePath($routePath);
-        } else {
-            $this->thisScript = GeneralUtility::getIndpEnv('SCRIPT_NAME');
-        }
+        $this->thisScript = (string)$this->uriBuilder->buildUriFromRoute(
+            $this->getRequest()->getAttribute('route')->getOption('_identifier')
+        );
     }
 
     protected function initVariables()
     {
-        $this->bparams = GeneralUtility::_GP('bparams');
-        if ($this->bparams === null) {
-            $this->bparams = '';
-        }
+        $this->bparams = $this->getRequest()->getParsedBody()['bparams'] ?? $this->getRequest()->getQueryParams()['bparams'] ?? '';
     }
 
     /**
@@ -134,7 +132,10 @@ abstract class AbstractElementBrowser
     /**
      * @return array<string, string> Array of body-tag attributes
      */
-    abstract protected function getBodyTagAttributes();
+    protected function getBodyTagAttributes()
+    {
+        return [];
+    }
 
     /**
      * Splits parts of $this->bparams and returns needed data attributes for the Javascript
@@ -143,17 +144,32 @@ abstract class AbstractElementBrowser
      */
     protected function getBParamDataAttributes()
     {
-        [$fieldRef, $rteParams, $rteConfig, , $irreObjectId] = explode('|', $this->bparams);
+        $params = explode('|', $this->bparams);
+        $fieldRef = $params[0];
+        $rteParams = $params[1];
+        $rteConfig = $params[2];
+        $irreObjectId = $params[4] ?? null;
 
         return [
-            'data-this-script-url' => strpos($this->thisScript, '?') === false ? $this->thisScript . '?' : $this->thisScript . '&',
             'data-form-field-name' => 'data[' . $fieldRef . '][' . $rteParams . '][' . $rteConfig . ']',
             'data-field-reference' => $fieldRef,
-            'data-field-reference-slashed' => addslashes($fieldRef),
             'data-rte-parameters' => $rteParams,
             'data-rte-configuration' => $rteConfig,
             'data-irre-object-id' => $irreObjectId,
         ];
+    }
+
+    public function setRequest(ServerRequestInterface $request): void
+    {
+        $this->request = $request;
+        // initialize here, this is a dirty hack as long as the interface does not support setting a request object properly
+        // see ElementBrowserController.php for the process on how the program code flow is used
+        $this->initialize();
+    }
+
+    protected function getRequest(): ServerRequestInterface
+    {
+        return $this->request ?? $GLOBALS['TYPO3_REQUEST'];
     }
 
     /**

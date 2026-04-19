@@ -16,7 +16,9 @@
 namespace TYPO3\CMS\Backend\Routing;
 
 use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Backend\Routing\Exception\MethodNotAllowedException;
 use TYPO3\CMS\Backend\Routing\Exception\RouteNotFoundException;
+use TYPO3\CMS\Backend\Routing\Exception\RouteTypeNotAllowedException;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\FormProtection\FormProtectionFactory;
 use TYPO3\CMS\Core\Http\NormalizedParams;
@@ -39,12 +41,17 @@ class UriBuilder implements SingletonInterface
     /**
      * Generates an absolute URL
      */
-    const ABSOLUTE_URL = 'url';
+    public const ABSOLUTE_URL = 'url';
 
     /**
      * Generates an absolute path
      */
-    const ABSOLUTE_PATH = 'absolute';
+    public const ABSOLUTE_PATH = 'absolute';
+
+    /**
+     * Generates an absolute url for URL sharing
+     */
+    public const SHAREABLE_URL = 'share';
 
     /**
      * @var Router
@@ -58,11 +65,11 @@ class UriBuilder implements SingletonInterface
 
     /**
      * Loads the router to fetch the available routes from the Router to be used for generating routes
-     * @param Router|null $router
+     * @param Router $router
      */
-    public function __construct(Router $router = null)
+    public function __construct(Router $router)
     {
-        $this->router = $router ?? GeneralUtility::makeInstance(Router::class);
+        $this->router = $router;
     }
 
     /**
@@ -79,9 +86,38 @@ class UriBuilder implements SingletonInterface
      */
     public function buildUriFromRoutePath($pathInfo, $parameters = [], $referenceType = self::ABSOLUTE_PATH)
     {
-        $router = GeneralUtility::makeInstance(Router::class);
-        $route = $router->match($pathInfo);
+        $route = $this->router->match($pathInfo);
         return $this->buildUriFromRoute($route->getOption('_identifier'), $parameters, $referenceType);
+    }
+
+    /**
+     * Creates a link to a page with a route targetted as a redirect, if a "deep link" is possible.
+     * Currently works just fine for URLs built for "main" and "login" pages.
+     *
+     * @param string $name
+     * @param array $parameters
+     * @param RouteRedirect|null $redirect
+     * @param string $referenceType
+     * @return Uri
+     * @throws RouteNotFoundException
+     * @internal this is experimental API used for creating logins to redirect to a different route
+     */
+    public function buildUriWithRedirect(string $name, array $parameters = [], ?RouteRedirect $redirect = null, string $referenceType = self::ABSOLUTE_PATH): Uri
+    {
+        if ($redirect === null) {
+            return $this->buildUriFromRoute($name, $parameters, $referenceType);
+        }
+
+        try {
+            $redirect->resolve($this->router);
+        } catch (RouteNotFoundException|RouteTypeNotAllowedException|MethodNotAllowedException $e) {
+            return $this->buildUriFromRoute($name, $parameters, $referenceType);
+        }
+        $parameters['redirect'] = $redirect->getName();
+        if ($redirect->hasParameters()) {
+            $parameters['redirectParams'] = $redirect->getFormattedParameters();
+        }
+        return $this->buildUriFromRoute($name, $parameters, $referenceType);
     }
 
     /**
@@ -102,53 +138,48 @@ class UriBuilder implements SingletonInterface
         if (isset($this->generated[$cacheIdentifier])) {
             return $this->generated[$cacheIdentifier];
         }
-        if (!isset($this->router->getRoutes()[$name])) {
+
+        $route = $this->router->getRouteCollection()->get((string)$name);
+        if ($route === null) {
             throw new RouteNotFoundException('Unable to generate a URL for the named route "' . $name . '" because this route was not found.', 1476050190);
         }
 
-        $route = $this->router->getRoutes()[$name];
         $parameters = array_merge(
-            $route->getOptions()['parameters'] ?? [],
+            $route->getOption('parameters') ?? [],
             $parameters
         );
 
-        // If the route has the "public" option set, no token is generated.
-        if ($route->getOption('access') !== 'public') {
+        // If the route is not shareable and doesn't have the "public" option set, a token must be generated.
+        if ($referenceType !== self::SHAREABLE_URL && (!$route->hasOption('access') || $route->getOption('access') !== 'public')) {
             $parameters = [
-                'token' => FormProtectionFactory::get('backend')->generateToken('route', $name)
+                'token' => FormProtectionFactory::get('backend')->generateToken('route', $name),
             ] + $parameters;
         }
 
-        // Add the Route path as &route=XYZ
-        $parameters = [
-            'route' => $route->getPath()
-        ] + $parameters;
-
-        $this->generated[$cacheIdentifier] = $this->buildUri($parameters, $referenceType);
+        $this->generated[$cacheIdentifier] = $this->buildUri($route->getPath(), $parameters, (string)$referenceType);
         return $this->generated[$cacheIdentifier];
     }
 
     /**
      * Internal method building a Uri object, merging the GET parameters array into a flat queryString
      *
+     * @param string $route The route path to prepend
      * @param array $parameters An array of GET parameters
      * @param string $referenceType The type of reference to be generated (one of the constants)
      *
      * @return Uri
      */
-    protected function buildUri($parameters, $referenceType)
+    protected function buildUri(string $route, array $parameters, string $referenceType): Uri
     {
-        $uri = 'index.php' . HttpUtility::buildQueryString($parameters, '?');
+        $path = ltrim($route . HttpUtility::buildQueryString($parameters, '?'), '/');
         if ($referenceType === self::ABSOLUTE_PATH) {
-            $uri = PathUtility::getAbsoluteWebPath(Environment::getBackendPath() . '/' . $uri);
+            $uri = PathUtility::getAbsoluteWebPath(Environment::getBackendPath() . '/' . $path);
+        } elseif (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams') instanceof NormalizedParams
+        ) {
+            $uri = $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getSiteUrl() . TYPO3_mainDir . $path;
         } else {
-            if (isset($GLOBALS['TYPO3_REQUEST'])
-                && $GLOBALS['TYPO3_REQUEST'] instanceof ServerRequestInterface
-                && $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams') instanceof NormalizedParams) {
-                $uri = $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestDir() . $uri;
-            } else {
-                $uri = GeneralUtility::getIndpEnv('TYPO3_REQUEST_DIR') . $uri;
-            }
+            $uri = GeneralUtility::getIndpEnv('TYPO3_SITE_URL') . TYPO3_mainDir . $path;
         }
         return GeneralUtility::makeInstance(Uri::class, $uri);
     }

@@ -17,18 +17,16 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Extensionmanager\Controller;
 
-use TYPO3\CMS\Backend\Form\FormResultCompiler;
-use TYPO3\CMS\Backend\Form\NodeFactory;
-use TYPO3\CMS\Core\Core\Environment;
+use Psr\Http\Message\ResponseInterface;
+use TYPO3\CMS\Backend\Template\ModuleTemplate;
 use TYPO3\CMS\Core\Imaging\Icon;
-use TYPO3\CMS\Core\Package\ComposerDeficitDetector;
+use TYPO3\CMS\Core\Imaging\IconFactory;
+use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
-use TYPO3\CMS\Core\Utility\PathUtility;
-use TYPO3\CMS\Extbase\Mvc\View\ViewInterface;
+use TYPO3\CMS\Extensionmanager\Package\ComposerDeficitDetector;
 use TYPO3\CMS\Extensionmanager\Service\ComposerManifestProposalGenerator;
-use TYPO3\CMS\Extensionmanager\Utility\ListUtility;
 
 /**
  * Provide information about extensions' composer status
@@ -37,46 +35,29 @@ use TYPO3\CMS\Extensionmanager\Utility\ListUtility;
  */
 class ExtensionComposerStatusController extends AbstractModuleController
 {
-    /**
-     * @var ComposerDeficitDetector
-     */
-    protected $composerDeficitDetector;
-
-    /**
-     * @var ComposerDeficitDetector
-     */
-    protected $composerManifestProposalGenerator;
-
-    /**
-     * @var NodeFactory
-     */
-    protected $nodeFactory;
-
-    /**
-     * @var ListUtility
-     */
-    protected $listUtility;
-
-    /**
-     * @var string
-     */
-    protected $returnUrl = '';
+    protected ComposerDeficitDetector $composerDeficitDetector;
+    protected ComposerManifestProposalGenerator $composerManifestProposalGenerator;
+    protected PageRenderer $pageRenderer;
+    protected IconFactory $iconFactory;
+    protected string $returnUrl = '';
 
     public function __construct(
         ComposerDeficitDetector $composerDeficitDetector,
         ComposerManifestProposalGenerator $composerManifestProposalGenerator,
-        NodeFactory $nodeFactory,
-        ListUtility $listUtility
+        PageRenderer $pageRenderer,
+        IconFactory $iconFactory
     ) {
         $this->composerDeficitDetector = $composerDeficitDetector;
         $this->composerManifestProposalGenerator = $composerManifestProposalGenerator;
-        $this->nodeFactory = $nodeFactory;
-        $this->listUtility = $listUtility;
+        $this->pageRenderer = $pageRenderer;
+        $this->iconFactory = $iconFactory;
     }
 
     protected function initializeAction(): void
     {
         parent::initializeAction();
+        // The returnUrl, given in the request contains the actual destination, e.g. reports module.
+        // Since we need to forward it in all actions, we define it as class variable here.
         if ($this->request->hasArgument('returnUrl')) {
             $this->returnUrl = GeneralUtility::sanitizeLocalUrl(
                 (string)$this->request->getArgument('returnUrl')
@@ -84,34 +65,28 @@ class ExtensionComposerStatusController extends AbstractModuleController
         }
     }
 
-    protected function initializeView(ViewInterface $view): void
-    {
-        parent::initializeView($view);
-        $this->registerDocHeaderButtons();
-    }
-
-    public function listAction(): void
+    public function listAction(): ResponseInterface
     {
         $extensions = [];
-        $basePackagePath = Environment::getExtensionsPath() . '/';
+        // Contains the return link to this action + the initial returnUrl, e.g. reports module
         $detailLinkReturnUrl = $this->uriBuilder->reset()->uriFor('list', array_filter(['returnUrl' => $this->returnUrl]));
-        foreach ($this->composerDeficitDetector->getExtensionsWithComposerDeficit() as $extensionKey => $deficit) {
-            $extensions[$extensionKey] = [
-                'deficit' => $deficit,
-                'packagePath' => $basePackagePath . $extensionKey . '/',
-                'icon' => $this->getExtensionIcon($basePackagePath . $extensionKey . '/'),
-                'detailLink' => $this->uriBuilder->reset()->uriFor('detail', [
-                    'extensionKey' => $extensionKey,
-                    'returnUrl' => $detailLinkReturnUrl
-                ])
-            ];
+        foreach ($this->composerDeficitDetector->getExtensionsWithComposerDeficit() as $extensionKey => $extensionInformation) {
+            $extensionInformation['detailLink'] = $this->uriBuilder->reset()->uriFor('detail', [
+                'extensionKey' => $extensionKey,
+                'returnUrl' => $detailLinkReturnUrl,
+            ]);
+            $extensions[$extensionKey] = $extensionInformation;
         }
         ksort($extensions);
-        $this->view->assign('extensions', $this->listUtility->enrichExtensionsWithEmConfInformation($extensions));
-        $this->generateMenu();
+        $this->view->assign('extensions', $extensions);
+
+        $moduleTemplate = $this->initializeModuleTemplate($this->request);
+        $this->registerDocHeaderButtons($moduleTemplate);
+        $moduleTemplate->setContent($this->view->render());
+        return $this->htmlResponse($moduleTemplate->renderContent());
     }
 
-    public function detailAction(string $extensionKey): void
+    public function detailAction(string $extensionKey): ResponseInterface
     {
         if ($extensionKey === '') {
             $this->redirect('list');
@@ -120,49 +95,58 @@ class ExtensionComposerStatusController extends AbstractModuleController
         $deficit = $this->composerDeficitDetector->checkExtensionComposerDeficit($extensionKey);
         $this->view->assignMultiple([
             'extensionKey' => $extensionKey,
-            'deficit' => $deficit
+            'deficit' => $deficit,
         ]);
 
         if ($deficit !== ComposerDeficitDetector::EXTENSION_COMPOSER_MANIFEST_VALID) {
             $this->view->assign('composerManifestMarkup', $this->getComposerManifestMarkup($extensionKey));
         }
+
+        $moduleTemplate = $this->initializeModuleTemplate($this->request);
+        $this->registerDocHeaderButtons($moduleTemplate);
+        $moduleTemplate->setContent($this->view->render());
+        return $this->htmlResponse($moduleTemplate->renderContent());
     }
 
     protected function getComposerManifestMarkup(string $extensionKey): string
     {
-        $formResultCompiler = GeneralUtility::makeInstance(FormResultCompiler::class);
         $composerManifest = $this->composerManifestProposalGenerator->getComposerManifestProposal($extensionKey);
         if ($composerManifest === '') {
             return '';
         }
         $rows = MathUtility::forceIntegerInRange(count(explode(LF, $composerManifest)), 1, PHP_INT_MAX);
-        $fakeFieldTca = [
-            'renderType' => 't3editor',
-            'tableName' => $extensionKey,
-            'fieldName' => 'composer.json',
-            'effectivePid' => 0,
-            'parameterArray' => [
-                'itemFormElName' => 'composerManifest-' . $extensionKey,
-                'itemFormElValue' => $composerManifest,
-                'fieldChangeFunc' => [],
-                'fieldConf' => [
-                    'config' => [
-                        'rows' => ++$rows,
-                        'codeMirrorFirstLineNumber' => 1,
-                    ]
-                ]
-            ]
-        ];
-        $resultArray = $this->nodeFactory->create($fakeFieldTca)->render();
-        $formResultCompiler->mergeResult($resultArray);
-        $formResultCompiler->addCssFiles();
-        $formResultCompiler->printNeededJSFunctions();
-        return $resultArray['html'];
+
+        if (ExtensionManagementUtility::isLoaded('t3editor')) {
+            $this->pageRenderer->addCssFile('EXT:t3editor/Resources/Public/JavaScript/Contrib/codemirror/lib/codemirror.css');
+            $this->pageRenderer->addCssFile('EXT:t3editor/Resources/Public/Css/t3editor.css');
+            $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/T3editor/Element/CodeMirrorElement');
+
+            $codeMirrorConfig = [
+                'label' => $extensionKey . ' > composer.json',
+                'panel' => 'bottom',
+                'mode' => 'codemirror/mode/javascript/javascript',
+                'nolazyload' => 'true',
+                'options' => GeneralUtility::jsonEncodeForHtmlAttribute([
+                    'rows' => 'auto',
+                    'format' => 'json',
+                ], false),
+            ];
+
+            return '<typo3-t3editor-codemirror ' . GeneralUtility::implodeAttributes($codeMirrorConfig, true) . '>'
+                . '<textarea ' . GeneralUtility::implodeAttributes(['rows' => (string)++$rows], true) . '>' . htmlspecialchars($composerManifest) . '</textarea>'
+                . '</typo3-t3editor-codemirror>';
+        }
+
+        return '<textarea ' . GeneralUtility::implodeAttributes(['class' => 'form-control', 'rows' => (string)++$rows], true) . '>'
+            . htmlspecialchars($composerManifest)
+            . '</textarea>';
     }
 
-    protected function registerDocHeaderButtons(): void
+    protected function registerDocHeaderButtons(ModuleTemplate $moduleTemplate): void
     {
-        $buttonBar = $this->view->getModuleTemplate()->getDocHeaderComponent()->getButtonBar();
+        $buttonBar = $moduleTemplate->getDocHeaderComponent()->getButtonBar();
+
+        // Add "Go back" in case a return url is defined
         if ($this->returnUrl !== '') {
             $buttonBar->addButton(
                 $buttonBar
@@ -170,15 +154,9 @@ class ExtensionComposerStatusController extends AbstractModuleController
                     ->setHref($this->returnUrl)
                     ->setClasses('typo3-goBack')
                     ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.goBack'))
-                    ->setIcon($this->view->getModuleTemplate()->getIconFactory()->getIcon('actions-view-go-back', Icon::SIZE_SMALL))
+                    ->setIcon($this->iconFactory->getIcon('actions-view-go-back', Icon::SIZE_SMALL))
             );
         }
-    }
-
-    protected function getExtensionIcon(string $extensionPath): string
-    {
-        $icon = ExtensionManagementUtility::getExtensionIcon($extensionPath);
-        return $icon ? PathUtility::getAbsoluteWebPath($extensionPath . $icon) : '';
     }
 
     protected function getLanguageService()

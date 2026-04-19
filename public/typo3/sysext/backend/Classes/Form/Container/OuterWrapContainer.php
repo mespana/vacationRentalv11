@@ -144,9 +144,10 @@ class OuterWrapContainer extends AbstractContainer
             'fieldWizardHtml' => $fieldWizardHtml,
             'childHtml' => $childHtml,
             'icon' => $icon,
+            'tableName' => $backendUser->shallDisplayDebugInformation() ? $table : '',
             'tableTitle' => $tableTitle,
             'newOrUid' => $newOrUid,
-            'isNewRecord' => $this->data['command'] === 'new'
+            'isNewRecord' => $this->data['command'] === 'new',
         ]);
         $result['html'] = $view->render();
         return $result;

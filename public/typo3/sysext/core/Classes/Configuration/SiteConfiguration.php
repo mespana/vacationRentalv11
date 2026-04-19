@@ -19,9 +19,13 @@ namespace TYPO3\CMS\Core\Configuration;
 
 use Symfony\Component\Finder\Finder;
 use Symfony\Component\Yaml\Yaml;
-use TYPO3\CMS\Core\Cache\CacheManager;
+use TYPO3\CMS\Core\Cache\Event\CacheWarmupEvent;
+use TYPO3\CMS\Core\Cache\Exception\InvalidDataException;
 use TYPO3\CMS\Core\Cache\Frontend\PhpFrontend;
+use TYPO3\CMS\Core\Configuration\Exception\SiteConfigurationWriteException;
+use TYPO3\CMS\Core\Configuration\Loader\Exception\YamlPlaceholderException;
 use TYPO3\CMS\Core\Configuration\Loader\YamlFileLoader;
+use TYPO3\CMS\Core\Configuration\Loader\YamlPlaceholderGuard;
 use TYPO3\CMS\Core\Exception\SiteNotFoundException;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Site\Entity\Site;
@@ -37,6 +41,8 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class SiteConfiguration implements SingletonInterface
 {
+    protected PhpFrontend $cache;
+
     /**
      * @var string
      */
@@ -51,7 +57,7 @@ class SiteConfiguration implements SingletonInterface
     protected $configFileName = 'config.yaml';
 
     /**
-     * Identifier to store all configuration data in cache_core cache.
+     * Identifier to store all configuration data in the core cache.
      *
      * @internal
      * @var string
@@ -68,10 +74,15 @@ class SiteConfiguration implements SingletonInterface
 
     /**
      * @param string $configPath
+     * @param PhpFrontend|null $coreCache
      */
-    public function __construct(string $configPath)
+    public function __construct(string $configPath, ?PhpFrontend $coreCache = null)
     {
         $this->configPath = $configPath;
+        // The following fallback to GeneralUtility;:getContainer() is only used in acceptance tests
+        // @todo: Fix testing-framework/typo3/sysext/core/Classes/Configuration/SiteConfiguration.php
+        // to inject the cache instance
+        $this->cache = $coreCache ?? GeneralUtility::getContainer()->get('cache.core');
     }
 
     /**
@@ -94,6 +105,7 @@ class SiteConfiguration implements SingletonInterface
      * @param string $identifier
      * @param int $rootPageId
      * @param string $base
+     * @throws SiteConfigurationWriteException
      */
     public function createNewBasicSite(string $identifier, int $rootPageId, string $base): void
     {
@@ -146,12 +158,12 @@ class SiteConfiguration implements SingletonInterface
      *
      * @param bool $useCache
      * @return array
-     * @throws \TYPO3\CMS\Core\Cache\Exception\NoSuchCacheException
+     * @throws InvalidDataException
      */
     protected function getAllSiteConfigurationFromFiles(bool $useCache = true): array
     {
         // Check if the data is already cached
-        $siteConfiguration = $useCache ? $this->getCache()->require($this->cacheIdentifier) : false;
+        $siteConfiguration = $useCache ? $this->cache->require($this->cacheIdentifier) : false;
         if ($siteConfiguration !== false) {
             return $siteConfiguration;
         }
@@ -169,7 +181,7 @@ class SiteConfiguration implements SingletonInterface
             $identifier = basename($fileInfo->getPath());
             $siteConfiguration[$identifier] = $configuration;
         }
-        $this->getCache()->set($this->cacheIdentifier, 'return ' . var_export($siteConfiguration, true) . ';');
+        $this->cache->set($this->cacheIdentifier, 'return ' . var_export($siteConfiguration, true) . ';');
 
         return $siteConfiguration;
     }
@@ -196,15 +208,19 @@ class SiteConfiguration implements SingletonInterface
      *
      * @param string $siteIdentifier
      * @param array $configuration
-     * @throws \TYPO3\CMS\Core\Cache\Exception\NoSuchCacheException
+     * @param bool $protectPlaceholders whether to disallow introducing new placeholders
+     * @throws SiteConfigurationWriteException
      */
-    public function write(string $siteIdentifier, array $configuration): void
+    public function write(string $siteIdentifier, array $configuration, bool $protectPlaceholders = false): void
     {
         $folder = $this->configPath . '/' . $siteIdentifier;
         $fileName = $folder . '/' . $this->configFileName;
         $newConfiguration = $configuration;
         if (!file_exists($folder)) {
             GeneralUtility::mkdir_deep($folder);
+            if ($protectPlaceholders && $newConfiguration !== []) {
+                $newConfiguration = $this->protectPlaceholders([], $newConfiguration);
+            }
         } elseif (file_exists($fileName)) {
             $loader = GeneralUtility::makeInstance(YamlFileLoader::class);
             // load without any processing to have the unprocessed base to modify
@@ -216,14 +232,19 @@ class SiteConfiguration implements SingletonInterface
                 self::findRemoved($processed, $configuration),
                 self::findModified($processed, $configuration)
             );
+            if ($protectPlaceholders && $newModified !== []) {
+                $newModified = $this->protectPlaceholders($newConfiguration, $newModified);
+            }
             // change _only_ the modified keys, leave the original non-changed areas alone
             ArrayUtility::mergeRecursiveWithOverrule($newConfiguration, $newModified);
         }
         $newConfiguration = $this->sortConfiguration($newConfiguration);
         $yamlFileContents = Yaml::dump($newConfiguration, 99, 2);
-        GeneralUtility::writeFile($fileName, $yamlFileContents);
+        if (!GeneralUtility::writeFile($fileName, $yamlFileContents)) {
+            throw new SiteConfigurationWriteException('Unable to write site configuration in sites/' . $siteIdentifier . '/' . $this->configFileName, 1590487011);
+        }
         $this->firstLevelCache = null;
-        $this->getCache()->remove($this->cacheIdentifier);
+        $this->cache->remove($this->cacheIdentifier);
     }
 
     /**
@@ -231,15 +252,14 @@ class SiteConfiguration implements SingletonInterface
      *
      * @param string $currentIdentifier
      * @param string $newIdentifier
-     * @throws \TYPO3\CMS\Core\Cache\Exception\NoSuchCacheException
+     * @throws SiteConfigurationWriteException
      */
     public function rename(string $currentIdentifier, string $newIdentifier): void
     {
-        $result = rename($this->configPath . '/' . $currentIdentifier, $this->configPath . '/' . $newIdentifier);
-        if (!$result) {
-            throw new \RuntimeException('Unable to rename folder sites/' . $currentIdentifier, 1522491300);
+        if (!rename($this->configPath . '/' . $currentIdentifier, $this->configPath . '/' . $newIdentifier)) {
+            throw new SiteConfigurationWriteException('Unable to rename folder sites/' . $currentIdentifier, 1522491300);
         }
-        $this->getCache()->remove($this->cacheIdentifier);
+        $this->cache->remove($this->cacheIdentifier);
         $this->firstLevelCache = null;
     }
 
@@ -248,7 +268,7 @@ class SiteConfiguration implements SingletonInterface
      * Also clears the cache.
      *
      * @param string $siteIdentifier
-     * @throws SiteNotFoundException
+     * @throws SiteNotFoundException|SiteConfigurationWriteException
      */
     public function delete(string $siteIdentifier): void
     {
@@ -260,20 +280,30 @@ class SiteConfiguration implements SingletonInterface
         if (!file_exists($fileName)) {
             throw new SiteNotFoundException('Site configuration file ' . $this->configFileName . ' within the site ' . $siteIdentifier . ' not found.', 1522866184);
         }
-        @unlink($fileName);
-        $this->getCache()->remove($this->cacheIdentifier);
+        if (!unlink($fileName)) {
+            throw new SiteConfigurationWriteException('Unable to delete folder sites/' . $siteIdentifier, 1596462020);
+        }
+        $this->cache->remove($this->cacheIdentifier);
         $this->firstLevelCache = null;
     }
 
     /**
-     * Short-hand function for the cache
+     * Detects placeholders that have been introduced and handles* them.
+     * (*) currently throws an exception, but could be purged or escaped as well
      *
-     * @return PhpFrontend
-     * @throws \TYPO3\CMS\Core\Cache\Exception\NoSuchCacheException
+     * @param array<string, mixed> $existingConfiguration
+     * @param array<string, mixed> $modifiedConfiguration
+     * @return array<string, mixed> sanitized configuration (currently not used, exception thrown before)
+     * @throws SiteConfigurationWriteException
      */
-    protected function getCache(): PhpFrontend
+    protected function protectPlaceholders(array $existingConfiguration, array $modifiedConfiguration): array
     {
-        return GeneralUtility::makeInstance(CacheManager::class)->getCache('core');
+        try {
+            return GeneralUtility::makeInstance(YamlPlaceholderGuard::class, $existingConfiguration)
+                ->process($modifiedConfiguration);
+        } catch (YamlPlaceholderException $exception) {
+            throw new SiteConfigurationWriteException($exception->getMessage(), 1670361271, $exception);
+        }
     }
 
     /**
@@ -326,5 +356,12 @@ class SiteConfiguration implements SingletonInterface
         }
 
         return $removed;
+    }
+
+    public function warmupCaches(CacheWarmupEvent $event): void
+    {
+        if ($event->hasGroup('system')) {
+            $this->getAllSiteConfigurationFromFiles(false);
+        }
     }
 }

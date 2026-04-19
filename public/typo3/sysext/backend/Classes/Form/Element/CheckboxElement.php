@@ -56,7 +56,7 @@ class CheckboxElement extends AbstractFormElement
         'otherLanguageContent' => [
             'renderType' => 'otherLanguageContent',
             'after' => [
-                'localizationStateSelector'
+                'localizationStateSelector',
             ],
         ],
         'defaultLanguageDifferences' => [
@@ -88,11 +88,11 @@ class CheckboxElement extends AbstractFormElement
 
         $elementHtml = '';
         $disabled = false;
-        if ($this->data['parameterArray']['fieldConf']['config']['readOnly']) {
+        if ($this->data['parameterArray']['fieldConf']['config']['readOnly'] ?? false) {
             $disabled = true;
         }
         // Traversing the array of items
-        $items = $this->data['parameterArray']['fieldConf']['config']['items'];
+        $items = $this->data['parameterArray']['fieldConf']['config']['items'] ?? [];
 
         $numberOfItems = \count($items);
         if ($numberOfItems === 0) {
@@ -100,7 +100,7 @@ class CheckboxElement extends AbstractFormElement
             $numberOfItems = 1;
         }
         $formElementValue = (int)$this->data['parameterArray']['itemFormElValue'];
-        $cols = (int)$this->data['parameterArray']['fieldConf']['config']['cols'];
+        $cols = (int)($this->data['parameterArray']['fieldConf']['config']['cols'] ?? 0);
         if ($cols > 1) {
             [$colClass, $colClear] = $this->calculateColumnMarkup($cols);
             $elementHtml .= '<div class="checkbox-row row">';
@@ -123,11 +123,9 @@ class CheckboxElement extends AbstractFormElement
             }
             $elementHtml .= '</div>';
         } else {
-            $counter = 0;
             foreach ($items as $itemKey => $itemDefinition) {
                 $label = $itemDefinition[0];
-                $elementHtml .= $this->renderSingleCheckboxElement($label, $counter, $formElementValue, $numberOfItems, $this->data['parameterArray'], $disabled);
-                ++$counter;
+                $elementHtml .= $this->renderSingleCheckboxElement($label, $itemKey, $formElementValue, $numberOfItems, $this->data['parameterArray'], $disabled);
             }
         }
         if (!$disabled) {
@@ -182,7 +180,8 @@ class CheckboxElement extends AbstractFormElement
             $formElementValue,
             $itemCounter,
             $numberOfItems,
-            implode('', $additionalInformation['fieldChangeFunc'])
+            $additionalInformation['fieldChangeFunc'] ?? [],
+            $invert
         );
         $uniqueId = StringUtility::getUniqueId('_');
         $checkboxId = $additionalInformation['itemFormElID'] . '_' . $itemCounter . $uniqueId;
@@ -199,20 +198,20 @@ class CheckboxElement extends AbstractFormElement
         $iconUnchecked = $this->iconFactory->getIcon($iconIdentifierUnchecked, Icon::SIZE_SMALL)->render('inline');
 
         return '
-            <div class="checkbox checkbox-type-icon-toggle' . ($invert ? ' checkbox-invert' : '') . ($inline ? ' checkbox-inline' : '') . (!$disabled ? '' : ' disabled') . '">
+            <div class="form-check form-check-type-icon-toggle' . ($inline ? ' form-check-inline' : '') . (!$disabled ? '' : ' disabled') . '">
                 <input type="checkbox"
-                    class="checkbox-input"
+                    class="form-check-input"
                     value="1"
                     data-formengine-input-name="' . htmlspecialchars($additionalInformation['itemFormElName']) . '"
                     ' . $checkboxParameters . '
                     ' . ($disabled ? ' disabled="disabled"' : '') . '
                     id="' . $checkboxId . '" />
-                <label class="checkbox-label" for="' . $checkboxId . '">
-                    <span class="checkbox-label-icon">
-                        <span class="checkbox-label-icon-checked">' . ($invert ? $iconUnchecked : $iconChecked) . '</span>
-                        <span class="checkbox-label-icon-unchecked">' . ($invert ? $iconChecked : $iconUnchecked) . '</span>
+                <label class="form-check-label" for="' . $checkboxId . '">
+                    <span class="form-check-label-icon">
+                        <span class="form-check-label-icon-checked">' . $iconChecked . '</span>
+                        <span class="form-check-label-icon-unchecked">' . $iconUnchecked . '</span>
                     </span>
-                    <span class="checkbox-label-text">' . $this->appendValueToLabelInDebugMode(($label ? htmlspecialchars($label) : '&nbsp;'), $formElementValue) . '</span>
+                    <span class="form-check-label-text">' . $this->appendValueToLabelInDebugMode(($label ? htmlspecialchars($label) : '&nbsp;'), $formElementValue) . '</span>
                 </label>
             </div>';
     }

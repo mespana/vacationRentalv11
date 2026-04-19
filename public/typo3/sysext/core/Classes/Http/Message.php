@@ -50,7 +50,7 @@ class Message implements MessageInterface
 
     /**
      * The body as a Stream object
-     * @var StreamInterface
+     * @var StreamInterface|null
      */
     protected $body;
 
@@ -323,7 +323,7 @@ class Message implements MessageInterface
         foreach ($headers as $name => $headerValues) {
             $this->validateHeaderName($name);
             // check if all values are correct
-            array_walk($headerValues, function ($value, $key, Message $messageObject) {
+            array_walk($headerValues, static function ($value, $key, Message $messageObject) {
                 if (!$messageObject->isValidHeaderValue($value)) {
                     throw new \InvalidArgumentException('Invalid header value for header "' . $key . '"', 1436717268);
                 }
@@ -343,11 +343,11 @@ class Message implements MessageInterface
     {
         $headerNames = $headers = [];
         foreach ($originalHeaders as $header => $value) {
-            if (!is_string($header) || (!is_array($value) && !is_string($value))) {
+            if (!is_string($header) || (!is_array($value) && !is_scalar($value))) {
                 continue;
             }
             if (!is_array($value)) {
-                $value = [$value];
+                $value = [(string)$value];
             }
             $headerNames[strtolower($header)] = $header;
             $headers[$header] = $value;
@@ -363,7 +363,7 @@ class Message implements MessageInterface
      */
     protected function arrayContainsOnlyStrings(array $data)
     {
-        return array_reduce($data, function ($original, $item) {
+        return array_reduce($data, static function ($original, $item) {
             return is_string($item) ? $original : false;
         }, true);
     }
@@ -377,7 +377,7 @@ class Message implements MessageInterface
      */
     protected function validateHeaderValues(array $values)
     {
-        array_walk($values, function ($value, $key, Message $messageObject) {
+        array_walk($values, static function ($value, $key, Message $messageObject) {
             if (!$messageObject->isValidHeaderValue($value)) {
                 throw new \InvalidArgumentException('Invalid header value for header "' . $key . '"', 1436717269);
             }
@@ -469,7 +469,6 @@ class Message implements MessageInterface
         }
 
         foreach (unpack('C*', $value) as $ascii) {
-
             // Non-visible, non-whitespace characters
             // 9 === horizontal tab
             // 32-126, 128-254 === visible

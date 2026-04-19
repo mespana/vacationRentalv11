@@ -17,9 +17,12 @@ namespace TYPO3\CMS\Frontend\Controller;
 
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Core\Configuration\Features;
 use TYPO3\CMS\Core\Exception;
 use TYPO3\CMS\Core\Http\Response;
+use TYPO3\CMS\Core\Resource\File;
 use TYPO3\CMS\Core\Resource\FileInterface;
+use TYPO3\CMS\Core\Resource\Folder;
 use TYPO3\CMS\Core\Resource\ProcessedFile;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
 use TYPO3\CMS\Core\Resource\Security\FileNameValidator;
@@ -51,12 +54,12 @@ class ShowImageController
     protected $request;
 
     /**
-     * @var \TYPO3\CMS\Core\Resource\File
+     * @var File|Folder|null
      */
     protected $file;
 
     /**
-     * @var int
+     * @var string
      */
     protected $width;
 
@@ -150,7 +153,12 @@ EOF;
             throw new Exception('File processing for local storage is denied', 1594043425);
         }
 
-        $this->frame = $this->request->getQueryParams()['frame'] ?? null;
+        if (GeneralUtility::makeInstance(Features::class)->isFeatureEnabled('security.frontend.allowInsecureFrameOptionInShowImageController')) {
+            $frameValue = $this->request->getQueryParams()['frame'] ?? null;
+            if ($frameValue !== null && MathUtility::canBeInterpretedAsInteger($frameValue)) {
+                $this->frame = (int)$frameValue;
+            }
+        }
     }
 
     /**
@@ -164,14 +172,14 @@ EOF;
             '###publicUrl###' => htmlspecialchars($processedImage->getPublicUrl() ?? ''),
             '###alt###' => htmlspecialchars($this->file->getProperty('alternative') ?: $this->title),
             '###title###' => htmlspecialchars($this->file->getProperty('title') ?: $this->title),
-            '###width###' => $processedImage->getProperty('width'),
-            '###height###' => $processedImage->getProperty('height')
+            '###width###' => htmlspecialchars((string)$processedImage->getProperty('width')),
+            '###height###' => htmlspecialchars((string)$processedImage->getProperty('height')),
         ];
         $this->imageTag = str_replace(array_keys($imageTagMarkers), array_values($imageTagMarkers), $this->imageTag);
         $markerArray = [
-            '###TITLE###' => $this->file->getProperty('title') ?: $this->title,
+            '###TITLE###' => htmlspecialchars($this->file->getProperty('title') ?: $this->title),
             '###IMAGE###' => $this->imageTag,
-            '###BODY###' => $this->bodyTag
+            '###BODY###' => $this->bodyTag,
         ];
 
         $this->content = str_replace(array_keys($markerArray), array_values($markerArray), $this->content);
@@ -184,9 +192,9 @@ EOF;
      */
     protected function processImage()
     {
-        $max = strpos($this->width . $this->height, 'm') !== false ? 'm' : '';
+        $max = str_contains($this->width . $this->height, 'm') ? 'm' : '';
         $this->height = MathUtility::forceIntegerInRange($this->height, 0);
-        $this->width = MathUtility::forceIntegerInRange($this->width, 0) . $max;
+        $this->width = MathUtility::forceIntegerInRange((int)$this->width, 0) . $max;
 
         $processingConfiguration = [
             'width' => $this->width,

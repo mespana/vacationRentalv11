@@ -92,7 +92,7 @@ class StaticRouteResolver implements MiddlewareInterface
      */
     protected function getApplicableStaticRoute(array $staticRouteConfiguration, Site $site, string $uriPath): ?array
     {
-        $routeNames = array_map(function (?string $route) use ($site) {
+        $routeNames = array_map(static function (?string $route) use ($site) {
             if ($route === null || $route === '') {
                 return null;
             }
@@ -156,7 +156,7 @@ class StaticRouteResolver implements MiddlewareInterface
         $parameters['type'] = $urlParams['pagetype'] ?? 0;
         $parameters['_language'] = $request->getAttribute('language', null);
         $uri = $site->getRouter()->generateUri(
-            (int)$urlParams['pageuid'],
+            (int)($urlParams['pageuid'] ?? 0),
             $parameters,
             '',
             RouterInterface::ABSOLUTE_URL

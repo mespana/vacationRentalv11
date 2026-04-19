@@ -26,6 +26,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 use TYPO3\CMS\Backend\Authentication\PasswordReset;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Core\SystemEnvironmentBuilder;
 use TYPO3\CMS\Core\Http\NormalizedParams;
 use TYPO3\CMS\Core\Http\ServerRequest;
 use TYPO3\CMS\Core\Http\Uri;
@@ -37,12 +38,28 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 class ResetPasswordCommand extends Command
 {
     /**
+     * @var Context
+     */
+    private $context;
+
+    /**
+     * @var PasswordReset
+     */
+    private $passwordReset;
+
+    public function __construct(Context $context, PasswordReset $passwordReset)
+    {
+        $this->context = $context;
+        $this->passwordReset = $passwordReset;
+        parent::__construct();
+    }
+
+    /**
      * Configure the command by defining the name, options and arguments
      */
     protected function configure()
     {
         $this
-            ->setDescription('Trigger a password reset for a backend user.')
             ->addArgument(
                 'backendurl',
                 InputArgument::REQUIRED,
@@ -73,15 +90,9 @@ class ResetPasswordCommand extends Command
             $io->error('The given backend URL "' . $backendUrl . '" is not a valid URL.');
             return 1;
         }
-        $reset = GeneralUtility::makeInstance(PasswordReset::class);
-        if (!$reset->isEnabled()) {
-            $io->error('Password reset functionality is disabled');
-            return 1;
-        }
-        $context = GeneralUtility::makeInstance(Context::class);
         $request = $this->createFakeWebRequest($backendUrl);
         $GLOBALS['TYPO3_REQUEST'] = $request;
-        $reset->initiateReset($request, $context, $email);
+        $this->passwordReset->initiateReset($request, $this->context, $email);
         $io->success('Password reset for email address "' . $email . '" initiated.');
         return 0;
     }
@@ -105,7 +116,7 @@ class ResetPasswordCommand extends Command
                 'SERVER_NAME' => $uri->getHost(),
                 'HTTPS' => $uri->getScheme() === 'https',
                 'SCRIPT_FILENAME' => __FILE__,
-                'SCRIPT_NAME' => rtrim($uri->getPath(), '/') . '/'
+                'SCRIPT_NAME' => rtrim($uri->getPath(), '/') . '/',
             ]
         );
         $backedUpEnvironment = $this->simulateEnvironmentForBackendEntryPoint();
@@ -124,7 +135,9 @@ class ResetPasswordCommand extends Command
             Environment::isWindows() ? 'WINDOWS' : 'UNIX'
         );
 
-        return $request->withAttribute('normalizedParams', $normalizedParams);
+        return $request
+            ->withAttribute('normalizedParams', $normalizedParams)
+            ->withAttribute('applicationType', SystemEnvironmentBuilder::REQUESTTYPE_BE);
     }
 
     /**

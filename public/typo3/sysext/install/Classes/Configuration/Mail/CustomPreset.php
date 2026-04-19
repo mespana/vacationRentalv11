@@ -15,7 +15,6 @@
 
 namespace TYPO3\CMS\Install\Configuration\Mail;
 
-use TYPO3\CMS\Install\Configuration;
 use TYPO3\CMS\Install\Configuration\AbstractCustomPreset;
 use TYPO3\CMS\Install\Configuration\CustomPresetInterface;
 
@@ -35,5 +34,9 @@ class CustomPreset extends AbstractCustomPreset implements CustomPresetInterface
         'MAIL/transport_smtp_encrypt' => '',
         'MAIL/transport_smtp_username' => '',
         'MAIL/transport_smtp_password' => '',
+    ];
+
+    protected $readonlyConfigurationValues = [
+        'MAIL/transport_sendmail_command' => true,
     ];
 }

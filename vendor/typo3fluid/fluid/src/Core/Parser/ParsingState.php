@@ -1,11 +1,13 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\Parser;
+
+use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\AbstractNode;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\NodeInterface;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\RootNode;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
@@ -19,7 +21,6 @@ use TYPO3Fluid\Fluid\View;
  */
 class ParsingState implements ParsedTemplateInterface
 {
-
     /**
      * @var string
      */
@@ -48,20 +49,19 @@ class ParsingState implements ParsedTemplateInterface
     protected $variableContainer;
 
     /**
-     * The layout name of the current template or NULL if the template does not contain a layout definition
+     * The layout name of the current template or null if the template does not contain a layout definition
      *
      * @var AbstractNode
      */
     protected $layoutNameNode;
 
     /**
-     * @var boolean
+     * @var bool
      */
     protected $compilable = true;
 
     /**
      * @param string $identifier
-     * @return void
      */
     public function setIdentifier($identifier)
     {
@@ -80,7 +80,6 @@ class ParsingState implements ParsedTemplateInterface
      * Injects a variable container to be used during parsing.
      *
      * @param VariableProviderInterface $variableContainer
-     * @return void
      */
     public function setVariableProvider(VariableProviderInterface $variableContainer)
     {
@@ -91,7 +90,6 @@ class ParsingState implements ParsedTemplateInterface
      * Set root node of this parsing state.
      *
      * @param NodeInterface $rootNode
-     * @return void
      */
     public function setRootNode(RootNode $rootNode)
     {
@@ -124,11 +122,10 @@ class ParsingState implements ParsedTemplateInterface
      * templating tags.
      *
      * @param NodeInterface $node Node to push to node stack
-     * @return void
      */
     public function pushNodeToStack(NodeInterface $node)
     {
-        array_push($this->nodeStack, $node);
+        $this->nodeStack[] = $node;
     }
 
     /**
@@ -154,7 +151,7 @@ class ParsingState implements ParsedTemplateInterface
     /**
      * Count the size of the node stack
      *
-     * @return integer Number of elements on the node stack (i.e. number of currently open Fluid tags)
+     * @return int Number of elements on the node stack (i.e. number of currently open Fluid tags)
      */
     public function countNodeStack()
     {
@@ -164,7 +161,7 @@ class ParsingState implements ParsedTemplateInterface
     /**
      * Returns a variable container which will be then passed to the postParseFacet.
      *
-     * @return VariableProviderInterface The variable container or NULL if none has been set yet
+     * @return VariableProviderInterface The variable container or null if none has been set yet
      */
     public function getVariableContainer()
     {
@@ -172,9 +169,9 @@ class ParsingState implements ParsedTemplateInterface
     }
 
     /**
-     * Returns TRUE if the current template has a template defined via <f:layout name="..." />
+     * Returns true if the current template has a template defined via <f:layout name="..." />
      *
-     * @return boolean
+     * @return bool
      */
     public function hasLayout()
     {
@@ -183,29 +180,26 @@ class ParsingState implements ParsedTemplateInterface
 
     /**
      * Returns the name of the layout that is defined within the current template via <f:layout name="..." />
-     * If no layout is defined, this returns NULL
+     * If no layout is defined, this returns null.
      * This requires the current rendering context in order to be able to evaluate the layout name
      *
      * @param RenderingContextInterface $renderingContext
-     * @return string
+     * @return string|null
      * @throws View\Exception
      */
     public function getLayoutName(RenderingContextInterface $renderingContext)
     {
         $layoutName = $this->variableContainer->get('layoutName');
-        return ($layoutName instanceof RootNode ? $layoutName->evaluate($renderingContext) : $layoutName);
+        return $layoutName instanceof RootNode ? $layoutName->evaluate($renderingContext) : $layoutName;
     }
 
     /**
      * @param RenderingContextInterface $renderingContext
-     * @return void
      */
-    public function addCompiledNamespaces(RenderingContextInterface $renderingContext)
-    {
-    }
+    public function addCompiledNamespaces(RenderingContextInterface $renderingContext) {}
 
     /**
-     * @return boolean
+     * @return bool
      */
     public function isCompilable()
     {
@@ -213,7 +207,7 @@ class ParsingState implements ParsedTemplateInterface
     }
 
     /**
-     * @param boolean $compilable
+     * @param bool $compilable
      */
     public function setCompilable($compilable)
     {
@@ -221,7 +215,7 @@ class ParsingState implements ParsedTemplateInterface
     }
 
     /**
-     * @return boolean
+     * @return bool
      */
     public function isCompiled()
     {

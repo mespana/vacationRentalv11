@@ -94,7 +94,7 @@ class GraphicalFunctions
         'YCC',
         'YIQ',
         'YCbCr',
-        'YUV'
+        'YUV',
     ];
 
     /**
@@ -110,7 +110,7 @@ class GraphicalFunctions
      *
      * @var array
      */
-    protected $imageFileExt = ['gif', 'jpg', 'jpeg', 'png', 'tif', 'bmp', 'tga', 'pcx', 'ai', 'pdf'];
+    protected $imageFileExt = ['gif', 'jpg', 'jpeg', 'png', 'tif', 'bmp', 'tga', 'pcx', 'ai', 'pdf', 'webp'];
 
     /**
      * Web image extensions (can be shown by a webbrowser)
@@ -133,7 +133,7 @@ class GraphicalFunctions
         'jpg' => '',
         'jpeg' => '',
         'gif' => '',
-        'png' => ''
+        'png' => '',
     ];
 
     /**
@@ -252,7 +252,7 @@ class GraphicalFunctions
         'silver' => [192, 192, 192],
         'teal' => [0, 128, 128],
         'yellow' => [255, 255, 0],
-        'white' => [255, 255, 255]
+        'white' => [255, 255, 255],
     ];
 
     /**
@@ -296,7 +296,7 @@ class GraphicalFunctions
     protected $OFFSET;
 
     /**
-     * @var resource
+     * @var resource|\GdImage
      */
     protected $im;
 
@@ -473,9 +473,9 @@ class GraphicalFunctions
     {
         $cpW = imagesx($cpImg);
         $cpH = imagesy($cpImg);
-        $tile = GeneralUtility::intExplode(',', $conf['tile']);
+        $tile = GeneralUtility::intExplode(',', $conf['tile'] ?? '');
         $tile[0] = MathUtility::forceIntegerInRange($tile[0], 1, 20);
-        $tile[1] = MathUtility::forceIntegerInRange($tile[1], 1, 20);
+        $tile[1] = MathUtility::forceIntegerInRange($tile[1] ?? 0, 1, 20);
         $cpOff = $this->objPosition($conf, $workArea, [$cpW * $tile[0], $cpH * $tile[1]]);
         for ($xt = 0; $xt < $tile[0]; $xt++) {
             $Xstart = $cpOff[0] + $cpW * $xt;
@@ -583,24 +583,24 @@ class GraphicalFunctions
         [$spacing, $wordSpacing] = $this->calcWordSpacing($conf);
         // Position
         $txtPos = $this->txtPosition($conf, $workArea, $conf['BBOX']);
-        $theText = $conf['text'];
-        if ($conf['imgMap'] && is_array($conf['imgMap.'])) {
+        $theText = $conf['text'] ?? '';
+        if (($conf['imgMap'] ?? false) && is_array($conf['imgMap.'] ?? null)) {
             $this->addToMap($this->calcTextCordsForMap($conf['BBOX'][2], $txtPos, $conf['imgMap.']), $conf['imgMap.']);
         }
-        if (!$conf['hideButCreateMap']) {
+        if (!($conf['hideButCreateMap'] ?? false)) {
             // Font Color:
             $cols = $this->convertColor($conf['fontColor']);
             // NiceText is calculated
-            if (!$conf['niceText']) {
+            if (!($conf['niceText'] ?? false)) {
                 $Fcolor = imagecolorallocate($im, $cols[0], $cols[1], $cols[2]);
                 // antiAliasing is setup:
                 $Fcolor = $conf['antiAlias'] ? $Fcolor : -$Fcolor;
                 for ($a = 0; $a < $conf['iterations']; $a++) {
                     // If any kind of spacing applies, we use this function:
                     if ($spacing || $wordSpacing) {
-                        $this->SpacedImageTTFText($im, $conf['fontSize'], $conf['angle'], $txtPos[0], $txtPos[1], $Fcolor, GeneralUtility::getFileAbsFileName($conf['fontFile']), $theText, $spacing, $wordSpacing, $conf['splitRendering.']);
+                        $this->SpacedImageTTFText($im, $conf['fontSize'], $conf['angle'] ?? 0, $txtPos[0], $txtPos[1], $Fcolor, GeneralUtility::getFileAbsFileName($conf['fontFile']), $theText, $spacing, $wordSpacing, $conf['splitRendering.']);
                     } else {
-                        $this->renderTTFText($im, $conf['fontSize'], $conf['angle'], $txtPos[0], $txtPos[1], $Fcolor, $conf['fontFile'], $theText, $conf['splitRendering.'], $conf);
+                        $this->renderTTFText($im, $conf['fontSize'], $conf['angle'] ?? 0, $txtPos[0], $txtPos[1], $Fcolor, $conf['fontFile'], $theText, $conf['splitRendering.'] ?? [], $conf);
                     }
                 }
             } else {
@@ -613,7 +613,7 @@ class GraphicalFunctions
                 $fileColor = $tmpStr . '_colorNT.' . $this->gifExtension;
                 $fileMask = $tmpStr . '_maskNT.' . $this->gifExtension;
                 // Scalefactor
-                $sF = MathUtility::forceIntegerInRange($conf['niceText.']['scaleFactor'], 2, 5);
+                $sF = MathUtility::forceIntegerInRange(($conf['niceText.']['scaleFactor'] ?? 2), 2, 5);
                 $newW = (int)ceil($sF * imagesx($im));
                 $newH = (int)ceil($sF * imagesy($im));
                 // Make mask
@@ -623,9 +623,9 @@ class GraphicalFunctions
                 $Fcolor = imagecolorallocate($maskImg, 0, 0, 0);
                 // If any kind of spacing applies, we use this function:
                 if ($spacing || $wordSpacing) {
-                    $this->SpacedImageTTFText($maskImg, $conf['fontSize'], $conf['angle'], $txtPos[0], $txtPos[1], $Fcolor, GeneralUtility::getFileAbsFileName($conf['fontFile']), $theText, $spacing, $wordSpacing, $conf['splitRendering.'], $sF);
+                    $this->SpacedImageTTFText($maskImg, $conf['fontSize'], $conf['angle'] ?? 0, $txtPos[0], $txtPos[1], $Fcolor, GeneralUtility::getFileAbsFileName($conf['fontFile']), $theText, $spacing, $wordSpacing, $conf['splitRendering.'], $sF);
                 } else {
-                    $this->renderTTFText($maskImg, $conf['fontSize'], $conf['angle'], $txtPos[0], $txtPos[1], $Fcolor, $conf['fontFile'], $theText, $conf['splitRendering.'], $conf, $sF);
+                    $this->renderTTFText($maskImg, $conf['fontSize'], $conf['angle'] ?? 0, $txtPos[0], $txtPos[1], $Fcolor, $conf['fontFile'], $theText, $conf['splitRendering.'] ?? [], $conf, $sF);
                 }
                 $this->ImageWrite($maskImg, $fileMask);
                 imagedestroy($maskImg);
@@ -633,8 +633,8 @@ class GraphicalFunctions
                 if (!$this->processorEffectsEnabled) {
                     $command = trim($this->scalecmd . ' ' . $w . 'x' . $h . '! -negate');
                 } else {
-                    $command = trim($conf['niceText.']['before'] . ' ' . $this->scalecmd . ' ' . $w . 'x' . $h . '! ' . $conf['niceText.']['after'] . ' -negate');
-                    if ($conf['niceText.']['sharpen']) {
+                    $command = trim(($conf['niceText.']['before'] ?? '') . ' ' . $this->scalecmd . ' ' . $w . 'x' . $h . '! ' . ($conf['niceText.']['after'] ?? '') . ' -negate');
+                    if (isset($conf['niceText.']['sharpen'])) {
                         $command .= $this->v5_sharpen($conf['niceText.']['sharpen']);
                     }
                 }
@@ -678,7 +678,7 @@ class GraphicalFunctions
      */
     public function txtPosition($conf, $workArea, $BB)
     {
-        $angle = (int)$conf['angle'] / 180 * M_PI;
+        $angle = (int)($conf['angle'] ?? 0) / 180 * M_PI;
         $conf['angle'] = 0;
         $straightBB = $this->calcBBox($conf);
         // offset, align, valign, workarea
@@ -687,7 +687,8 @@ class GraphicalFunctions
         $result[2] = $BB[0];
         $result[3] = $BB[1];
         $w = $workArea[2];
-        switch ($conf['align']) {
+        $alignment = $conf['align'] ?? '';
+        switch ($alignment) {
             case 'right':
 
             case 'center':
@@ -703,7 +704,7 @@ class GraphicalFunctions
                 $result[1] = ceil($len2 * $factor + (1 - $factor) * $len1);
                 break;
         }
-        switch ($conf['align']) {
+        switch ($alignment) {
             case 'right':
                 break;
             case 'center':
@@ -714,7 +715,7 @@ class GraphicalFunctions
                 $result[0] = 0;
                 $result[1] = 0;
         }
-        $result = $this->applyOffset($result, GeneralUtility::intExplode(',', $conf['offset']));
+        $result = $this->applyOffset($result, GeneralUtility::intExplode(',', $conf['offset'] ?? ''));
         $result = $this->applyOffset($result, $workArea);
         return $result;
     }
@@ -733,9 +734,9 @@ class GraphicalFunctions
         $sF = $this->getTextScalFactor($conf);
         [$spacing, $wordSpacing] = $this->calcWordSpacing($conf, $sF);
         $theText = $conf['text'];
-        $charInf = $this->ImageTTFBBoxWrapper($conf['fontSize'], $conf['angle'], $conf['fontFile'], $theText, $conf['splitRendering.'], $sF);
+        $charInf = $this->ImageTTFBBoxWrapper($conf['fontSize'], $conf['angle'] ?? 0, $conf['fontFile'], $theText, ($conf['splitRendering.'] ?? []), $sF);
         $theBBoxInfo = $charInf;
-        if ($conf['angle']) {
+        if ($conf['angle'] ?? false) {
             $xArr = [$charInf[0], $charInf[2], $charInf[4], $charInf[6]];
             $yArr = [$charInf[1], $charInf[3], $charInf[5], $charInf[7]];
             $x = max($xArr) - min($xArr);
@@ -750,25 +751,23 @@ class GraphicalFunctions
             $theBBoxInfo['lineHeight'] = (int)$conf['lineHeight'];
         }
 
-        // If any kind of spacing applys, we use this function:
-        if ($spacing || $wordSpacing) {
+        if ($spacing) {
             $x = 0;
-            if (!$spacing && $wordSpacing) {
-                $bits = explode(' ', $theText);
-                foreach ($bits as $word) {
-                    $word .= ' ';
-                    $wordInf = $this->ImageTTFBBoxWrapper($conf['fontSize'], $conf['angle'], $conf['fontFile'], $word, $conf['splitRendering.'], $sF);
-                    $wordW = $wordInf[2] - $wordInf[0];
-                    $x += $wordW + $wordSpacing;
-                }
-            } else {
-                $utf8Chars = $this->csConvObj->utf8_to_numberarray($theText);
-                // For each UTF-8 char, do:
-                foreach ($utf8Chars as $char) {
-                    $charInf = $this->ImageTTFBBoxWrapper($conf['fontSize'], $conf['angle'], $conf['fontFile'], $char, $conf['splitRendering.'], $sF);
-                    $charW = $charInf[2] - $charInf[0];
-                    $x += $charW + ($char === ' ' ? $wordSpacing : $spacing);
-                }
+            $utf8Chars = $this->csConvObj->utf8_to_numberarray($theText);
+            // For each UTF-8 char, do:
+            foreach ($utf8Chars as $char) {
+                $charInf = $this->ImageTTFBBoxWrapper($conf['fontSize'], $conf['angle'], $conf['fontFile'], $char, $conf['splitRendering.'], $sF);
+                $charW = $charInf[2] - $charInf[0];
+                $x += $charW + ($char === ' ' ? $wordSpacing : $spacing);
+            }
+        } elseif ($wordSpacing) {
+            $x = 0;
+            $bits = explode(' ', $theText);
+            foreach ($bits as $word) {
+                $word .= ' ';
+                $wordInf = $this->ImageTTFBBoxWrapper($conf['fontSize'], $conf['angle'], $conf['fontFile'], $word, $conf['splitRendering.'], $sF);
+                $wordW = $wordInf[2] - $wordInf[0];
+                $x += $wordW + $wordSpacing;
             }
         } elseif (isset($conf['breakWidth']) && $conf['breakWidth'] && $this->getRenderedTextWidth($conf['text'], $conf) > $conf['breakWidth']) {
             $maxWidth = 0;
@@ -993,7 +992,7 @@ class GraphicalFunctions
             // Initialize:
             $colorIndex = $color;
             // Set custom color if any (only when niceText is off):
-            if ($strCfg['color'] && $sF == 1) {
+            if (($strCfg['color'] ?? false) && $sF == 1) {
                 $cols = $this->convertColor($strCfg['color']);
                 $colorIndex = imagecolorallocate($im, $cols[0], $cols[1], $cols[2]);
                 $colorIndex = $color >= 0 ? $colorIndex : -$colorIndex;
@@ -1009,8 +1008,8 @@ class GraphicalFunctions
                 imagettftext($im, $this->compensateFontSizeiBasedOnFreetypeDpi($sF * $strCfg['fontSize']), $angle, $x, $y, $colorIndex, $fontFile, $strCfg['str']);
                 // Calculate offset to apply:
                 $wordInf = imagettfbbox($this->compensateFontSizeiBasedOnFreetypeDpi($sF * $strCfg['fontSize']), $angle, GeneralUtility::getFileAbsFileName($strCfg['fontFile']), $strCfg['str']);
-                $x += $wordInf[2] - $wordInf[0] + (int)$splitRendering['compX'] + (int)$strCfg['xSpaceAfter'];
-                $y += $wordInf[5] - $wordInf[7] - (int)$splitRendering['compY'] - (int)$strCfg['ySpaceAfter'];
+                $x += $wordInf[2] - $wordInf[0] + (int)($splitRendering['compX'] ?? 0) + (int)($strCfg['xSpaceAfter'] ?? 0);
+                $y += $wordInf[5] - $wordInf[7] - (int)($splitRendering['compY'] ?? 0) - (int)($strCfg['ySpaceAfter'] ?? 0);
             } else {
                 debug('cannot read file: ' . $fontFile, self::class . '::ImageTTFTextWrapper()');
             }
@@ -1033,7 +1032,7 @@ class GraphicalFunctions
         $result[] = [
             'str' => $string,
             'fontSize' => $fontSize,
-            'fontFile' => $fontFile
+            'fontFile' => $fontFile,
         ];
         // Traverse the split-rendering configuration:
         // Splitting will create more entries in $result with individual configurations.
@@ -1064,7 +1063,7 @@ class GraphicalFunctions
                                             'xSpaceBefore' => $cfg['xSpaceBefore'],
                                             'xSpaceAfter' => $cfg['xSpaceAfter'],
                                             'ySpaceBefore' => $cfg['ySpaceBefore'],
-                                            'ySpaceAfter' => $cfg['ySpaceAfter']
+                                            'ySpaceAfter' => $cfg['ySpaceAfter'],
                                         ];
                                     }
                                 }
@@ -1119,7 +1118,7 @@ class GraphicalFunctions
                                                 'xSpaceBefore' => $currentState ? $cfg['xSpaceBefore'] : '',
                                                 'xSpaceAfter' => $currentState ? $cfg['xSpaceAfter'] : '',
                                                 'ySpaceBefore' => $currentState ? $cfg['ySpaceBefore'] : '',
-                                                'ySpaceAfter' => $currentState ? $cfg['ySpaceAfter'] : ''
+                                                'ySpaceAfter' => $currentState ? $cfg['ySpaceAfter'] : '',
                                             ];
                                         }
                                         // Initialize new settings:
@@ -1139,7 +1138,7 @@ class GraphicalFunctions
                                         'xSpaceBefore' => $currentState ? $cfg['xSpaceBefore'] : '',
                                         'xSpaceAfter' => $currentState ? $cfg['xSpaceAfter'] : '',
                                         'ySpaceBefore' => $currentState ? $cfg['ySpaceBefore'] : '',
-                                        'ySpaceAfter' => $currentState ? $cfg['ySpaceAfter'] : ''
+                                        'ySpaceAfter' => $currentState ? $cfg['ySpaceAfter'] : '',
                                     ];
                                 }
                             }
@@ -1166,8 +1165,8 @@ class GraphicalFunctions
      */
     public function calcWordSpacing($conf, $scaleFactor = 1)
     {
-        $spacing = (int)$conf['spacing'];
-        $wordSpacing = (int)$conf['wordSpacing'];
+        $spacing = (int)($conf['spacing'] ?? 0);
+        $wordSpacing = (int)($conf['wordSpacing'] ?? 0);
         $wordSpacing = $wordSpacing ?: $spacing * 2;
         $spacing *= $scaleFactor;
         $wordSpacing *= $scaleFactor;
@@ -1183,11 +1182,11 @@ class GraphicalFunctions
      */
     public function getTextScalFactor($conf)
     {
-        if (!$conf['niceText']) {
+        if (!($conf['niceText'] ?? false)) {
             $sF = 1;
         } else {
             // NICETEXT::
-            $sF = MathUtility::forceIntegerInRange($conf['niceText.']['scaleFactor'], 2, 5);
+            $sF = MathUtility::forceIntegerInRange(($conf['niceText.']['scaleFactor'] ?? 2), 2, 5);
         }
         return $sF;
     }
@@ -1262,7 +1261,7 @@ class GraphicalFunctions
         $wordsArray = is_array($wordsArray) ? $wordsArray : [];
         $wordsCount = count($wordsArray);
         for ($index = 0; $index < $wordsCount; $index += 2) {
-            $wordPairs[] = $wordsArray[$index] . $wordsArray[$index + 1];
+            $wordPairs[] = $wordsArray[$index] . ($wordsArray[$index + 1] ?? '');
         }
         return $wordPairs;
     }
@@ -1291,10 +1290,10 @@ class GraphicalFunctions
      * Gets the break space for each new line.
      *
      * @param array $conf TypoScript configuration for the currently rendered object
-     * @param array $boundingBox The bounding box the the currently rendered object
+     * @param array|null $boundingBox The bounding box the the currently rendered object
      * @return int The break space
      */
-    protected function getBreakSpace($conf, array $boundingBox = null)
+    protected function getBreakSpace($conf, ?array $boundingBox = null)
     {
         if (!isset($boundingBox)) {
             $boundingBox = $this->calcBBox($conf);
@@ -1455,7 +1454,7 @@ class GraphicalFunctions
                 imagedestroy($blurTextImg_tmp);
                 // Adjust the mask
                 $intensity = 40;
-                if ($conf['intensity']) {
+                if ($conf['intensity'] ?? false) {
                     $intensity = MathUtility::forceIntegerInRange($conf['intensity'], 0, 100);
                 }
                 $intensity = (int)ceil(255 - $intensity / 100 * 255);
@@ -1509,7 +1508,7 @@ class GraphicalFunctions
         $cords = GeneralUtility::intExplode(',', $conf['dimensions'] . ',,,');
         $conf['offset'] = $cords[0] . ',' . $cords[1];
         $cords = $this->objPosition($conf, $workArea, [$cords[2], $cords[3]]);
-        $cols = $this->convertColor($conf['color']);
+        $cols = $this->convertColor($conf['color'] ?? '');
         $opacity = 0;
         if (isset($conf['opacity'])) {
             // conversion:
@@ -1550,7 +1549,7 @@ class GraphicalFunctions
         $conf['offset'] = $ellipseConfiguration[0] . ',' . $ellipseConfiguration[1];
         // @see objPosition
         $imageCoordinates = $this->objPosition($conf, $workArea, [$ellipseConfiguration[2], $ellipseConfiguration[3]]);
-        $color = $this->convertColor($conf['color']);
+        $color = $this->convertColor($conf['color'] ?? '');
         $fillingColor = imagecolorallocate($im, $color[0], $color[1], $color[2]);
         imagefilledellipse($im, $imageCoordinates[0], $imageCoordinates[1], $imageCoordinates[2], $imageCoordinates[3], $fillingColor);
     }
@@ -1589,7 +1588,7 @@ class GraphicalFunctions
         $commands = '';
         foreach ($effects as $val) {
             $pairs = explode('=', $val, 2);
-            $value = trim($pairs[1]);
+            $value = trim($pairs[1] ?? '');
             $effect = strtolower(trim($pairs[0]));
             switch ($effect) {
                 case 'gamma':
@@ -1703,7 +1702,7 @@ class GraphicalFunctions
         $conf['offset'] = $cords[0] . ',' . $cords[1];
         $cords = $this->objPosition($conf, $this->workArea, [$cords[2], $cords[3]]);
         $newIm = imagecreatetruecolor($cords[2], $cords[3]);
-        $cols = $this->convertColor($conf['backColor'] ?: $this->setup['backColor']);
+        $cols = $this->convertColor(!empty($conf['backColor']) ? $conf['backColor'] : $this->setup['backColor']);
         $Bcolor = imagecolorallocate($newIm, $cols[0], $cols[1], $cols[2]);
         imagefilledrectangle($newIm, 0, 0, $cords[2], $cords[3], $Bcolor);
         $newConf = [];
@@ -1739,7 +1738,7 @@ class GraphicalFunctions
             $tmpStr = $this->randomName();
             $theFile = $tmpStr . '.' . $this->gifExtension;
             $this->ImageWrite($im, $theFile);
-            $theNewFile = $this->imageMagickConvert($theFile, $this->gifExtension, $conf['width'], $conf['height'], $conf['params']);
+            $theNewFile = $this->imageMagickConvert($theFile, $this->gifExtension, $conf['width'] ?? '', $conf['height'] ?? '', $conf['params'] ?? '');
             $tmpImg = $this->imageCreateFromFile($theNewFile[3]);
             if ($tmpImg) {
                 imagedestroy($im);
@@ -1768,10 +1767,10 @@ class GraphicalFunctions
     {
         $this->workArea = GeneralUtility::intExplode(',', $workArea);
         $this->workArea = $this->applyOffset($this->workArea, $this->OFFSET);
-        if (!$this->workArea[2]) {
+        if (!($this->workArea[2] ?? false)) {
             $this->workArea[2] = $this->w;
         }
-        if (!$this->workArea[3]) {
+        if (!($this->workArea[3] ?? false)) {
             $this->workArea[3] = $this->h;
         }
     }
@@ -1959,7 +1958,7 @@ class GraphicalFunctions
     public function applyOffset($cords, $OFFSET)
     {
         $cords[0] = (int)$cords[0] + (int)$OFFSET[0];
-        $cords[1] = (int)$cords[1] + (int)$OFFSET[1];
+        $cords[1] = (int)($cords[1] ?? 0) + (int)($OFFSET[1] ?? 0);
         return $cords;
     }
 
@@ -1976,12 +1975,12 @@ class GraphicalFunctions
         $cParts = explode(':', $string, 2);
         // Finding the RGB definitions of the color:
         $string = $cParts[0];
-        if (strpos($string, '#') !== false) {
+        if (str_contains($string, '#')) {
             $string = preg_replace('/[^A-Fa-f0-9]*/', '', $string) ?? '';
             $col[] = hexdec(substr($string, 0, 2));
             $col[] = hexdec(substr($string, 2, 2));
             $col[] = hexdec(substr($string, 4, 2));
-        } elseif (strpos($string, ',') !== false) {
+        } elseif (str_contains($string, ',')) {
             $string = preg_replace('/[^,0-9]*/', '', $string) ?? '';
             $strArr = explode(',', $string);
             $col[] = (int)$strArr[0];
@@ -1989,14 +1988,14 @@ class GraphicalFunctions
             $col[] = (int)$strArr[2];
         } else {
             $string = strtolower(trim($string));
-            if ($this->colMap[$string]) {
+            if ($this->colMap[$string] ?? false) {
                 $col = $this->colMap[$string];
             } else {
                 $col = [0, 0, 0];
             }
         }
         // ... and possibly recalculating the value
-        if (trim($cParts[1])) {
+        if (trim($cParts[1] ?? '')) {
             $cParts[1] = trim($cParts[1]);
             if ($cParts[1][0] === '*') {
                 $val = (float)substr($cParts[1], 1);
@@ -2033,7 +2032,7 @@ class GraphicalFunctions
         $result[3] = $BB[1];
         $w = $workArea[2];
         $h = $workArea[3];
-        $align = explode(',', $conf['align']);
+        $align = explode(',', $conf['align'] ?? ',');
         $align[0] = strtolower(substr(trim($align[0]), 0, 1));
         $align[1] = strtolower(substr(trim($align[1]), 0, 1));
         switch ($align[0]) {
@@ -2057,7 +2056,7 @@ class GraphicalFunctions
             default:
                 $result[1] = 0;
         }
-        $result = $this->applyOffset($result, GeneralUtility::intExplode(',', $conf['offset']));
+        $result = $this->applyOffset($result, GeneralUtility::intExplode(',', $conf['offset'] ?? ''));
         $result = $this->applyOffset($result, $workArea);
         return $result;
     }
@@ -2138,7 +2137,7 @@ class GraphicalFunctions
         $info[1] = $data[1];
         $frame = $this->addFrameSelection ? (int)$frame : 0;
         if (!$params) {
-            $params = $this->cmds[$newExt];
+            $params = $this->cmds[$newExt] ?? '';
         }
         // Cropscaling:
         if ($data['crs']) {
@@ -2154,12 +2153,12 @@ class GraphicalFunctions
         }
         $command = $this->scalecmd . ' ' . $info[0] . 'x' . $info[1] . '! ' . $params . ' ';
         // re-apply colorspace-setting for the resulting image so colors don't appear to dark (sRGB instead of RGB)
-        $command .= ' -colorspace ' . $this->colorspace;
+        $command .= ' -colorspace ' . CommandUtility::escapeShellArgument($this->colorspace);
         $cropscale = $data['crs'] ? 'crs-V' . $data['cropV'] . 'H' . $data['cropH'] : '';
         if ($this->alternativeOutputKey) {
-            $theOutputName = GeneralUtility::shortMD5($command . $cropscale . PathUtility::basename($imagefile) . $this->alternativeOutputKey . '[' . $frame . ']');
+            $theOutputName = md5($command . $cropscale . PathUtility::basename($imagefile) . $this->alternativeOutputKey . '[' . $frame . ']');
         } else {
-            $theOutputName = GeneralUtility::shortMD5($command . $cropscale . $imagefile . filemtime($imagefile) . '[' . $frame . ']');
+            $theOutputName = md5($command . $cropscale . $imagefile . filemtime($imagefile) . '[' . $frame . ']');
         }
         if ($this->imageMagickConvert_forceFileNameBody) {
             $theOutputName = $this->imageMagickConvert_forceFileNameBody;
@@ -2178,8 +2177,7 @@ class GraphicalFunctions
             if ($params) {
                 $info = $this->getImageDimensions($info[3]);
             }
-            if ($info[2] == $this->gifExtension && !$this->dontCompress) {
-                // Compress with IM (lzw) or GD (rle)  (Workaround for the absence of lzw-compression in GD)
+            if ($info !== null && $info[2] === $this->gifExtension && !$this->dontCompress) {
                 self::gifCompress($info[3], '');
             }
             return $info;
@@ -2208,9 +2206,12 @@ class GraphicalFunctions
                         $imageInfoObject->getWidth(),
                         $imageInfoObject->getHeight(),
                         strtolower($reg[0]),
-                        $imageFile
+                        $imageFile,
                     ];
                     $this->cacheImageDimensions($returnArr);
+                } else {
+                    // Size could not be determined, return null instead of boolean
+                    $returnArr = null;
                 }
             }
         }
@@ -2230,7 +2231,6 @@ class GraphicalFunctions
         $statusHash = $this->generateStatusHashForImageFile($filePath);
         $identifier = $this->generateCacheKeyForImageFile($filePath);
 
-        /** @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface $cache */
         $cache = GeneralUtility::makeInstance(CacheManager::class)->getCache('imagesizes');
         $imageDimensions = [
             'hash'        => $statusHash,
@@ -2254,7 +2254,6 @@ class GraphicalFunctions
     {
         $statusHash = $this->generateStatusHashForImageFile($filePath);
         $identifier = $this->generateCacheKeyForImageFile($filePath);
-        /** @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface $cache */
         $cache = GeneralUtility::makeInstance(CacheManager::class)->getCache('imagesizes');
         $cachedImageDimensions = $cache->get($identifier);
         if (!isset($cachedImageDimensions['hash'])) {
@@ -2271,7 +2270,7 @@ class GraphicalFunctions
                 (int)$cachedImageDimensions['imagewidth'],
                 (int)$cachedImageDimensions['imageheight'],
                 strtolower($imageExtension[0]),
-                $filePath
+                $filePath,
             ];
         }
 
@@ -2320,10 +2319,10 @@ class GraphicalFunctions
     public function getImageScale($info, $w, $h, $options)
     {
         $out = [];
-        $max = strpos($w . $h, 'm') !== false ? 1 : 0;
-        if (strpos($w . $h, 'c') !== false) {
-            $out['cropH'] = (int)substr((string)strstr($w, 'c'), 1);
-            $out['cropV'] = (int)substr((string)strstr($h, 'c'), 1);
+        $max = str_contains($w . $h, 'm') ? 1 : 0;
+        if (str_contains($w . $h, 'c')) {
+            $out['cropH'] = (int)substr((string)strstr((string)$w, 'c'), 1);
+            $out['cropV'] = (int)substr((string)strstr((string)$h, 'c'), 1);
             $crs = true;
         } else {
             $crs = false;
@@ -2379,28 +2378,28 @@ class GraphicalFunctions
         // If scaling should be performed. Check that input "info" array will not cause division-by-zero
         if (($w || $h) && $info[0] && $info[1]) {
             if ($w && !$h) {
-                $info[1] = ceil($info[1] * ($w / $info[0]));
+                $info[1] = (int)ceil($info[1] * ($w / $info[0]));
                 $info[0] = $w;
             }
             if (!$w && $h) {
-                $info[0] = ceil($info[0] * ($h / $info[1]));
+                $info[0] = (int)ceil($info[0] * ($h / $info[1]));
                 $info[1] = $h;
             }
             if ($w && $h) {
                 if ($max) {
                     $ratio = $info[0] / $info[1];
                     if ($h * $ratio > $w) {
-                        $h = round($w / $ratio);
+                        $h = (int)round($w / $ratio);
                     } else {
-                        $w = round($h * $ratio);
+                        $w = (int)round($h * $ratio);
                     }
                 }
                 if ($crs) {
                     $ratio = $info[0] / $info[1];
                     if ($h * $ratio < $w) {
-                        $h = round($w / $ratio);
+                        $h = (int)round($w / $ratio);
                     } else {
-                        $w = round($h * $ratio);
+                        $w = (int)round($h * $ratio);
                     }
                 }
                 $info[0] = $w;
@@ -2412,13 +2411,13 @@ class GraphicalFunctions
         // Set minimum-measures!
         if (isset($options['minW']) && $out[0] < $options['minW']) {
             if (($max || $crs) && $out[0]) {
-                $out[1] = round($out[1] * $options['minW'] / $out[0]);
+                $out[1] = (int)round($out[1] * $options['minW'] / $out[0]);
             }
             $out[0] = $options['minW'];
         }
         if (isset($options['minH']) && $out[1] < $options['minH']) {
             if (($max || $crs) && $out[1]) {
-                $out[0] = round($out[0] * $options['minH'] / $out[1]);
+                $out[0] = (int)round($out[0] * $options['minH'] / $out[1]);
             }
             $out[1] = $options['minH'];
         }
@@ -2699,7 +2698,7 @@ class GraphicalFunctions
                 case 'png':
                     if ($this->ImageWrite($this->im, $file)) {
                         // ImageMagick operations
-                        if ($this->setup['reduceColors']) {
+                        if ($this->setup['reduceColors'] ?? false) {
                             $reduced = $this->IMreduceColors($file, MathUtility::forceIntegerInRange($this->setup['reduceColors'], 256, $this->truecolorColors, 256));
                             if ($reduced) {
                                 @copy($reduced, $file);
@@ -2715,7 +2714,7 @@ class GraphicalFunctions
                 case 'jpeg':
                     // Use the default
                     $quality = 0;
-                    if ($this->setup['quality']) {
+                    if ($this->setup['quality'] ?? false) {
                         $quality = MathUtility::forceIntegerInRange($this->setup['quality'], 10, 100);
                     }
                     $this->ImageWrite($this->im, $file, $quality);

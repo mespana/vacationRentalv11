@@ -107,7 +107,7 @@ class BackendLayout
      */
     public function setIdentifier($identifier)
     {
-        if (strpos($identifier, '__') !== false) {
+        if (str_contains($identifier, '__')) {
             throw new \UnexpectedValueException(
                 'Identifier "' . $identifier . '" must not contain "__"',
                 1381597630
@@ -220,6 +220,9 @@ class BackendLayout
         return $this->structure;
     }
 
+    /**
+     * @return string[]
+     */
     public function getColumnPositionNumbers(): array
     {
         return $this->structure['__colPosList'];

@@ -33,6 +33,9 @@ use TYPO3\CMS\Extbase\Reflection\ReflectionService;
 /**
  * Internal TYPO3 Dependency Injection container
  * @internal only to be used within Extbase, not part of TYPO3 Core API.
+ * @deprecated since v11, will be removed in v12. Use symfony DI and GeneralUtility::makeInstance() instead.
+ *             See TYPO3 explained documentation for more information.
+ *             Does not trigger_error since the ObjectManager->get() call does that.
  * @template T
  */
 class Container implements SingletonInterface, LoggerAwareInterface
@@ -69,7 +72,7 @@ class Container implements SingletonInterface, LoggerAwareInterface
      *
      * @var array
      */
-    private $prototypeObjectsWhichAreCurrentlyInstanciated;
+    private $prototypeObjectsWhichAreCurrentlyInstanciated = [];
 
     /**
      * @var ReflectionService
@@ -220,7 +223,10 @@ class Container implements SingletonInterface, LoggerAwareInterface
             }
             $instanceToInject = $this->getInstanceInternal($classNameToInject);
             if ($classSchema->isSingleton() && !$instanceToInject instanceof SingletonInterface) {
-                $this->logger->notice('The singleton "' . $classSchema->getClassName() . '" needs a prototype in "' . $injectMethodName . '". This is often a bad code smell; often you rather want to inject a singleton.');
+                $this->logger->notice('The singleton "{class}" needs a prototype in "{method}". This is often a bad code smell; often you rather want to inject a singleton.', [
+                    'class' => $classSchema->getClassName(),
+                    'method' => $injectMethodName,
+                ]);
             }
             if (is_callable([$instance, $injectMethodName])) {
                 $instance->{$injectMethodName}($instanceToInject);
@@ -233,16 +239,13 @@ class Container implements SingletonInterface, LoggerAwareInterface
 
             $instanceToInject = $this->getInstanceInternal($classNameToInject);
             if ($classSchema->isSingleton() && !$instanceToInject instanceof SingletonInterface) {
-                $this->logger->notice('The singleton "' . $classSchema->getClassName() . '" needs a prototype in "' . $injectPropertyName . '". This is often a bad code smell; often you rather want to inject a singleton.');
+                $this->logger->notice('The singleton "{class}" needs a prototype in "{method}". This is often a bad code smell; often you rather want to inject a singleton.', [
+                    'class' => $classSchema->getClassName(),
+                    'method' => $injectPropertyName,
+                ]);
             }
 
-            if ($classSchema->getProperty($injectPropertyName)->isPublic()) {
-                $instance->{$injectPropertyName} = $instanceToInject;
-            } else {
-                $propertyReflection = new \ReflectionProperty($instance, $injectPropertyName);
-                $propertyReflection->setAccessible(true);
-                $propertyReflection->setValue($instance, $instanceToInject);
-            }
+            $instance->{$injectPropertyName} = $instanceToInject;
         }
     }
 
@@ -302,7 +305,7 @@ class Container implements SingletonInterface, LoggerAwareInterface
                 if ($methodParameter->getDependency() !== null && !$methodParameter->hasDefaultValue()) {
                     $argument = $this->getInstanceInternal($methodParameter->getDependency());
                     if ($classSchema->isSingleton() && !$argument instanceof SingletonInterface) {
-                        $this->logger->notice('The singleton "' . $classSchema->getClassName() . '" needs a prototype in the constructor. This is often a bad code smell; often you rather want to inject a singleton.');
+                        $this->logger->notice('The singleton "{class_name}" needs a prototype in the constructor. This is often a bad code smell; often you rather want to inject a singleton.', ['class_name' => $classSchema->getClassName()]);
                         // todo: the whole injection is flawed anyway, why would we care about injecting prototypes? so, wayne?
                         // todo: btw: if this is important, we can already detect this case in the class schema.
                     }

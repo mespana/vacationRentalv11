@@ -69,7 +69,7 @@ class PostgreSql extends AbstractPlatform
      * Get all status information as array with status objects
      *
      * @return FlashMessageQueue
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      * @throws \InvalidArgumentException
      */
     public function getStatus(): FlashMessageQueue
@@ -117,18 +117,18 @@ class PostgreSql extends AbstractPlatform
      */
     protected function checkLibpqVersion()
     {
-        if (!defined('PGSQL_LIBPQ_VERSION_STR')) {
+        if (!defined('PGSQL_LIBPQ_VERSION')) {
             $this->messageQueue->enqueue(new FlashMessage(
                 'It is not possible to retrieve your PostgreSQL libpq version. Please check the version'
                 . ' in the "phpinfo" area of the "System environment" module in the install tool manually.'
                 . ' This should be found in section "pdo_pgsql".'
-                . ' You should have at least the following version of  PostgreSQL libpq installed: '
+                . ' You should have at least the following version of PostgreSQL libpq installed: '
                 . $this->minimumLibPQVersion,
                 'PostgreSQL libpq version cannot be determined',
                 FlashMessage::WARNING
             ));
         } else {
-            preg_match('/PostgreSQL ((\d+\.)*(\d+\.)*\d+)/', \PGSQL_LIBPQ_VERSION_STR, $match);
+            preg_match('/((\d+\.)*(\d+\.)*\d+)/', \PGSQL_LIBPQ_VERSION, $match);
             $currentPostgreSqlLibpqVersion = $match[1];
 
             if (version_compare($currentPostgreSqlLibpqVersion, $this->minimumLibPQVersion, '<')) {
@@ -158,15 +158,14 @@ class PostgreSql extends AbstractPlatform
         $defaultDatabaseCharset = $connection->executeQuery(
             'SELECT pg_catalog.pg_encoding_to_char(pg_database.encoding) from pg_database where datname = ?',
             [$connection->getDatabase()],
-            [\PDO::PARAM_STR]
-        )
-            ->fetch();
+            [Connection::PARAM_STR]
+        )->fetchAssociative();
 
         if (!in_array(strtolower($defaultDatabaseCharset['pg_encoding_to_char']), $this->databaseCharsetToCheck, true)) {
             $this->messageQueue->enqueue(new FlashMessage(
                 sprintf(
                     'Checking database character set failed, got key "%s" instead of "%s"',
-                    $defaultDatabaseCharset,
+                    $defaultDatabaseCharset['pg_encoding_to_char'],
                     implode(' or ', $this->databaseCharsetToCheck)
                 ),
                 'PostgreSQL database character set check failed',
@@ -187,13 +186,13 @@ class PostgreSql extends AbstractPlatform
      */
     public function checkDefaultDatabaseServerCharset(Connection $connection): void
     {
-        $defaultServerCharset = $connection->executeQuery('SHOW SERVER_ENCODING')->fetch();
+        $defaultServerCharset = $connection->executeQuery('SHOW SERVER_ENCODING')->fetchAssociative();
 
         if (!in_array(strtolower($defaultServerCharset['server_encoding']), $this->databaseCharsetToCheck, true)) {
             $this->messageQueue->enqueue(new FlashMessage(
                 sprintf(
                     'Checking server character set failed, got key "%s" instead of "%s"',
-                    $defaultServerCharset,
+                    $defaultServerCharset['server_encoding'],
                     implode(' or ', $this->databaseServerCharsetToCheck)
                 ),
                 'PostgreSQL database character set check failed',
@@ -220,7 +219,7 @@ class PostgreSql extends AbstractPlatform
 
     protected function checkDatabaseName(Connection $connection): void
     {
-        if (static::isValidDatabaseName($connection->getDatabase())) {
+        if (static::isValidDatabaseName((string)$connection->getDatabase())) {
             return;
         }
 

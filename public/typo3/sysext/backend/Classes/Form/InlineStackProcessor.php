@@ -47,7 +47,7 @@ class InlineStackProcessor
 
     /**
      * Convert the DOM object-id of an inline container to an array.
-     * The object-id could look like 'data-parentPageId-tx_mmftest_company-1-employees'.
+     * The object-id could look like 'data-bs-parentPageId-tx_mmftest_company-1-employees'.
      * This initializes $this->inlineStructure - used by AJAX entry points
      * There are two keys:
      * - 'stable': Containing full qualified identifiers (table, uid and field)
@@ -55,7 +55,7 @@ class InlineStackProcessor
      *
      * @param string $domObjectId The DOM object-id
      */
-    public function initializeByParsingDomObjectIdString($domObjectId)
+    public function initializeByParsingDomObjectIdString(string $domObjectId)
     {
         $unstable = [];
         $vector = ['table', 'uid', 'field'];
@@ -83,7 +83,7 @@ class InlineStackProcessor
                     }
 
                     // Extract FlexForm from field part (if any)
-                    if (strpos($unstable['field'], ':') !== false) {
+                    if (str_contains($unstable['field'], ':')) {
                         $fieldParts = GeneralUtility::trimExplode(':', $unstable['field']);
                         $unstable['field'] = array_shift($fieldParts);
                         // FlexForm parts start with data:
@@ -180,7 +180,7 @@ class InlineStackProcessor
      * Hint: If -1 is given, the "current" - most bottom "stable" item is returned
      *
      * @param int $level Which level to return
-     * @return array The item of the stack at the requested level
+     * @return array|false The item of the stack at the requested level, or false if not found.
      */
     public function getStructureLevel($level)
     {
@@ -241,7 +241,7 @@ class InlineStackProcessor
             $structureDepth = $structureCount;
         }
         for ($i = 1; $i <= $structureDepth; $i++) {
-            array_unshift($structureLevels, $this->getStructureItemName($this->getStructureLevel(-$i), 'Disposal_AttributeId'));
+            array_unshift($structureLevels, ($this->getStructureItemName($this->getStructureLevel(-$i) ?: [], 'Disposal_AttributeId') ?: []));
         }
         return implode('-', $structureLevels);
     }
@@ -284,7 +284,7 @@ class InlineStackProcessor
                     $parts[] = implode('][', $levelData['flexform']);
                 }
                 $name = '[' . implode('][', $parts) . ']';
-            // Use in object id attributes:
+                // Use in object id attributes:
             } else {
                 $name = implode('-', $parts);
 

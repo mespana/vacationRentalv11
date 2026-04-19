@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Parser;
 
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\NodeInterface;
 
@@ -14,19 +15,18 @@ use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\NodeInterface;
  */
 interface InterceptorInterface
 {
-
-    const INTERCEPT_OPENING_VIEWHELPER = 1;
-    const INTERCEPT_CLOSING_VIEWHELPER = 2;
-    const INTERCEPT_TEXT = 3;
-    const INTERCEPT_OBJECTACCESSOR = 4;
-    const INTERCEPT_EXPRESSION = 5;
+    public const INTERCEPT_OPENING_VIEWHELPER = 1;
+    public const INTERCEPT_CLOSING_VIEWHELPER = 2;
+    public const INTERCEPT_TEXT = 3;
+    public const INTERCEPT_OBJECTACCESSOR = 4;
+    public const INTERCEPT_EXPRESSION = 5;
 
     /**
      * The interceptor can process the given node at will and must return a node
      * that will be used in place of the given node.
      *
      * @param NodeInterface $node
-     * @param integer $interceptorPosition One of the INTERCEPT_* constants for the current interception point
+     * @param int $interceptorPosition One of the INTERCEPT_* constants for the current interception point
      * @param ParsingState $parsingState the parsing state
      * @return NodeInterface
      */

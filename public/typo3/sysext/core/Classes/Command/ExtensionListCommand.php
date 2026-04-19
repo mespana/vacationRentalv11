@@ -25,7 +25,6 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use TYPO3\CMS\Core\Package\PackageManager;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
  * Command for listing all extensions known to the system.
@@ -35,12 +34,22 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 class ExtensionListCommand extends Command
 {
     /**
+     * @var PackageManager
+     */
+    private $packageManager;
+
+    public function __construct(PackageManager $packageManager)
+    {
+        $this->packageManager = $packageManager;
+        parent::__construct();
+    }
+
+    /**
      * Defines the allowed options for this command
      */
     protected function configure()
     {
         $this
-            ->setDescription('Shows the list of extensions available to the system.')
             ->addOption(
                 'all',
                 'a',
@@ -63,18 +72,17 @@ class ExtensionListCommand extends Command
     protected function execute(InputInterface $input, OutputInterface $output)
     {
         $io = new SymfonyStyle($input, $output);
-        $packageManager = GeneralUtility::makeInstance(PackageManager::class);
 
         $onlyShowInactiveExtensions = $input->getOption('inactive');
         $showAlsoInactiveExtensions = $input->getOption('all');
         if ($onlyShowInactiveExtensions) {
-            $packages = $packageManager->getAvailablePackages();
+            $packages = $this->packageManager->getAvailablePackages();
             $io->title('All inactive/currently uninstalled extensions');
         } elseif ($showAlsoInactiveExtensions) {
-            $packages = $packageManager->getAvailablePackages();
+            $packages = $this->packageManager->getAvailablePackages();
             $io->title('All installed (= active) and available (= inactive/currently uninstalled) extensions');
         } else {
-            $packages = $packageManager->getActivePackages();
+            $packages = $this->packageManager->getActivePackages();
             $io->title('All installed (= active) extensions');
         }
 
@@ -89,17 +97,15 @@ class ExtensionListCommand extends Command
 
         $formatter = $this->getHelper('formatter');
         foreach ($packages as $package) {
-            $isActivePackage = $packageManager->isPackageActive($package->getPackageKey());
+            $isActivePackage = $this->packageManager->isPackageActive($package->getPackageKey());
+            if (!$package->getPackageMetaData()->isExtensionType()) {
+                continue;
+            }
             // Do not show the package if it is active but we only want to see inactive packages
             if ($onlyShowInactiveExtensions && $isActivePackage) {
                 continue;
             }
-            if ($package->getValueFromComposerManifest('type') === 'typo3-cms-framework') {
-                $type = 'System';
-            } else {
-                $type = 'Local';
-            }
-
+            $type = $package->getPackageMetaData()->isFrameworkType() ? 'System' : 'Local';
             // Ensure that the inactive extensions are shown as well
             if ($onlyShowInactiveExtensions || ($showAlsoInactiveExtensions && !$isActivePackage)) {
                 $status = '<comment>inactive</comment>';
@@ -109,10 +115,10 @@ class ExtensionListCommand extends Command
 
             $table->addRow([$package->getPackageKey(), $package->getPackageMetaData()->getVersion(), $type, $status]);
 
-            // Also show the description of the extension, if verbose option is set
+            // Also show the title of the extension, if verbose option is set
             if ($output->isVerbose()) {
-                $description = (string)$package->getValueFromComposerManifest('description');
-                $table->addRow([new TableCell('    ' . $formatter->truncate($description, 80) . "\n\n", ['colspan' => 4])]);
+                $title = (string)$package->getPackageMetaData()->getTitle();
+                $table->addRow([new TableCell('    ' . $formatter->truncate($title, 80) . "\n\n", ['colspan' => 4])]);
             }
         }
         $table->render();

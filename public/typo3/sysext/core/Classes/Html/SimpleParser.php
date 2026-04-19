@@ -71,7 +71,7 @@ class SimpleParser
         }
         $nodes = array_filter(
             $this->nodes,
-            function (SimpleNode $node) use ($types): bool {
+            static function (SimpleNode $node) use ($types): bool {
                 return in_array(
                     $node->getType(),
                     $types,
@@ -87,7 +87,7 @@ class SimpleParser
      * @param int|null $type using `Node::TYPE_*`
      * @return SimpleNode|null
      */
-    public function getFirstNode(int $type = null): ?SimpleNode
+    public function getFirstNode(?int $type = null): ?SimpleNode
     {
         foreach ($this->nodes as $node) {
             if ($type === null || $type === $node->getType()) {
@@ -101,7 +101,7 @@ class SimpleParser
      * @param int|null $type using `Node::TYPE_*`
      * @return SimpleNode|null
      */
-    public function getLastNode(int $type = null): ?SimpleNode
+    public function getLastNode(?int $type = null): ?SimpleNode
     {
         foreach (array_reverse($this->nodes) as $node) {
             if ($type === null || $type === $node->getType()) {
@@ -132,53 +132,53 @@ class SimpleParser
                 $this->next(SimpleNode::TYPE_CDATA);
                 $this->append('<![CDATA[');
                 $skip = 8;
-            // comment start
+                // comment start
             } elseif ($character === '<'
                 && $this->isType(SimpleNode::TYPE_TEXT) && substr($string, $i, 4) === '<!--'
             ) {
                 $this->next(SimpleNode::TYPE_COMMENT);
                 $this->append('<!--');
                 $skip = 3;
-            // element start
+                // element start
             } elseif ($character === '<'
                 && $this->isType(SimpleNode::TYPE_TEXT)
                 && preg_match('#^</?[a-z]#i', substr($string, $i, 3))
             ) {
                 $this->next(SimpleNode::TYPE_ELEMENT);
                 $this->append($character);
-            // CDATA end
+                // CDATA end
             } elseif ($character === ']'
                 && $this->isType(SimpleNode::TYPE_CDATA) && substr($string, $i, 3) === ']]>'
             ) {
                 $this->append(']]>');
                 $this->next(SimpleNode::TYPE_TEXT);
                 $skip = 2;
-            // comment end
+                // comment end
             } elseif ($character === '-'
                 && $this->isType(SimpleNode::TYPE_COMMENT) && substr($string, $i, 3) === '-->'
             ) {
                 $this->append('-->');
                 $this->next(SimpleNode::TYPE_TEXT);
                 $skip = 2;
-            // element end
+                // element end
             } elseif ($character === '>'
                 && $this->isType(SimpleNode::TYPE_ELEMENT) && !$this->inAttribute()
             ) {
                 $this->append($character);
                 $this->next(SimpleNode::TYPE_TEXT);
-            // element attribute start
+                // element attribute start
             } elseif (($character === '"' || $character === "'")
                 && $this->isType(SimpleNode::TYPE_ELEMENT) && !$this->inAttribute()
             ) {
                 $this->attribute = $character;
                 $this->append($character);
-            // element attribute end
+                // element attribute end
             } elseif (($character === '"' || $character === "'")
                 && $this->isType(SimpleNode::TYPE_ELEMENT) && $this->attribute === $character
             ) {
                 $this->append($character);
                 $this->attribute = null;
-            // anything else (put to current type)
+                // anything else (put to current type)
             } else {
                 $this->append($character);
             }

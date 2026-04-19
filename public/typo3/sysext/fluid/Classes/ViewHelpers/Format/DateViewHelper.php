@@ -130,7 +130,7 @@ class DateViewHelper extends AbstractViewHelper
      */
     public static function renderStatic(array $arguments, \Closure $renderChildrenClosure, RenderingContextInterface $renderingContext)
     {
-        $format = $arguments['format'];
+        $format = $arguments['format'] ?? '';
         $base = $arguments['base'] ?? GeneralUtility::makeInstance(Context::class)->getPropertyFromAspect('date', 'timestamp');
         if (is_string($base)) {
             $base = trim($base);
@@ -150,22 +150,23 @@ class DateViewHelper extends AbstractViewHelper
         }
 
         if ($date === '') {
-            $date = 'now';
+            $date = GeneralUtility::makeInstance(Context::class)->getPropertyFromAspect('date', 'timestamp', 'now');
         }
 
         if (!$date instanceof \DateTimeInterface) {
-            try {
-                $base = $base instanceof \DateTimeInterface ? (int)$base->format('U') : (int)strtotime((MathUtility::canBeInterpretedAsInteger($base) ? '@' : '') . $base);
-                $dateTimestamp = strtotime((MathUtility::canBeInterpretedAsInteger($date) ? '@' : '') . $date, $base);
-                $date = new \DateTime('@' . $dateTimestamp);
-                $date->setTimezone(new \DateTimeZone(date_default_timezone_get()));
-            } catch (\Exception $exception) {
-                throw new Exception('"' . $date . '" could not be parsed by \DateTime constructor: ' . $exception->getMessage(), 1241722579);
+            $base = $base instanceof \DateTimeInterface
+                ? (int)$base->format('U')
+                : (int)strtotime((MathUtility::canBeInterpretedAsInteger($base) ? '@' : '') . $base);
+            $dateTimestamp = strtotime((MathUtility::canBeInterpretedAsInteger($date) ? '@' : '') . $date, $base);
+            if ($dateTimestamp === false) {
+                throw new Exception('"' . $date . '" could not be converted to a timestamp. Probably due to a parsing error.', 1241722579);
             }
+            $date = (new \DateTime())->setTimestamp($dateTimestamp);
         }
 
-        if (strpos($format, '%') !== false) {
-            return strftime($format, (int)$date->format('U'));
+        if (str_contains($format, '%')) {
+            // @todo Replace deprecated strftime in php 8.1. Suppress warning in v11.
+            return @strftime($format, (int)$date->format('U'));
         }
         return $date->format($format);
     }

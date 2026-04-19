@@ -1,7 +1,7 @@
 <f:if condition="{accessAllowed}">
     <f:then>
         <div class="card-container">
-            <div class="card">
+            <div class="card card-size-medium">
 
                 <div class="card-header">
                     <div class="card-icon">
@@ -9,14 +9,14 @@
                     </div>
 
                     <div class="card-header-body">
-                        <h1 class="card-title">{title -> f:format.crop(maxCharacters: maxTitleLength)}<f:if condition="{extraFields.uid.value}">[{extraFields.uid.fieldLabel}: {extraFields.uid.value}]</f:if></h1>
+                        <h1 class="card-title">{title -> f:format.crop(maxCharacters: maxTitleLength)}<f:if condition="{extraFields.uid.value}"><code>[{extraFields.uid.value}]</code></f:if></h1>
                         <f:if condition="{table}">
                             <span class="card-subtitle">{table}</span>
                         </f:if>
                     </div>
                 </div>
 
-                <div class="card-content">
+                <div class="card-body">
                     <div class="row">
                         <f:for each="{extraFields}" as="extraField">
                             <f:if condition="{extraField.isDatetime}">
@@ -28,7 +28,7 @@
                         </f:for>
                     </div>
                     <f:if condition="{extraFields.creatorRecord}">
-                        <div class="row">
+                        <div class="row mt-2">
                             <div class="col-md-12">
                                 <div class="media">
                                     <div class="media-left">
@@ -94,6 +94,7 @@
                         <th class="col-title"><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:show_item.php.title" /></th>
                         <th><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:show_item.php.table" /></th>
                         <th><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:show_item.php.uid" /></th>
+                        <th><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:page" /></th>
                         <th><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.path" /></th>
                         <th><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:show_item.php.field" /></th>
                         <th><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:show_item.php.flexpointer" /></th>
@@ -163,10 +164,14 @@
             </f:then>
             <f:else>
                 <td class="col-icon"></td>
-                <td class="col-title"><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:show_item.php.missing_record" /> (uid={line.row.recuid}</td>
+                <td class="col-title"><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:show_item.php.missing_record" /> (uid={line.row.recuid})</td>
                 <td>{line.row.title}</td>
                 <td></td>
             </f:else>
+        </f:if>
+        <f:if condition="{line.parentRecord}">
+            <f:then><td title="{line.parentRecordTitle} [ID: {line.parentRecord.uid}]" class="col-responsive">{line.parentRecordTitle}</td></f:then>
+            <f:else><td></td></f:else>
         </f:if>
         <td title="{line.path}" class="col-responsive">{line.path}</td>
         <td>{line.labelForTableColumn}</td>
@@ -190,7 +195,7 @@
             </f:then>
             <f:else>
                 <td class="col-icon"></td>
-                <td class="col-title"><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:show_item.php.missing_record" /> (uid={line.row.recuid}</td>
+                <td class="col-title"><f:translate key="LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:show_item.php.missing_record" /> (uid={line.row.recuid})</td>
                 <td>{line.row.title}</td>
                 <td></td>
             </f:else>
@@ -210,7 +215,7 @@
 <f:section name="action">
     <div class="btn-group" role="group">
         <f:if condition="{line.webListUrl}">
-            <a class="btn btn-default btn-sm" href="#" onclick="{line.viewOnClick}" title="{f:translate(key: 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage')}">
+            <a class="btn btn-default btn-sm" href="#" {line.previewUrlAttributes -> f:format.raw()} title="{f:translate(key: 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage')}">
                 <core:icon identifier="actions-document-view" size="small" />
             </a>
         </f:if>

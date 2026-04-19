@@ -1,29 +1,27 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Variables;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\Variables;
+
 /**
- * Class VariableExtractor
- *
  * Extracts variables from arrays/objects by use
  * of array accessing and basic getter methods.
  *
- * @deprecated Will be removed in Fluid 3.0
+ * @deprecated Will be removed in v4. Use StandardVariableProvider instead.
  */
 class VariableExtractor
 {
-
-    const ACCESSOR_ARRAY = 'array';
-    const ACCESSOR_GETTER = 'getter';
-    const ACCESSOR_ASSERTER = 'asserter';
-    const ACCESSOR_PUBLICPROPERTY = 'public';
+    public const ACCESSOR_ARRAY = 'array';
+    public const ACCESSOR_GETTER = 'getter';
+    public const ACCESSOR_ASSERTER = 'asserter';
+    public const ACCESSOR_PUBLICPROPERTY = 'public';
 
     /**
-     * Static interface for instanciating and extracting
+     * Static interface for instantiating and extracting
      * in a single operation. Delegates to getByPath.
      *
      * @param mixed $subject
@@ -73,7 +71,7 @@ class VariableExtractor
     public function getByPath($subject, $propertyPath, array $accessors = [])
     {
         if ($subject instanceof StandardVariableProvider) {
-            return $subject->getByPath($propertyPath, $accessors);
+            return $subject->getByPath($propertyPath);
         }
 
         $propertyPath = $this->resolveSubVariableReferences($subject, $propertyPath);
@@ -146,25 +144,28 @@ class VariableExtractor
     }
 
     /**
-     * Returns TRUE if the data type of $subject is potentially compatible
+     * Returns true if the data type of $subject is potentially compatible
      * with the $accessor.
      *
      * @param mixed $subject
      * @param string $propertyName
      * @param string $accessor
-     * @return boolean
+     * @return bool
      */
     protected function canExtractWithAccessor($subject, $propertyName, $accessor)
     {
         $class = is_object($subject) ? get_class($subject) : false;
         if ($accessor === self::ACCESSOR_ARRAY) {
-            return (is_array($subject) || ($subject instanceof \ArrayAccess && $subject->offsetExists($propertyName)));
-        } elseif ($accessor === self::ACCESSOR_GETTER) {
-            return ($class !== false && method_exists($subject, 'get' . ucfirst($propertyName)));
-        } elseif ($accessor === self::ACCESSOR_ASSERTER) {
-            return ($class !== false && $this->isExtractableThroughAsserter($subject, $propertyName));
-        } elseif ($accessor === self::ACCESSOR_PUBLICPROPERTY) {
-            return ($class !== false && property_exists($subject, $propertyName));
+            return is_array($subject) || ($subject instanceof \ArrayAccess && $subject->offsetExists($propertyName));
+        }
+        if ($accessor === self::ACCESSOR_GETTER) {
+            return $class !== false && method_exists($subject, 'get' . ucfirst($propertyName));
+        }
+        if ($accessor === self::ACCESSOR_ASSERTER) {
+            return $class !== false && $this->isExtractableThroughAsserter($subject, $propertyName);
+        }
+        if ($accessor === self::ACCESSOR_PUBLICPROPERTY) {
+            return $class !== false && property_exists($subject, $propertyName);
         }
         return false;
     }
@@ -181,12 +182,15 @@ class VariableExtractor
             || $subject instanceof \ArrayAccess && $subject->offsetExists($propertyName)
         ) {
             return $subject[$propertyName];
-        } elseif (is_object($subject)) {
+        }
+        if (is_object($subject)) {
             if ($accessor === self::ACCESSOR_GETTER) {
                 return call_user_func_array([$subject, 'get' . ucfirst($propertyName)], []);
-            } elseif ($accessor === self::ACCESSOR_ASSERTER) {
+            }
+            if ($accessor === self::ACCESSOR_ASSERTER) {
                 return $this->extractThroughAsserter($subject, $propertyName);
-            } elseif ($accessor === self::ACCESSOR_PUBLICPROPERTY && property_exists($subject, $propertyName)) {
+            }
+            if ($accessor === self::ACCESSOR_PUBLICPROPERTY && property_exists($subject, $propertyName)) {
                 return $subject->$propertyName;
             }
         }
@@ -199,7 +203,7 @@ class VariableExtractor
      *
      * @param mixed $subject
      * @param string $propertyName
-     * @return string|NULL
+     * @return string|null
      */
     protected function detectAccessor($subject, $propertyName)
     {

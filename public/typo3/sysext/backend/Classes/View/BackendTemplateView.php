@@ -23,6 +23,8 @@ use TYPO3\CMS\Fluid\View\TemplateView;
 /**
  * Decorates the main template view. Should be used as view if you want to use
  * Fluid templates in a backend module in order to have a consistent backend.
+ *
+ * @deprecated since v11, will be removed with v12.
  */
 class BackendTemplateView implements ViewInterface
 {
@@ -80,6 +82,7 @@ class BackendTemplateView implements ViewInterface
      * Sets the current controller context
      *
      * @param \TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext $controllerContext Controller context which is available inside the view
+     * @deprecated since v11, will be removed with v12.
      */
     public function setControllerContext(ControllerContext $controllerContext)
     {
@@ -115,12 +118,13 @@ class BackendTemplateView implements ViewInterface
     /**
      * Checks whether a template can be resolved for the current request context.
      *
-     * @param ControllerContext $controllerContext Controller context which is available inside the view
      * @return bool
+     * @deprecated since TYPO3 v11, will be removed in v12. Legacy method, not part of ViewInterface anymore.
      */
-    public function canRender(ControllerContext $controllerContext)
+    public function canRender()
     {
-        return $this->templateView->canRender($controllerContext);
+        // Deprecation logged by AbstractTemplateView
+        return $this->templateView->canRender();
     }
 
     /**
@@ -128,7 +132,9 @@ class BackendTemplateView implements ViewInterface
      */
     public function initializeView()
     {
-        $this->templateView->initializeView();
+        if (method_exists($this->templateView, 'initializeView')) {
+            $this->templateView->initializeView();
+        }
     }
 
     /**

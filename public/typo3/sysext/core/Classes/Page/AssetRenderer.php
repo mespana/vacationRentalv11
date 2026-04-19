@@ -18,7 +18,6 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Core\Page;
 
 use Psr\EventDispatcher\EventDispatcherInterface;
-use TYPO3\CMS\Core\EventDispatcher\EventDispatcher;
 use TYPO3\CMS\Core\Page\Event\BeforeJavaScriptsRenderingEvent;
 use TYPO3\CMS\Core\Page\Event\BeforeStylesheetsRenderingEvent;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -39,10 +38,10 @@ class AssetRenderer
      */
     protected $eventDispatcher;
 
-    public function __construct(AssetCollector $assetCollector = null, EventDispatcherInterface $eventDispatcher = null)
+    public function __construct(?AssetCollector $assetCollector = null, ?EventDispatcherInterface $eventDispatcher = null)
     {
         $this->assetCollector = $assetCollector ?? GeneralUtility::makeInstance(AssetCollector::class);
-        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::makeInstance(EventDispatcher::class);
+        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::makeInstance(EventDispatcherInterface::class);
     }
 
     public function renderInlineJavaScript($priority = false): string
@@ -92,7 +91,6 @@ class AssetRenderer
         foreach ($assets as &$assetData) {
             $assetData['attributes']['href'] = $this->getAbsoluteWebPath($assetData['source']);
             $assetData['attributes']['rel'] = $assetData['attributes']['rel'] ?? 'stylesheet';
-            $assetData['attributes']['type'] = $assetData['attributes']['type'] ?? 'text/css';
         }
         return $this->render($assets, $template);
     }
@@ -114,7 +112,7 @@ class AssetRenderer
 
     private function getAbsoluteWebPath(string $file): string
     {
-        if (strpos($file, '://') !== false || strpos($file, '//') === 0) {
+        if (PathUtility::hasProtocolAndScheme($file)) {
             return $file;
         }
         $file = PathUtility::getAbsoluteWebPath(GeneralUtility::getFileAbsFileName($file));

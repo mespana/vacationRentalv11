@@ -1,13 +1,15 @@
 <?php
-namespace TYPO3Fluid\Fluid\ViewHelpers;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\ViewHelpers;
+
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
-use TYPO3Fluid\Fluid\Core\Variables\VariableExtractor;
+use TYPO3Fluid\Fluid\Core\Variables\ScopedVariableProvider;
+use TYPO3Fluid\Fluid\Core\Variables\StandardVariableProvider;
 use TYPO3Fluid\Fluid\Core\ViewHelper;
 use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
 use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
@@ -87,17 +89,13 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
  */
 class GroupedForViewHelper extends AbstractViewHelper
 {
-
     use CompileWithRenderStatic;
 
     /**
-     * @var boolean
+     * @var bool
      */
     protected $escapeOutput = false;
 
-    /**
-     * @return void
-     */
     public function initializeArguments()
     {
         parent::initializeArguments();
@@ -132,17 +130,23 @@ class GroupedForViewHelper extends AbstractViewHelper
 
         $groups = static::groupElements($each, $groupBy);
 
-        $templateVariableContainer = $renderingContext->getVariableProvider();
+        $globalVariableProvider = $renderingContext->getVariableProvider();
+        $localVariableProvider = new StandardVariableProvider();
+        $renderingContext->setVariableProvider(new ScopedVariableProvider(
+            $globalVariableProvider,
+            $localVariableProvider,
+        ));
+
         foreach ($groups['values'] as $currentGroupIndex => $group) {
-            $templateVariableContainer->add($groupKey, $groups['keys'][$currentGroupIndex]);
-            $templateVariableContainer->add($as, $group);
+            $localVariableProvider->add($groupKey, $groups['keys'][$currentGroupIndex]);
+            $localVariableProvider->add($as, $group);
             $output .= $renderChildrenClosure();
-            $templateVariableContainer->remove($groupKey);
-            $templateVariableContainer->remove($as);
         }
+
+        $renderingContext->setVariableProvider($globalVariableProvider);
+
         return $output;
     }
-
 
     /**
      * Groups the given array by the specified groupBy property.
@@ -154,13 +158,12 @@ class GroupedForViewHelper extends AbstractViewHelper
      */
     protected static function groupElements(array $elements, $groupBy)
     {
-        $extractor = new VariableExtractor();
         $groups = ['keys' => [], 'values' => []];
         foreach ($elements as $key => $value) {
-            if (is_array($value)) {
-                $currentGroupIndex = isset($value[$groupBy]) ? $value[$groupBy] : null;
-            } elseif (is_object($value)) {
-                $currentGroupIndex = $extractor->getByPath($value, $groupBy);
+            if (is_array($value) || is_object($value)) {
+                $extractor = new StandardVariableProvider();
+                $extractor->setSource($value);
+                $currentGroupIndex = $extractor->getByPath($groupBy);
             } else {
                 throw new ViewHelper\Exception('GroupedForViewHelper only supports multi-dimensional arrays and objects', 1253120365);
             }

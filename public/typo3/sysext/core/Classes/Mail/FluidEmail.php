@@ -52,13 +52,13 @@ class FluidEmail extends Email
      */
     protected $view;
 
-    public function __construct(TemplatePaths $templatePaths = null, Headers $headers = null, AbstractPart $body = null)
+    public function __construct(?TemplatePaths $templatePaths = null, ?Headers $headers = null, ?AbstractPart $body = null)
     {
         parent::__construct($headers, $body);
         $this->initializeView($templatePaths);
     }
 
-    protected function initializeView(TemplatePaths $templatePaths = null): void
+    protected function initializeView(?TemplatePaths $templatePaths = null): void
     {
         $templatePaths = $templatePaths ?? new TemplatePaths($GLOBALS['TYPO3_CONF_VARS']['MAIL']);
         $this->view = GeneralUtility::makeInstance(StandaloneView::class);
@@ -82,31 +82,35 @@ class FluidEmail extends Email
             default:
                 throw new \InvalidArgumentException('Setting FluidEmail->format() must be either "html", "plain" or "both", no other formats are currently supported', 1580743847);
         }
+        $this->resetBody();
         return $this;
     }
 
     public function setTemplate(string $templateName)
     {
         $this->templateName = $templateName;
+        $this->resetBody();
         return $this;
     }
 
     public function assign($key, $value)
     {
         $this->view->assign($key, $value);
+        $this->resetBody();
         return $this;
     }
 
     public function assignMultiple(array $values)
     {
         $this->view->assignMultiple($values);
+        $this->resetBody();
         return $this;
     }
 
     /*
      * Shorthand setters
      */
-    public function setRequest(ServerRequestInterface $request): self
+    public function setRequest(ServerRequestInterface $request)
     {
         $this->view->assign('request', $request);
         if ($request->getAttribute('normalizedParams') instanceof NormalizedParams) {
@@ -114,6 +118,7 @@ class FluidEmail extends Email
         } else {
             $this->view->assign('normalizedParams', NormalizedParams::createFromServerParams($_SERVER));
         }
+        $this->resetBody();
         return $this;
     }
 
@@ -124,11 +129,11 @@ class FluidEmail extends Email
                 'sitename' => $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'],
                 'formats' => [
                     'date' => $GLOBALS['TYPO3_CONF_VARS']['SYS']['ddmmyy'],
-                    'time' => $GLOBALS['TYPO3_CONF_VARS']['SYS']['hhmm']
+                    'time' => $GLOBALS['TYPO3_CONF_VARS']['SYS']['hhmm'],
                 ],
                 'systemConfiguration' => $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS'],
                 'information' => GeneralUtility::makeInstance(Typo3Information::class),
-            ]
+            ],
         ];
     }
 
@@ -145,33 +150,66 @@ class FluidEmail extends Email
     }
 
     /**
+     * @return resource|string|null
+     */
+    public function getHtmlBody(bool $forceBodyGeneration = false)
+    {
+        if ($forceBodyGeneration) {
+            $this->generateTemplatedBody('html');
+        } elseif (parent::getHtmlBody() === null) {
+            $this->generateTemplatedBody();
+        }
+        return parent::getHtmlBody();
+    }
+
+    /**
+     * @return resource|string|null
+     */
+    public function getTextBody(bool $forceBodyGeneration = false)
+    {
+        if ($forceBodyGeneration) {
+            $this->generateTemplatedBody('plain');
+        } elseif (parent::getTextBody() === null) {
+            $this->generateTemplatedBody();
+        }
+        return parent::getTextBody();
+    }
+
+    /**
      * @return ViewHelperVariableContainer
      * @internal Only used for ext:form, not part of TYPO3 Core API.
      */
     public function getViewHelperVariableContainer(): ViewHelperVariableContainer
     {
+        // the variables are possibly modified in ext:form, so content must be rendered
+        $this->resetBody();
         return $this->view->getRenderingContext()->getViewHelperVariableContainer();
     }
 
-    protected function generateTemplatedBody(): void
+    protected function generateTemplatedBody(string $forceFormat = ''): void
     {
-        if (!$this->view) {
-            $this->initializeView();
-        }
-        if (in_array(static::FORMAT_HTML, $this->format, true)) {
+        // Use a local variable to allow forcing a specific format
+        $format = $forceFormat ? [$forceFormat] : $this->format;
+
+        $tryToRenderSubjectSection = false;
+        if (in_array(static::FORMAT_HTML, $format, true) && ($forceFormat || parent::getHtmlBody() === null)) {
             $this->html($this->renderContent('html'));
+            $tryToRenderSubjectSection = true;
         }
-        if (in_array(static::FORMAT_PLAIN, $this->format, true)) {
+        if (in_array(static::FORMAT_PLAIN, $format, true) && ($forceFormat || parent::getTextBody() === null)) {
             $this->text(trim($this->renderContent('txt')));
+            $tryToRenderSubjectSection = true;
         }
 
-        $subjectFromTemplate = $this->view->renderSection(
-            'Subject',
-            $this->view->getRenderingContext()->getVariableProvider()->getAll(),
-            true
-        );
-        if (!empty($subjectFromTemplate)) {
-            $this->subject($subjectFromTemplate);
+        if ($tryToRenderSubjectSection) {
+            $subjectFromTemplate = $this->view->renderSection(
+                'Subject',
+                $this->view->getRenderingContext()->getVariableProvider()->getAll(),
+                true
+            );
+            if (!empty($subjectFromTemplate)) {
+                $this->subject($subjectFromTemplate);
+            }
         }
     }
 
@@ -180,5 +218,11 @@ class FluidEmail extends Email
         $this->view->setFormat($format);
         $this->view->setTemplate($this->templateName);
         return $this->view->render();
+    }
+
+    protected function resetBody(): void
+    {
+        $this->html(null);
+        $this->text(null);
     }
 }

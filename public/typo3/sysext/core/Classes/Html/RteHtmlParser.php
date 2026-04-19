@@ -42,13 +42,13 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
      * List of elements that are not wrapped into a "p" tag while doing the transformation.
      * @var string
      */
-    protected $blockElementList = 'DIV,TABLE,BLOCKQUOTE,PRE,UL,OL,H1,H2,H3,H4,H5,H6,ADDRESS,DL,DD,HEADER,SECTION,FOOTER,NAV,ARTICLE,ASIDE';
+    protected $blockElementList = 'DIV,TABLE,BLOCKQUOTE,PRE,UL,OL,H1,H2,H3,H4,H5,H6,ADDRESS,DL,DD,HEADER,SECTION,FOOTER,NAV,ARTICLE,ASIDE,FIGURE';
 
     /**
      * List of all tags that are allowed by default
      * @var string
      */
-    protected $defaultAllowedTagsList = 'b,i,u,a,img,br,div,center,pre,font,hr,sub,sup,p,strong,em,li,ul,ol,blockquote,strike,span,abbr,acronym,dfn';
+    protected $defaultAllowedTagsList = 'b,i,u,a,img,br,div,center,pre,figure,figcaption,font,hr,sub,sup,p,strong,em,li,ul,ol,blockquote,strike,span,abbr,acronym,dfn';
 
     /**
      * Set to the TSconfig options coming from Page TSconfig
@@ -94,7 +94,7 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
         'xml:lang',
         'itemscope',
         'itemtype',
-        'itemprop'
+        'itemprop',
     ];
 
     /**
@@ -111,10 +111,12 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
         'blockquote',
         'div',
         'footer',
+        'figure',
+        'figcaption',
         'header',
         'hr',
         'nav',
-        'section'
+        'section',
     ];
 
     /**
@@ -128,18 +130,6 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
     }
 
     /**
-     * Initialize, setting element reference and record PID
-     *
-     * @param string $elRef Element reference, eg "tt_content:bodytext
-     * @param int $recPid PID of the record (page id)
-     * @deprecated will be removed in TYPO3 v11.0, as it serves no purpose anymore
-     */
-    public function init($elRef = '', $recPid = 0)
-    {
-        trigger_error('RteHtmlParser->init() is not needed anymore for RTE transformation, and will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-    }
-
-    /**
      * Sanitize and streamline given options (usually from RichTextConfiguration results "proc."
      * and set them to the respective properties.
      *
@@ -148,6 +138,8 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
     protected function setProcessingConfiguration(array $processingConfiguration): void
     {
         $this->procOptions = $processingConfiguration;
+        $this->getKeepTags_cache = [];
+
         if (isset($this->procOptions['allowedClasses.'])) {
             $this->allowedClasses = (array)$this->procOptions['allowedClasses.'];
         } else {
@@ -192,6 +184,11 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
         foreach ($modes as $cmd) {
             // Checking for user defined transformation:
             if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_parsehtml_proc.php']['transformation'][$cmd])) {
+                trigger_error(
+                    'The hook "t3lib/class.t3lib_parsehtml_proc.php->transformation"' .
+                    ' will be removed in TYPO3 v12. ',
+                    E_USER_DEPRECATED
+                );
                 $_procObj = GeneralUtility::makeInstance($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_parsehtml_proc.php']['transformation'][$cmd]);
                 $_procObj->pObj = $this;
                 $value = $_procObj->transform_rte($value, $this);
@@ -234,6 +231,11 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
         foreach ($modes as $cmd) {
             // Checking for user defined transformation:
             if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_parsehtml_proc.php']['transformation'][$cmd])) {
+                trigger_error(
+                    'The hook "t3lib/class.t3lib_parsehtml_proc.php->transformation"' .
+                    ' will be removed in TYPO3 v12. ',
+                    E_USER_DEPRECATED
+                );
                 $_procObj = GeneralUtility::makeInstance($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_parsehtml_proc.php']['transformation'][$cmd]);
                 $_procObj->pObj = $this;
                 $_procObj->transformationKey = $cmd;
@@ -268,39 +270,6 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
         return $value;
     }
 
-    /**********************************************
-     *
-     * Main function
-     *
-     **********************************************/
-    /**
-     * Transform value for RTE based on specConf in the direction specified by $direction (rte/db)
-     * This is the main function called from DataHandler and transfer data classes, but has been superseded
-     * by the methods
-     * - transformTextForRichTextEditor()
-     * - transformTextForPersistence()
-     * to avoid the $direction argument.
-     * Please use the new methods for TYPO3 v10+ - only code
-     *
-     * @param string $value Input value
-     * @param null $_ unused
-     * @param string $direction Direction of the transformation. Two keywords are allowed; "db" or "rte". If "db" it means the transformation will clean up content coming from the Rich Text Editor and goes into the database. The other direction, "rte", is of course when content is coming from database and must be transformed to fit the RTE.
-     * @param array $thisConfig Parsed TypoScript content configuring the RTE, probably coming from Page TSconfig.
-     * @return string Output value
-     * @deprecated will be removed in TYPO3 v11.0, use the transformText* methods instead.
-     */
-    public function RTE_transform($value, $_ = null, $direction = 'rte', $thisConfig = [])
-    {
-        trigger_error('RteHtmlParser->RTE_transform() will be removed in TYPO3 v11.0. Use the transformTextFor* methods in the same class instead', E_USER_DEPRECATED);
-        if ($direction === 'rte') {
-            return $this->transformTextForRichTextEditor($value, $thisConfig['proc.'] ?? []);
-        }
-        if ($direction === 'db') {
-            return $this->transformTextForPersistence($value, $thisConfig['proc.'] ?? []);
-        }
-        return $value;
-    }
-
     /**
      * Ensures what transformation modes should be executed, and that they are only executed once.
      *
@@ -310,7 +279,7 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
     protected function resolveAppliedTransformationModes(string $direction): array
     {
         // Setting modes / transformations to be called
-        if ((string)$this->procOptions['overruleMode'] !== '') {
+        if ((string)($this->procOptions['overruleMode'] ?? '') !== '') {
             $modes = GeneralUtility::trimExplode(',', $this->procOptions['overruleMode']);
         } else {
             $modes = [$this->procOptions['mode']];
@@ -447,21 +416,22 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
             } else {
                 // NON-block:
                 if (trim($blockSplit[$k]) !== '') {
-                    $blockSplit[$k] = preg_replace('#<([a-z]+)/>#', '<$1 />', $blockSplit[$k]);
+                    $string = $blockSplit[$k];
+                    $string = preg_replace('#<([a-z]+)/>#', '<$1 />', $string);
                     // Remove linebreaks preceding hr tags
-                    $blockSplit[$k] = preg_replace('/[' . LF . ']+<(hr)(\\s[^>\\/]*)?[[:space:]]*\\/?>/', '<$1$2/>', $blockSplit[$k]);
+                    $string = preg_replace('/[' . LF . ']+<(hr)(\\s[^>\\/]*)?[[:space:]]*\\/?>/', '<$1$2/>', $string) ?? '';
                     // Remove linebreaks following hr tags
-                    $blockSplit[$k] = preg_replace('/<(hr)(\\s[^>\\/]*)?[[:space:]]*\\/?>[' . LF . ']+/', '<$1$2/>', $blockSplit[$k]);
+                    $string = preg_replace('/<(hr)(\\s[^>\\/]*)?[[:space:]]*\\/?>[' . LF . ']+/', '<$1$2/>', $string) ?? '';
                     // Replace other linebreaks with space
-                    $blockSplit[$k] = preg_replace('/[' . LF . ']+/', ' ', $blockSplit[$k]);
+                    $string = preg_replace('/[' . LF . ']+/', ' ', $string);
                     // process allowed/removed tags
-                    $blockSplit[$k] = $this->HTMLcleaner(
-                        (string)$blockSplit[$k],
+                    $string = $this->HTMLcleaner(
+                        (string)$string,
                         $this->getKeepTags('db'),
                         $this->procOptions['HTMLparser_db.']['keepNonMatchedTags'] ?? '',
                         (int)($this->procOptions['HTMLparser_db.']['htmlSpecialChars'] ?? 0)
                     );
-                    $blockSplit[$k] = $this->divideIntoLines($blockSplit[$k]);
+                    $blockSplit[$k] = (string)$this->divideIntoLines($string);
                 } else {
                     unset($blockSplit[$k]);
                 }
@@ -503,6 +473,9 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
                     case 'aside':
                         $blockSplit[$k] = $tag . $this->TS_transform_rte($this->removeFirstAndLastTag($blockSplit[$k])) . '</' . $tagName . '>';
                         break;
+                }
+                if (!isset($blockSplit[$k + 1])) {
+                    $blockSplit[$k + 1] = '';
                 }
                 $blockSplit[$k + 1] = preg_replace('/^[ ]*' . LF . '/', '', $blockSplit[$k + 1]);
             } else {
@@ -590,10 +563,10 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
                             'allowedAttribs' => 'id,class,style,title,lang,xml:lang,dir,itemscope,itemtype,itemprop',
                             'fixAttrib' => [
                                 'class' => [
-                                    'removeIfFalse' => 1
-                                ]
+                                    'removeIfFalse' => 1,
+                                ],
                             ],
-                            'rmTagIfNoAttrib' => 1
+                            'rmTagIfNoAttrib' => 1,
                         ];
                         if (!empty($this->allowedClasses)) {
                             $keepTags['span']['fixAttrib']['class']['list'] = $this->allowedClasses;
@@ -701,8 +674,9 @@ class RteHtmlParser extends HtmlParser implements LoggerAwareInterface
                 // This was previously an option to disable called "dontConvAmpInNBSP_rte"
                 $parts[$k] = str_replace('&amp;nbsp;', '&nbsp;', $parts[$k]);
             }
-            // Wrapping the line in <p> tags if not already wrapped and does not contain an hr tag
-            if (!preg_match('/<(hr)(\\s[^>\\/]*)?[[:space:]]*\\/?>/i', $parts[$k])) {
+            $partFirstTagName = strtolower($this->getFirstTagName($parts[$k] ?? ''));
+            // Wrapping the line in <p> tags if not already wrapped and does not contain an hr tag and is not allowed outside of paragraphs.
+            if (!in_array($partFirstTagName, $this->allowedTagsOutsideOfParagraphs, true) && !preg_match('/<(hr)(\\s[^>\\/]*)?[[:space:]]*\\/?>/i', $partFirstTagName)) {
                 $testStr = strtolower(trim($parts[$k]));
                 if (strpos($testStr, '<div') !== 0 || substr($testStr, -6) !== '</div>') {
                     if (strpos($testStr, '<p') !== 0 || substr($testStr, -4) !== '</p>') {

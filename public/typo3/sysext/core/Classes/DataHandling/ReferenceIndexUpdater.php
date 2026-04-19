@@ -18,6 +18,7 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Core\DataHandling;
 
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\ReferenceIndex;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -82,15 +83,15 @@ class ReferenceIndexUpdater
     /**
      * Find reference index rows pointing to given table/uid combination and register them for update. Important in
      * delete and publish scenarios where a child is deleted to make sure any references to this child are dropped, too.
-     * In publish scenarios reference index may exist for a non live workspace, but should be updated for live workspace.
+     * In publish scenarios reference index may exist for a non-live workspace, but should be updated for live workspace.
      * The optional $targetWorkspace argument is used for this.
      *
      * @param string $table Table name, used as ref_table
      * @param int $uid Record uid, used as ref_uid
      * @param int $workspace The workspace given record lives in
-     * @param int $targetWorkspace The target workspace the record has been swapped to
+     * @param int|null $targetWorkspace The target workspace the record has been swapped to
      */
-    public function registerUpdateForReferencesToItem(string $table, int $uid, int $workspace, int $targetWorkspace = null): void
+    public function registerUpdateForReferencesToItem(string $table, int $uid, int $workspace, ?int $targetWorkspace = null): void
     {
         if ($workspace && !BackendUtility::isTableWorkspaceEnabled($table)) {
             // If a user is in some workspace and changes relations of not workspace aware
@@ -106,7 +107,7 @@ class ReferenceIndexUpdater
         }
         $recordAndTargetWorkspace = [
             'uid' => $uid,
-            'targetWorkspace' => $targetWorkspace
+            'targetWorkspace' => $targetWorkspace,
         ];
         if (!in_array($recordAndTargetWorkspace, $this->updateRegistryToItem[$workspace][$table], true)) {
             $this->updateRegistryToItem[$workspace][$table][] = $recordAndTargetWorkspace;
@@ -154,13 +155,12 @@ class ReferenceIndexUpdater
                         ->from('sys_refindex')
                         ->where(
                             $queryBuilder->expr()->eq('ref_table', $queryBuilder->createNamedParameter($table)),
-                            $queryBuilder->expr()->eq('ref_uid', $queryBuilder->createNamedParameter($item['uid'], \PDO::PARAM_INT)),
-                            $queryBuilder->expr()->eq('deleted', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)),
-                            $queryBuilder->expr()->eq('workspace', $queryBuilder->createNamedParameter($workspace, \PDO::PARAM_INT))
+                            $queryBuilder->expr()->eq('ref_uid', $queryBuilder->createNamedParameter($item['uid'], Connection::PARAM_INT)),
+                            $queryBuilder->expr()->eq('workspace', $queryBuilder->createNamedParameter($workspace, Connection::PARAM_INT))
                         )
-                        ->execute();
-                    while ($row = $statement->fetch()) {
-                        $this->registerForUpdate($row['tablename'], (int)$row['recuid'], $item['targetWorkspace']);
+                        ->executeQuery();
+                    while ($row = $statement->fetchAssociative()) {
+                        $this->registerForUpdate($row['tablename'], (int)$row['recuid'], (int)$item['targetWorkspace']);
                     }
                 }
             }
@@ -177,19 +177,19 @@ class ReferenceIndexUpdater
                     $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('sys_refindex');
                     $queryBuilder->delete('sys_refindex')
                         ->where(
-                            $queryBuilder->expr()->eq('workspace', $queryBuilder->createNamedParameter($workspace, \PDO::PARAM_INT)),
+                            $queryBuilder->expr()->eq('workspace', $queryBuilder->createNamedParameter($workspace, Connection::PARAM_INT)),
                             $queryBuilder->expr()->orX(
                                 $queryBuilder->expr()->andX(
                                     $queryBuilder->expr()->eq('tablename', $queryBuilder->createNamedParameter($table)),
-                                    $queryBuilder->expr()->eq('recuid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT))
+                                    $queryBuilder->expr()->eq('recuid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT))
                                 ),
                                 $queryBuilder->expr()->andX(
                                     $queryBuilder->expr()->eq('ref_table', $queryBuilder->createNamedParameter($table)),
-                                    $queryBuilder->expr()->eq('ref_uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT))
+                                    $queryBuilder->expr()->eq('ref_uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT))
                                 )
                             )
                         )
-                        ->execute();
+                        ->executeStatement();
                 }
             }
         }
@@ -197,7 +197,6 @@ class ReferenceIndexUpdater
 
         // Perform reference index updates
         $referenceIndex = GeneralUtility::makeInstance(ReferenceIndex::class);
-        $referenceIndex->enableRuntimeCache();
         foreach ($this->updateRegistry as $workspace => $tableArray) {
             $referenceIndex->setWorkspaceId($workspace);
             foreach ($tableArray as $table => $uidArray) {

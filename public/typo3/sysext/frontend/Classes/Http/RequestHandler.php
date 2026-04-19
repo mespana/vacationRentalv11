@@ -22,12 +22,14 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use TYPO3\CMS\Core\Core\Environment;
-use TYPO3\CMS\Core\Http\NullResponse;
+use TYPO3\CMS\Core\EventDispatcher\ListenerProvider;
 use TYPO3\CMS\Core\Http\Response;
 use TYPO3\CMS\Core\Information\Typo3Information;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Localization\LanguageServiceFactory;
 use TYPO3\CMS\Core\Page\AssetCollector;
 use TYPO3\CMS\Core\Page\PageRenderer;
+use TYPO3\CMS\Core\Resource\Event\GeneratePublicUrlForResourceEvent;
 use TYPO3\CMS\Core\Resource\Exception;
 use TYPO3\CMS\Core\Site\Entity\SiteLanguage;
 use TYPO3\CMS\Core\TimeTracker\TimeTracker;
@@ -39,6 +41,7 @@ use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
 use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
 use TYPO3\CMS\Frontend\Event\ModifyHrefLangTagsEvent;
 use TYPO3\CMS\Frontend\Resource\FilePathSanitizer;
+use TYPO3\CMS\Frontend\Resource\PublicUrlPrefixer;
 
 /**
  * This is the main entry point of the TypoScript driven standard front-end.
@@ -63,20 +66,18 @@ use TYPO3\CMS\Frontend\Resource\FilePathSanitizer;
  */
 class RequestHandler implements RequestHandlerInterface
 {
-    /**
-     * Instance of the timetracker
-     * @var TimeTracker
-     */
-    protected $timeTracker;
+    protected TimeTracker $timeTracker;
 
-    /**
-     * @var EventDispatcherInterface
-     */
-    protected $eventDispatcher;
+    protected EventDispatcherInterface $eventDispatcher;
 
-    public function __construct(EventDispatcherInterface $eventDispatcher)
-    {
+    private ListenerProvider $listenerProvider;
+
+    public function __construct(
+        EventDispatcherInterface $eventDispatcher,
+        ListenerProvider $listenerProvider
+    ) {
         $this->eventDispatcher = $eventDispatcher;
+        $this->listenerProvider = $listenerProvider;
     }
 
     /**
@@ -126,6 +127,13 @@ class RequestHandler implements RequestHandlerInterface
             $controller->generatePage_preProcessing();
             $controller->preparePageContentGeneration($request);
 
+            // Make sure all FAL resources are prefixed with absPrefPrefix
+            $this->listenerProvider->addListener(
+                GeneratePublicUrlForResourceEvent::class,
+                PublicUrlPrefixer::class,
+                'prefixWithAbsRefPrefix'
+            );
+
             // Content generation
             $this->timeTracker->incStackPointer();
             $this->timeTracker->push($controller->sPre, 'PAGE');
@@ -145,41 +153,25 @@ class RequestHandler implements RequestHandlerInterface
             if (!$controller->isGeneratePage()) {
                 // When page was generated, this was already called. Avoid calling this twice.
                 $controller->preparePageContentGeneration($request);
+
+                // Make sure all FAL resources are prefixed with absPrefPrefix
+                $this->listenerProvider->addListener(
+                    GeneratePublicUrlForResourceEvent::class,
+                    PublicUrlPrefixer::class,
+                    'prefixWithAbsRefPrefix'
+                );
             }
             $this->timeTracker->push('Non-cached objects');
-            $controller->INTincScript();
+            $controller->INTincScript($request);
             $this->timeTracker->pull();
         }
 
-        // Create a Response object when sending content
+        // Create a default Response object and add headers and body to it
         $response = new Response();
-
-        // Output content
-        // The if() condition can be removed in TYPO3 v11, which means that TYPO3 will not return a NullResponse
-        // by default anymore, which it hasn't done without any extensions anyway already.
-        $isOutputting = $controller->isOutputting(true);
-        if ($isOutputting) {
-            $this->timeTracker->push('Print Content');
-            $response = $controller->applyHttpHeadersToResponse($response);
-            $controller->processContentForOutput(true);
-            $this->timeTracker->pull();
-        }
-
-        // Hook for "end-of-frontend"
-        $_params = ['pObj' => &$controller];
-        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['hook_eofe'])) {
-            trigger_error('The hook $TYPO3_CONF_VARS[SC_OPTIONS][tslib/class.tslib_fe.php][hook_eofe] will be removed in TYPO3 v11.0. The same functionality can be achieved by using a PSR-15 middleware.', E_USER_DEPRECATED);
-        }
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_fe.php']['hook_eofe'] ?? [] as $_funcRef) {
-            GeneralUtility::callUserFunction($_funcRef, $_params, $controller);
-        }
+        $response = $controller->applyHttpHeadersToResponse($response);
         $this->displayPreviewInfoMessage($controller);
-
-        if ($isOutputting) {
-            $response->getBody()->write($controller->content);
-            return $response;
-        }
-        return new NullResponse();
+        $response->getBody()->write($controller->content);
+        return $response;
     }
 
     /**
@@ -212,7 +204,7 @@ class RequestHandler implements RequestHandlerInterface
             // @todo: serialize $assetCollector->getState() in TYPO3 v11
             $controller->config['INTincScript_ext']['assetCollector'] = serialize(GeneralUtility::makeInstance(AssetCollector::class));
             // Render complete page, keep placeholders for JavaScript and CSS
-            return $pageRenderer->renderPageWithUncachedObjects($controller->config['INTincScript_ext']['divKey']);
+            return $pageRenderer->renderPageWithUncachedObjects($controller->config['INTincScript_ext']['divKey'] ?? '');
         }
         // Render complete page
         return $pageRenderer->render();
@@ -257,7 +249,7 @@ class RequestHandler implements RequestHandlerInterface
         }
         if ($controller->config['config']['pageRendererTemplateFile'] ?? false) {
             try {
-                $file = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($controller->config['config']['pageRendererTemplateFile']);
+                $file = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($controller->config['config']['pageRendererTemplateFile'], true);
                 $pageRenderer->setTemplateFile($file);
             } catch (Exception $e) {
                 // do nothing
@@ -363,7 +355,7 @@ class RequestHandler implements RequestHandlerInterface
         if ($controller->xhtmlVersion || $doctype === 'html5' && $xmlDocument) {
             // We add this to HTML5 to achieve a slightly better backwards compatibility
             $htmlTagAttributes['xmlns'] = 'http://www.w3.org/1999/xhtml';
-            if (is_array($controller->config['config']['namespaces.'])) {
+            if (is_array($controller->config['config']['namespaces.'] ?? null)) {
                 foreach ($controller->config['config']['namespaces.'] as $prefix => $uri) {
                     // $uri gets htmlspecialchared later
                     $htmlTagAttributes['xmlns:' . htmlspecialchars($prefix)] = $uri;
@@ -414,15 +406,11 @@ class RequestHandler implements RequestHandlerInterface
             $stylesFromPlugins = '';
             foreach ($controller->tmpl->setup['plugin.'] as $key => $iCSScode) {
                 if (is_array($iCSScode)) {
-                    if ($iCSScode['_CSS_DEFAULT_STYLE'] && empty($controller->config['config']['removeDefaultCss'])) {
-                        if (isset($iCSScode['_CSS_DEFAULT_STYLE.'])) {
-                            $cssDefaultStyle = $controller->cObj->stdWrap($iCSScode['_CSS_DEFAULT_STYLE'], $iCSScode['_CSS_DEFAULT_STYLE.']);
-                        } else {
-                            $cssDefaultStyle = $iCSScode['_CSS_DEFAULT_STYLE'];
-                        }
+                    if (($iCSScode['_CSS_DEFAULT_STYLE'] ?? false) && empty($controller->config['config']['removeDefaultCss'])) {
+                        $cssDefaultStyle = $controller->cObj->stdWrapValue('_CSS_DEFAULT_STYLE', $iCSScode ?? []);
                         $stylesFromPlugins .= '/* default styles for extension "' . substr($key, 0, -1) . '" */' . LF . $cssDefaultStyle . LF;
                     }
-                    if ($iCSScode['_CSS_PAGE_STYLE'] && empty($controller->config['config']['removePageCss'])) {
+                    if (($iCSScode['_CSS_PAGE_STYLE'] ?? false) && empty($controller->config['config']['removePageCss'])) {
                         $cssPageStyle = implode(LF, $iCSScode['_CSS_PAGE_STYLE']);
                         if (isset($iCSScode['_CSS_PAGE_STYLE.'])) {
                             $cssPageStyle = $controller->cObj->stdWrap($cssPageStyle, $iCSScode['_CSS_PAGE_STYLE.']);
@@ -446,35 +434,37 @@ class RequestHandler implements RequestHandlerInterface
                     if (isset($cssFileConfig['if.']) && !$controller->cObj->checkIf($cssFileConfig['if.'])) {
                         continue;
                     }
-                    if ($cssFileConfig['external']) {
+                    if ($cssFileConfig['external'] ?? false) {
                         $ss = $CSSfile;
                     } else {
                         try {
-                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($CSSfile);
+                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($CSSfile, true);
                         } catch (Exception $e) {
                             $ss = null;
                         }
                     }
                     if ($ss) {
-                        if ($cssFileConfig['import']) {
-                            if (!$cssFileConfig['external'] && $ss[0] !== '/') {
+                        if ($cssFileConfig['import'] ?? false) {
+                            // @deprecated will be removed in TYPO3 v12.0.
+                            if (!($cssFileConfig['external'] ?? false) && $ss[0] !== '/') {
                                 // To fix MSIE 6 that cannot handle these as relative paths (according to Ben v Ende)
                                 $ss = GeneralUtility::dirname(GeneralUtility::getIndpEnv('SCRIPT_NAME')) . '/' . $ss;
                             }
+                            trigger_error('Using @import via "page.includeCSS.my-identifier.import = 1" within TypoScript will be removed in TYPO3 v12.0.', E_USER_DEPRECATED);
                             $cssMedia = !empty($cssFileConfig['media']) ? ' ' . htmlspecialchars($cssFileConfig['media']) : '';
-                            $pageRenderer->addCssInlineBlock('import_' . $key, '@import url("' . htmlspecialchars($ss) . '")' . $cssMedia . ';', empty($cssFileConfig['disableCompression']), (bool)$cssFileConfig['forceOnTop']);
+                            $pageRenderer->addCssInlineBlock('import_' . $key, '@import url("' . htmlspecialchars($ss) . '")' . $cssMedia . ';', empty($cssFileConfig['disableCompression']), (bool)($cssFileConfig['forceOnTop'] ?? false));
                         } else {
                             $pageRenderer->addCssFile(
                                 $ss,
-                                $cssFileConfig['alternate'] ? 'alternate stylesheet' : 'stylesheet',
-                                $cssFileConfig['media'] ?: 'all',
-                                $cssFileConfig['title'] ?: '',
-                                $cssFileConfig['external']  || (bool)$cssFileConfig['inline'] ? false : empty($cssFileConfig['disableCompression']),
-                                (bool)$cssFileConfig['forceOnTop'],
-                                $cssFileConfig['allWrap'],
-                                (bool)$cssFileConfig['excludeFromConcatenation'] || (bool)$cssFileConfig['inline'],
-                                $cssFileConfig['allWrap.']['splitChar'],
-                                $cssFileConfig['inline']
+                                ($cssFileConfig['alternate'] ?? false) ? 'alternate stylesheet' : 'stylesheet',
+                                ($cssFileConfig['media'] ?? false) ?: 'all',
+                                ($cssFileConfig['title'] ?? false) ?: '',
+                                empty($cssFileConfig['external']) && empty($cssFileConfig['inline']) && empty($cssFileConfig['disableCompression']),
+                                (bool)($cssFileConfig['forceOnTop'] ?? false),
+                                $cssFileConfig['allWrap'] ?? '',
+                                ($cssFileConfig['excludeFromConcatenation'] ?? false) || ($cssFileConfig['inline'] ?? false),
+                                $cssFileConfig['allWrap.']['splitChar'] ?? '|',
+                                (bool)($cssFileConfig['inline'] ?? false)
                             );
                             unset($cssFileConfig);
                         }
@@ -489,35 +479,37 @@ class RequestHandler implements RequestHandlerInterface
                     if (isset($cssFileConfig['if.']) && !$controller->cObj->checkIf($cssFileConfig['if.'])) {
                         continue;
                     }
-                    if ($cssFileConfig['external']) {
+                    if ($cssFileConfig['external'] ?? false) {
                         $ss = $CSSfile;
                     } else {
                         try {
-                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($CSSfile);
+                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($CSSfile, true);
                         } catch (Exception $e) {
                             $ss = null;
                         }
                     }
                     if ($ss) {
-                        if ($cssFileConfig['import']) {
-                            if (!$cssFileConfig['external'] && $ss[0] !== '/') {
+                        if ($cssFileConfig['import'] ?? false) {
+                            // @deprecated will be removed in TYPO3 v12.0.
+                            if (!($cssFileConfig['external'] ?? false) && $ss[0] !== '/') {
                                 // To fix MSIE 6 that cannot handle these as relative paths (according to Ben v Ende)
                                 $ss = GeneralUtility::dirname(GeneralUtility::getIndpEnv('SCRIPT_NAME')) . '/' . $ss;
                             }
+                            trigger_error('Using @import via "page.includeCSSLibs.my-identifier.import = 1" within TypoScript will be removed in TYPO3 v12.0.', E_USER_DEPRECATED);
                             $cssMedia = !empty($cssFileConfig['media']) ? ' ' . htmlspecialchars($cssFileConfig['media']) : '';
-                            $pageRenderer->addCssInlineBlock('import_' . $key, '@import url("' . htmlspecialchars($ss) . '")' . $cssMedia . ';', empty($cssFileConfig['disableCompression']), (bool)$cssFileConfig['forceOnTop']);
+                            $pageRenderer->addCssInlineBlock('import_' . $key, '@import url("' . htmlspecialchars($ss) . '")' . $cssMedia . ';', empty($cssFileConfig['disableCompression']), (bool)($cssFileConfig['forceOnTop'] ?? false));
                         } else {
                             $pageRenderer->addCssLibrary(
                                 $ss,
-                                $cssFileConfig['alternate'] ? 'alternate stylesheet' : 'stylesheet',
-                                $cssFileConfig['media'] ?: 'all',
-                                $cssFileConfig['title'] ?: '',
-                                $cssFileConfig['external'] || (bool)$cssFileConfig['inline'] ? false : empty($cssFileConfig['disableCompression']),
-                                (bool)$cssFileConfig['forceOnTop'],
-                                $cssFileConfig['allWrap'],
-                                (bool)$cssFileConfig['excludeFromConcatenation'] || (bool)$cssFileConfig['inline'],
-                                $cssFileConfig['allWrap.']['splitChar'],
-                                $cssFileConfig['inline']
+                                ($cssFileConfig['alternate'] ?? false) ? 'alternate stylesheet' : 'stylesheet',
+                                ($cssFileConfig['media'] ?? false) ?: 'all',
+                                ($cssFileConfig['title'] ?? false) ?: '',
+                                empty($cssFileConfig['external']) && empty($cssFileConfig['inline']) && empty($cssFileConfig['disableCompression']),
+                                (bool)($cssFileConfig['forceOnTop'] ?? false),
+                                $cssFileConfig['allWrap'] ?? '',
+                                ($cssFileConfig['excludeFromConcatenation'] ?? false) || ($cssFileConfig['inline'] ?? false),
+                                $cssFileConfig['allWrap.']['splitChar'] ?? '|',
+                                (bool)($cssFileConfig['inline'] ?? false)
                             );
                             unset($cssFileConfig);
                         }
@@ -539,11 +531,11 @@ class RequestHandler implements RequestHandlerInterface
                     if (isset($controller->pSetup['includeJSLibs.'][$key . '.']['if.']) && !$controller->cObj->checkIf($controller->pSetup['includeJSLibs.'][$key . '.']['if.'])) {
                         continue;
                     }
-                    if ($controller->pSetup['includeJSLibs.'][$key . '.']['external']) {
+                    if ($controller->pSetup['includeJSLibs.'][$key . '.']['external'] ?? false) {
                         $ss = $JSfile;
                     } else {
                         try {
-                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($JSfile);
+                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($JSfile, true);
                         } catch (Exception $e) {
                             $ss = null;
                         }
@@ -551,24 +543,24 @@ class RequestHandler implements RequestHandlerInterface
                     if ($ss) {
                         $jsFileConfig = &$controller->pSetup['includeJSLibs.'][$key . '.'];
                         $type = $jsFileConfig['type'] ?? $defaultTypeAttributeForJavaScript;
-                        $crossOrigin = $jsFileConfig['crossorigin'];
-                        if (!$crossOrigin && $jsFileConfig['integrity'] && $jsFileConfig['external']) {
+                        $crossOrigin = (string)($jsFileConfig['crossorigin'] ?? '');
+                        if ($crossOrigin === '' && ($jsFileConfig['integrity'] ?? false) && ($jsFileConfig['external'] ?? false)) {
                             $crossOrigin = 'anonymous';
                         }
                         $pageRenderer->addJsLibrary(
                             $key,
                             $ss,
                             $type,
-                            $jsFileConfig['external'] ? false : empty($jsFileConfig['disableCompression']),
-                            (bool)$jsFileConfig['forceOnTop'],
-                            $jsFileConfig['allWrap'],
-                            (bool)$jsFileConfig['excludeFromConcatenation'],
-                            $jsFileConfig['allWrap.']['splitChar'],
-                            (bool)$jsFileConfig['async'],
-                            $jsFileConfig['integrity'],
-                            (bool)$jsFileConfig['defer'],
+                            empty($jsFileConfig['external']) && empty($jsFileConfig['disableCompression']),
+                            (bool)($jsFileConfig['forceOnTop'] ?? false),
+                            $jsFileConfig['allWrap'] ?? '',
+                            (bool)($jsFileConfig['excludeFromConcatenation'] ?? false),
+                            $jsFileConfig['allWrap.']['splitChar'] ?? '|',
+                            (bool)($jsFileConfig['async'] ?? false),
+                            $jsFileConfig['integrity'] ?? '',
+                            (bool)($jsFileConfig['defer'] ?? false),
                             $crossOrigin,
-                            (bool)$jsFileConfig['nomodule']
+                            (bool)($jsFileConfig['nomodule'] ?? false)
                         );
                         unset($jsFileConfig);
                     }
@@ -581,11 +573,11 @@ class RequestHandler implements RequestHandlerInterface
                     if (isset($controller->pSetup['includeJSFooterlibs.'][$key . '.']['if.']) && !$controller->cObj->checkIf($controller->pSetup['includeJSFooterlibs.'][$key . '.']['if.'])) {
                         continue;
                     }
-                    if ($controller->pSetup['includeJSFooterlibs.'][$key . '.']['external']) {
+                    if ($controller->pSetup['includeJSFooterlibs.'][$key . '.']['external'] ?? false) {
                         $ss = $JSfile;
                     } else {
                         try {
-                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($JSfile);
+                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($JSfile, true);
                         } catch (Exception $e) {
                             $ss = null;
                         }
@@ -593,24 +585,24 @@ class RequestHandler implements RequestHandlerInterface
                     if ($ss) {
                         $jsFileConfig = &$controller->pSetup['includeJSFooterlibs.'][$key . '.'];
                         $type = $jsFileConfig['type'] ?? $defaultTypeAttributeForJavaScript;
-                        $crossorigin = $jsFileConfig['crossorigin'];
-                        if (!$crossorigin && $jsFileConfig['integrity'] && $jsFileConfig['external']) {
-                            $crossorigin = 'anonymous';
+                        $crossOrigin = (string)($jsFileConfig['crossorigin'] ?? '');
+                        if ($crossOrigin === '' && ($jsFileConfig['integrity'] ?? false) && ($jsFileConfig['external'] ?? false)) {
+                            $crossOrigin = 'anonymous';
                         }
                         $pageRenderer->addJsFooterLibrary(
                             $key,
                             $ss,
                             $type,
-                            $jsFileConfig['external'] ? false : empty($jsFileConfig['disableCompression']),
-                            (bool)$jsFileConfig['forceOnTop'],
-                            $jsFileConfig['allWrap'],
-                            (bool)$jsFileConfig['excludeFromConcatenation'],
-                            $jsFileConfig['allWrap.']['splitChar'],
-                            (bool)$jsFileConfig['async'],
-                            $jsFileConfig['integrity'],
-                            (bool)$jsFileConfig['defer'],
-                            $crossorigin,
-                            (bool)$jsFileConfig['nomodule']
+                            empty($jsFileConfig['external']) && empty($jsFileConfig['disableCompression']),
+                            (bool)($jsFileConfig['forceOnTop'] ?? false),
+                            $jsFileConfig['allWrap'] ?? '',
+                            (bool)($jsFileConfig['excludeFromConcatenation'] ?? false),
+                            $jsFileConfig['allWrap.']['splitChar'] ?? '|',
+                            (bool)($jsFileConfig['async'] ?? false),
+                            $jsFileConfig['integrity'] ?? '',
+                            (bool)($jsFileConfig['defer'] ?? false),
+                            $crossOrigin,
+                            (bool)($jsFileConfig['nomodule'] ?? false)
                         );
                         unset($jsFileConfig);
                     }
@@ -624,11 +616,11 @@ class RequestHandler implements RequestHandlerInterface
                     if (isset($controller->pSetup['includeJS.'][$key . '.']['if.']) && !$controller->cObj->checkIf($controller->pSetup['includeJS.'][$key . '.']['if.'])) {
                         continue;
                     }
-                    if ($controller->pSetup['includeJS.'][$key . '.']['external']) {
+                    if ($controller->pSetup['includeJS.'][$key . '.']['external'] ?? false) {
                         $ss = $JSfile;
                     } else {
                         try {
-                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($JSfile);
+                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($JSfile, true);
                         } catch (Exception $e) {
                             $ss = null;
                         }
@@ -636,23 +628,23 @@ class RequestHandler implements RequestHandlerInterface
                     if ($ss) {
                         $jsConfig = &$controller->pSetup['includeJS.'][$key . '.'];
                         $type = $jsConfig['type'] ?? $defaultTypeAttributeForJavaScript;
-                        $crossorigin = $jsConfig['crossorigin'];
-                        if (!$crossorigin && $jsConfig['integrity'] && $jsConfig['external']) {
-                            $crossorigin = 'anonymous';
+                        $crossOrigin = (string)($jsConfig['crossorigin'] ?? '');
+                        if ($crossOrigin === '' && ($jsConfig['integrity'] ?? false) && ($jsConfig['external'] ?? false)) {
+                            $crossOrigin = 'anonymous';
                         }
                         $pageRenderer->addJsFile(
                             $ss,
                             $type,
-                            $jsConfig['external'] ? false : empty($jsConfig['disableCompression']),
-                            (bool)$jsConfig['forceOnTop'],
-                            $jsConfig['allWrap'],
-                            (bool)$jsConfig['excludeFromConcatenation'],
-                            $jsConfig['allWrap.']['splitChar'],
-                            (bool)$jsConfig['async'],
-                            $jsConfig['integrity'],
-                            (bool)$jsConfig['defer'],
-                            $crossorigin,
-                            (bool)$jsConfig['nomodule']
+                            empty($jsConfig['external']) && empty($jsConfig['disableCompression']),
+                            (bool)($jsConfig['forceOnTop'] ?? false),
+                            $jsConfig['allWrap'] ?? '',
+                            (bool)($jsConfig['excludeFromConcatenation'] ?? false),
+                            $jsConfig['allWrap.']['splitChar'] ?? '|',
+                            (bool)($jsConfig['async'] ?? false),
+                            $jsConfig['integrity'] ?? '',
+                            (bool)($jsConfig['defer'] ?? false),
+                            $crossOrigin,
+                            (bool)($jsConfig['nomodule'] ?? false)
                         );
                         unset($jsConfig);
                     }
@@ -665,11 +657,11 @@ class RequestHandler implements RequestHandlerInterface
                     if (isset($controller->pSetup['includeJSFooter.'][$key . '.']['if.']) && !$controller->cObj->checkIf($controller->pSetup['includeJSFooter.'][$key . '.']['if.'])) {
                         continue;
                     }
-                    if ($controller->pSetup['includeJSFooter.'][$key . '.']['external']) {
+                    if ($controller->pSetup['includeJSFooter.'][$key . '.']['external'] ?? false) {
                         $ss = $JSfile;
                     } else {
                         try {
-                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($JSfile);
+                            $ss = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($JSfile, true);
                         } catch (Exception $e) {
                             $ss = null;
                         }
@@ -677,23 +669,23 @@ class RequestHandler implements RequestHandlerInterface
                     if ($ss) {
                         $jsConfig = &$controller->pSetup['includeJSFooter.'][$key . '.'];
                         $type = $jsConfig['type'] ?? $defaultTypeAttributeForJavaScript;
-                        $crossorigin = $jsConfig['crossorigin'];
-                        if (!$crossorigin && $jsConfig['integrity'] && $jsConfig['external']) {
-                            $crossorigin = 'anonymous';
+                        $crossOrigin = (string)($jsConfig['crossorigin'] ?? '');
+                        if ($crossOrigin === '' && ($jsConfig['integrity'] ?? false) && ($jsConfig['external'] ?? false)) {
+                            $crossOrigin = 'anonymous';
                         }
                         $pageRenderer->addJsFooterFile(
                             $ss,
                             $type,
-                            $jsConfig['external'] ? false : empty($jsConfig['disableCompression']),
-                            (bool)$jsConfig['forceOnTop'],
-                            $jsConfig['allWrap'],
-                            (bool)$jsConfig['excludeFromConcatenation'],
-                            $jsConfig['allWrap.']['splitChar'],
-                            (bool)$jsConfig['async'],
-                            $jsConfig['integrity'],
-                            (bool)$jsConfig['defer'],
-                            $crossorigin,
-                            (bool)$jsConfig['nomodule']
+                            empty($jsConfig['external']) && empty($jsConfig['disableCompression']),
+                            (bool)($jsConfig['forceOnTop'] ?? false),
+                            $jsConfig['allWrap'] ?? '',
+                            (bool)($jsConfig['excludeFromConcatenation'] ?? false),
+                            $jsConfig['allWrap.']['splitChar'] ?? '|',
+                            (bool)($jsConfig['async'] ?? false),
+                            $jsConfig['integrity'] ?? '',
+                            (bool)($jsConfig['defer'] ?? false),
+                            $crossOrigin,
+                            (bool)($jsConfig['nomodule'] ?? false)
                         );
                         unset($jsConfig);
                     }
@@ -723,96 +715,29 @@ class RequestHandler implements RequestHandlerInterface
             $controller->cObj
         );
 
-        $controller->INTincScript_loadJSCode();
-        $scriptJsCode = '';
-
-        if ($controller->spamProtectEmailAddresses && $controller->spamProtectEmailAddresses !== 'ascii') {
-            $scriptJsCode = '
-			/* decrypt helper function */
-		function decryptCharcode(n,start,end,offset) {
-			n = n + offset;
-			if (offset > 0 && n > end) {
-				n = start + (n - end - 1);
-			} else if (offset < 0 && n < start) {
-				n = end - (start - n - 1);
-			}
-			return String.fromCharCode(n);
-		}
-			/* decrypt string */
-		function decryptString(enc,offset) {
-			var dec = "";
-			var len = enc.length;
-			for(var i=0; i < len; i++) {
-				var n = enc.charCodeAt(i);
-				if (n >= 0x2B && n <= 0x3A) {
-					dec += decryptCharcode(n,0x2B,0x3A,offset);	/* 0-9 . , - + / : */
-				} else if (n >= 0x40 && n <= 0x5A) {
-					dec += decryptCharcode(n,0x40,0x5A,offset);	/* A-Z @ */
-				} else if (n >= 0x61 && n <= 0x7A) {
-					dec += decryptCharcode(n,0x61,0x7A,offset);	/* a-z */
-				} else {
-					dec += enc.charAt(i);
-				}
-			}
-			return dec;
-		}
-			/* decrypt spam-protected emails */
-		function linkTo_UnCryptMailto(s) {
-			location.href = decryptString(s,' . $controller->spamProtectEmailAddresses * -1 . ');
-		}
-		';
-        }
-        // Add inline JS
-        $inlineJS = '';
-        // defined in php
-        if (is_array($controller->inlineJS)) {
-            foreach ($controller->inlineJS as $key => $val) {
-                if (!is_array($val)) {
-                    $inlineJS .= LF . $val . LF;
-                }
-            }
-        }
-        // defined in TS with page.inlineJS
         // Javascript inline code
-        $inline = $controller->cObj->cObjGet($controller->pSetup['jsInline.'] ?? null, 'jsInline.');
-        if ($inline) {
-            $inlineJS .= LF . $inline . LF;
-        }
+        $inlineJS = implode(
+            LF,
+            $controller->cObj->cObjGetSeparated(
+                $controller->pSetup['jsInline.'] ?? null,
+                'jsInline.'
+            )
+        );
         // Javascript inline code for Footer
-        $inlineFooterJs = $controller->cObj->cObjGet($controller->pSetup['jsFooterInline.'] ?? null, 'jsFooterInline.');
-        // Should minify?
-        if ($controller->config['config']['compressJs'] ?? false) {
-            $pageRenderer->enableCompressJavascript();
-            $minifyErrorScript = ($minifyErrorInline = '');
-            $scriptJsCode = GeneralUtility::minifyJavaScript($scriptJsCode, $minifyErrorScript);
-            if ($minifyErrorScript) {
-                $this->timeTracker->setTSlogMessage($minifyErrorScript, 3);
-            }
-            if ($inlineJS) {
-                $inlineJS = GeneralUtility::minifyJavaScript($inlineJS, $minifyErrorInline);
-                if ($minifyErrorInline) {
-                    $this->timeTracker->setTSlogMessage($minifyErrorInline, 3);
-                }
-            }
-            if ($inlineFooterJs) {
-                $inlineFooterJs = GeneralUtility::minifyJavaScript($inlineFooterJs, $minifyErrorInline);
-                if ($minifyErrorInline) {
-                    $this->timeTracker->setTSlogMessage($minifyErrorInline, 3);
-                }
-            }
-        }
-        if (!isset($controller->config['config']['removeDefaultJS']) || !$controller->config['config']['removeDefaultJS']) {
-            // include default and inlineJS
-            if ($scriptJsCode) {
-                $pageRenderer->addJsInlineCode('_scriptCode', $scriptJsCode, $controller->config['config']['compressJs']);
-            }
-            if ($inlineJS) {
-                $pageRenderer->addJsInlineCode('TS_inlineJS', $inlineJS, $controller->config['config']['compressJs']);
-            }
-            if ($inlineFooterJs) {
-                $pageRenderer->addJsFooterInlineCode('TS_inlineFooter', $inlineFooterJs, $controller->config['config']['compressJs']);
-            }
-        } elseif ($controller->config['config']['removeDefaultJS'] === 'external') {
+        $inlineFooterJs = implode(
+            LF,
+            $controller->cObj->cObjGetSeparated(
+                $controller->pSetup['jsFooterInline.'] ?? null,
+                'jsFooterInline.'
+            )
+        );
+        $compressJs = (bool)($controller->config['config']['compressJs'] ?? false);
+
+        // Needs to be called after call cObjGet() calls in order to get all headerData and footerData and replacements
+        // see #100216
+        $controller->INTincScript_loadJSCode();
+
+        if (($controller->config['config']['removeDefaultJS'] ?? '') === 'external') {
             /*
              * This keeps inlineJS from *_INT Objects from being moved to external files.
              * At this point in frontend rendering *_INT Objects only have placeholders instead
@@ -825,26 +750,26 @@ class RequestHandler implements RequestHandlerInterface
             $inlineJSint = '';
             $this->stripIntObjectPlaceholder($inlineJS, $inlineJSint);
             if ($inlineJSint) {
-                $pageRenderer->addJsInlineCode('TS_inlineJSint', $inlineJSint, $controller->config['config']['compressJs']);
+                $pageRenderer->addJsInlineCode('TS_inlineJSint', $inlineJSint, $compressJs);
             }
-            if (trim($scriptJsCode . $inlineJS)) {
-                $pageRenderer->addJsFile(GeneralUtility::writeJavaScriptContentToTemporaryFile($scriptJsCode . $inlineJS), $defaultTypeAttributeForJavaScript, $controller->config['config']['compressJs']);
+            if (trim($inlineJS)) {
+                $pageRenderer->addJsFile(GeneralUtility::writeJavaScriptContentToTemporaryFile($inlineJS), $defaultTypeAttributeForJavaScript, $compressJs);
             }
             if ($inlineFooterJs) {
                 $inlineFooterJSint = '';
                 $this->stripIntObjectPlaceholder($inlineFooterJs, $inlineFooterJSint);
                 if ($inlineFooterJSint) {
-                    $pageRenderer->addJsFooterInlineCode('TS_inlineFooterJSint', $inlineFooterJSint, $controller->config['config']['compressJs']);
+                    $pageRenderer->addJsFooterInlineCode('TS_inlineFooterJSint', $inlineFooterJSint, $compressJs);
                 }
-                $pageRenderer->addJsFooterFile(GeneralUtility::writeJavaScriptContentToTemporaryFile($inlineFooterJs), $defaultTypeAttributeForJavaScript, $controller->config['config']['compressJs']);
+                $pageRenderer->addJsFooterFile(GeneralUtility::writeJavaScriptContentToTemporaryFile($inlineFooterJs), $defaultTypeAttributeForJavaScript, $compressJs);
             }
         } else {
             // Include only inlineJS
             if ($inlineJS) {
-                $pageRenderer->addJsInlineCode('TS_inlineJS', $inlineJS, $controller->config['config']['compressJs']);
+                $pageRenderer->addJsInlineCode('TS_inlineJS', $inlineJS, $compressJs);
             }
             if ($inlineFooterJs) {
-                $pageRenderer->addJsFooterInlineCode('TS_inlineFooter', $inlineFooterJs, $controller->config['config']['compressJs']);
+                $pageRenderer->addJsFooterInlineCode('TS_inlineFooter', $inlineFooterJs, $compressJs);
             }
         }
         if (isset($controller->pSetup['inlineLanguageLabelFiles.']) && is_array($controller->pSetup['inlineLanguageLabelFiles.'])) {
@@ -858,8 +783,8 @@ class RequestHandler implements RequestHandlerInterface
                 }
                 $pageRenderer->addInlineLanguageLabelFile(
                     $languageFile,
-                    $languageFileConfig['selectionPrefix'] ?: '',
-                    $languageFileConfig['stripFromSelectionName'] ?: ''
+                    ($languageFileConfig['selectionPrefix'] ?? false) ? $languageFileConfig['selectionPrefix'] : '',
+                    ($languageFileConfig['stripFromSelectionName'] ?? false) ? $languageFileConfig['stripFromSelectionName'] : ''
                 );
             }
         }
@@ -870,7 +795,7 @@ class RequestHandler implements RequestHandlerInterface
         if ($controller->config['config']['compressCss'] ?? false) {
             $pageRenderer->enableCompressCss();
         }
-        if ($controller->config['config']['compressJs'] ?? false) {
+        if ($compressJs ?? false) {
             $pageRenderer->enableCompressJavascript();
         }
         if ($controller->config['config']['concatenateCss'] ?? false) {
@@ -892,7 +817,7 @@ class RequestHandler implements RequestHandlerInterface
             $bodyTag = '';
         } else {
             $defBT = (isset($controller->pSetup['bodyTagCObject']) && $controller->pSetup['bodyTagCObject'])
-                ? $controller->cObj->cObjGetSingle($controller->pSetup['bodyTagCObject'], $controller->pSetup['bodyTagCObject.'], 'bodyTagCObject')
+                ? $controller->cObj->cObjGetSingle($controller->pSetup['bodyTagCObject'], $controller->pSetup['bodyTagCObject.'] ?? [], 'bodyTagCObject')
                 : '<body>';
             $bodyTag = (isset($controller->pSetup['bodyTag']) && $controller->pSetup['bodyTag'])
                 ? $controller->pSetup['bodyTag']
@@ -1053,6 +978,10 @@ class RequestHandler implements RequestHandlerInterface
 
     protected function generateHrefLangTags(TypoScriptFrontendController $controller, ServerRequestInterface $request): void
     {
+        if ($controller->config['config']['disableHrefLang'] ?? false) {
+            return;
+        }
+
         $hrefLangs = $this->eventDispatcher->dispatch(
             new ModifyHrefLangTagsEvent($request)
         )->getHrefLangs();
@@ -1082,7 +1011,7 @@ class RequestHandler implements RequestHandlerInterface
         if (!$isInPreviewMode || $controller->doWorkspacePreview() || ($controller->config['config']['disablePreviewNotification'] ?? false)) {
             return;
         }
-        if ($controller->config['config']['message_preview']) {
+        if ($controller->config['config']['message_preview'] ?? '') {
             $message = $controller->config['config']['message_preview'];
         } else {
             $label = $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_tsfe.xlf:preview');
@@ -1109,11 +1038,8 @@ class RequestHandler implements RequestHandlerInterface
         }
     }
 
-    /**
-     * @return LanguageService
-     */
-    protected function getLanguageService()
+    protected function getLanguageService(): LanguageService
     {
-        return $GLOBALS['LANG'];
+        return GeneralUtility::makeInstance(LanguageServiceFactory::class)->createFromUserPreferences($GLOBALS['BE_USER'] ?? null);
     }
 }

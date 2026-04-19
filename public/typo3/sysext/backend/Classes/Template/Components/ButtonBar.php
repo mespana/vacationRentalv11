@@ -33,12 +33,12 @@ class ButtonBar
     /**
      * Identifier for the left button bar
      */
-    const BUTTON_POSITION_LEFT = 'left';
+    public const BUTTON_POSITION_LEFT = 'left';
 
     /**
      * Identifier for the right button bar
      */
-    const BUTTON_POSITION_RIGHT = 'right';
+    public const BUTTON_POSITION_RIGHT = 'right';
 
     /**
      * Internal array of all registered buttons
@@ -88,7 +88,7 @@ class ButtonBar
      */
     public function makeButton($button)
     {
-        if (!in_array(ButtonInterface::class, class_implements($button), true)) {
+        if (!in_array(ButtonInterface::class, class_implements($button) ?: [], true)) {
             throw new \InvalidArgumentException('A Button must implement ButtonInterface', 1441706378);
         }
         return GeneralUtility::makeInstance($button);
@@ -169,7 +169,7 @@ class ButtonBar
         // Hook for manipulating the docHeaderButtons
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['Backend\Template\Components\ButtonBar']['getButtonsHook'] ?? [] as $funcRef) {
             $params = [
-                'buttons' => $this->buttons
+                'buttons' => $this->buttons,
             ];
             $this->buttons = GeneralUtility::callUserFunction($funcRef, $params, $this);
         }

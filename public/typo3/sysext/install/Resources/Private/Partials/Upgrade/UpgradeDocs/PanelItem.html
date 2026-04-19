@@ -8,19 +8,19 @@
         <h3 class="panel-title">
             <f:if condition="{read}">
                 <f:then>
-                    <a class="link-action t3js-upgradeDocs-unmarkRead pull-right" data-filepath="{fileArray.filepath}" data-toggle="tooltip" data-placement="top" title="Mark as not read">
+                    <button type="button" class="btn btn-link link-action t3js-upgradeDocs-unmarkRead float-end" data-filepath="{fileArray.filepath}" data-bs-toggle="tooltip" data-bs-placement="top" title="Mark as not read">
                         <i class="fa fa-lg fa-ban"></i>
-                        <span class="sr-only">restore this document</span>
-                    </a>
+                        <span class="visually-hidden">restore this document</span>
+                    </button>
                 </f:then>
                 <f:else>
-                    <a class="link-action t3js-upgradeDocs-markRead pull-right" data-filepath="{fileArray.filepath}" data-toggle="tooltip" data-placement="top" title="Mark as read">
+                    <button type="button" class="btn btn-link link-action t3js-upgradeDocs-markRead float-end" data-filepath="{fileArray.filepath}" data-bs-toggle="tooltip" data-bs-placement="top" title="Mark as read">
                         <i class="fa fa-lg fa-check"></i>
-                        <span class="sr-only">ignore this document</span>
-                    </a>
+                        <span class="visually-hidden">ignore this document</span>
+                    </button>
                 </f:else>
             </f:if>
-            <a role="button" data-toggle="collapse" data-parent="#accordion" href="#collapse{id}" aria-expanded="true" aria-controls="collapse{id}" class="collapsed">
+            <a role="button" data-bs-toggle="collapse" href="#collapse{id}" aria-expanded="true" aria-controls="collapse{id}" class="collapsed">
                 <span class="caret"></span>
                 <strong>{fileArray.headline}</strong>
             </a>
@@ -36,7 +36,7 @@
                 <a href="{fileArray.url.documentation}" target="_blank" rel="noreferrer" class="nowrap"><core:icon identifier="actions-window-open" /> Open rendered version</a>
             </f:if>
         </div>
-        <pre><f:format.raw>{fileArray.parsedContent}</f:format.raw></pre>
+        <pre class="panel-body"><f:format.raw>{fileArray.parsedContent}</f:format.raw></pre>
     </div>
 </div>
 

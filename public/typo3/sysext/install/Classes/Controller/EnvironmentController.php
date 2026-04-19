@@ -51,7 +51,8 @@ use TYPO3\CMS\Install\SystemEnvironment\SetupCheck;
  */
 class EnvironmentController extends AbstractController
 {
-    private const IMAGE_FILE_EXT = ['gif', 'jpg', 'png', 'tif', 'ai', 'pdf'];
+    private const IMAGE_FILE_EXT = ['gif', 'jpg', 'png', 'tif', 'ai', 'pdf', 'webp'];
+    private const TEST_REFERENCE_PATH = __DIR__ . '/../../Resources/Public/Images/TestReference';
 
     /**
      * @var LateBootService
@@ -274,7 +275,7 @@ class EnvironmentController extends AbstractController
                 $variables = [
                     'headline' => 'TYPO3 Test Mail',
                     'introduction' => 'Hey TYPO3 Administrator',
-                    'content' => 'Seems like your favorite TYPO3 installation can send out emails!'
+                    'content' => 'Seems like your favorite TYPO3 installation can send out emails!',
                 ];
                 $mailMessage = GeneralUtility::makeInstance(FluidEmail::class);
                 $mailMessage
@@ -355,7 +356,7 @@ class EnvironmentController extends AbstractController
         $textColor = imagecolorallocate($image, 233, 14, 91);
         @imagettftext(
             $image,
-            20 / 96.0 * 72, // As in  compensateFontSizeBasedOnFreetypeDpi
+            20 / 96.0 * 72, // As in compensateFontSizeBasedOnFreetypeDpi
             0,
             10,
             20,
@@ -364,16 +365,19 @@ class EnvironmentController extends AbstractController
             'Testing true type'
         );
         $outputFile = Environment::getPublicPath() . '/typo3temp/assets/images/installTool-' . StringUtility::getUniqueId('createTrueTypeFontTestImage') . '.gif';
-        imagegif($image, $outputFile);
+        @imagegif($image, $outputFile);
         $fileExists = file_exists($outputFile);
         if ($fileExists) {
             GeneralUtility::fixPermissions($outputFile);
         }
-        return $this->getImageTestResponse([
+        $result = [
             'fileExists' => $fileExists,
-            'outputFile' => $outputFile,
-            'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Font.gif',
-        ]);
+            'referenceFile' => self::TEST_REFERENCE_PATH . '/Font.gif',
+        ];
+        if ($fileExists) {
+            $result['outputFile'] = $outputFile;
+        }
+        return $this->getImageTestResponse($result);
     }
 
     /**
@@ -478,7 +482,7 @@ class EnvironmentController extends AbstractController
                 'status' => $messages,
                 'fileExists' => true,
                 'outputFile' => $imResult[3],
-                'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Write-gif.gif',
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Write-gif.gif',
                 'command' => $imageProcessor->IM_commands,
             ];
         } else {
@@ -511,7 +515,39 @@ class EnvironmentController extends AbstractController
             $result = [
                 'fileExists' => true,
                 'outputFile' => $imResult[3],
-                'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Write-png.png',
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Write-png.png',
+                'command' => $imageProcessor->IM_commands,
+            ];
+        } else {
+            $result = [
+                'status' => [$this->imageGenerationFailedMessage()],
+                'command' => $imageProcessor->IM_commands,
+            ];
+        }
+        return $this->getImageTestResponse($result);
+    }
+    /**
+     * Writing webp test
+     *
+     * @return ResponseInterface
+     */
+    public function imageProcessingWriteWebpAction(): ResponseInterface
+    {
+        if (!$this->isImageMagickEnabledAndConfigured()) {
+            return new JsonResponse([
+                'status' => [$this->imageMagickDisabledMessage()],
+            ]);
+        }
+        $imageBasePath = ExtensionManagementUtility::extPath('install') . 'Resources/Public/Images/';
+        $inputFile = $imageBasePath . 'TestInput/Test.webp';
+        $imageProcessor = $this->initializeImageProcessor();
+        $imageProcessor->imageMagickConvert_forceFileNameBody = StringUtility::getUniqueId('write-webp');
+        $imResult = $imageProcessor->imageMagickConvert($inputFile, 'webp', '300', '', '', '', [], true);
+        if ($imResult !== null && is_file($imResult[3])) {
+            $result = [
+                'fileExists' => true,
+                'outputFile' => $imResult[3],
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Write-webp.webp',
                 'command' => $imageProcessor->IM_commands,
             ];
         } else {
@@ -544,7 +580,7 @@ class EnvironmentController extends AbstractController
             $result = [
                 'fileExists' => true,
                 'outputFile' => $imResult[3],
-                'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Scale-gif.gif',
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Scale-gif.gif',
                 'command' => $imageProcessor->IM_commands,
             ];
         } else {
@@ -577,7 +613,7 @@ class EnvironmentController extends AbstractController
             $result = [
                 'fileExists' => true,
                 'outputFile' => $imResult[3],
-                'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Scale-png.png',
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Scale-png.png',
                 'command' => $imageProcessor->IM_commands,
             ];
         } else {
@@ -611,7 +647,40 @@ class EnvironmentController extends AbstractController
             $result = [
                 'fileExists' => true,
                 'outputFile' => $imResult[3],
-                'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Scale-jpg.jpg',
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Scale-jpg.jpg',
+                'command' => $imageProcessor->IM_commands,
+            ];
+        } else {
+            $result = [
+                'status' => [$this->imageGenerationFailedMessage()],
+                'command' => $imageProcessor->IM_commands,
+            ];
+        }
+        return $this->getImageTestResponse($result);
+    }
+
+    /**
+     * Converting jpg to webp
+     *
+     * @return ResponseInterface
+     */
+    public function imageProcessingJpgToWebpAction(): ResponseInterface
+    {
+        if (!$this->isImageMagickEnabledAndConfigured()) {
+            return new JsonResponse([
+                'status' => [$this->imageMagickDisabledMessage()],
+            ]);
+        }
+        $imageBasePath = ExtensionManagementUtility::extPath('install') . 'Resources/Public/Images/';
+        $imageProcessor = $this->initializeImageProcessor();
+        $inputFile = $imageBasePath . 'TestInput/Test.jpg';
+        $imageProcessor->imageMagickConvert_forceFileNameBody = StringUtility::getUniqueId('read-webp');
+        $imResult = $imageProcessor->imageMagickConvert($inputFile, 'webp', '300', '', '', '', [], true);
+        if ($imResult !== null) {
+            $result = [
+                'fileExists' => file_exists($imResult[3]),
+                'outputFile' => $imResult[3],
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Convert-webp.webp',
                 'command' => $imageProcessor->IM_commands,
             ];
         } else {
@@ -648,7 +717,7 @@ class EnvironmentController extends AbstractController
             $result = [
                 'fileExists' => true,
                 'outputFile' => $imResult[3],
-                'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Combine-1.jpg',
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Combine-1.jpg',
                 'command' => $imageProcessor->IM_commands,
             ];
         } else {
@@ -685,7 +754,7 @@ class EnvironmentController extends AbstractController
             $result = [
                 'fileExists' => true,
                 'outputFile' => $imResult[3],
-                'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Combine-2.jpg',
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Combine-2.jpg',
                 'command' => $imageProcessor->IM_commands,
             ];
         } else {
@@ -721,7 +790,7 @@ class EnvironmentController extends AbstractController
         $result = [
             'fileExists' => true,
             'outputFile' => $imResult[3],
-            'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Gdlib-simple.' . $gifOrPng,
+            'referenceFile' => self::TEST_REFERENCE_PATH . '/Gdlib-simple.' . $gifOrPng,
             'command' => $imageProcessor->IM_commands,
         ];
         return $this->getImageTestResponse($result);
@@ -751,7 +820,7 @@ class EnvironmentController extends AbstractController
         $result = [
             'fileExists' => true,
             'outputFile' => $imResult[3],
-            'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Gdlib-box.' . $gifOrPng,
+            'referenceFile' => self::TEST_REFERENCE_PATH . '/Gdlib-box.' . $gifOrPng,
             'command' => $imageProcessor->IM_commands,
         ];
         return $this->getImageTestResponse($result);
@@ -788,7 +857,7 @@ class EnvironmentController extends AbstractController
         $result = [
             'fileExists' => true,
             'outputFile' => $imResult[3],
-            'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Gdlib-text.' . $gifOrPng,
+            'referenceFile' => self::TEST_REFERENCE_PATH . '/Gdlib-text.' . $gifOrPng,
             'command' => $imageProcessor->IM_commands,
         ];
         return $this->getImageTestResponse($result);
@@ -835,7 +904,7 @@ class EnvironmentController extends AbstractController
         $result = [
             'fileExists' => true,
             'outputFile' => $imResult[3],
-            'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Gdlib-niceText.' . $gifOrPng,
+            'referenceFile' => self::TEST_REFERENCE_PATH . '/Gdlib-niceText.' . $gifOrPng,
             'command' => $imageProcessor->IM_commands,
         ];
         return $this->getImageTestResponse($result);
@@ -884,7 +953,7 @@ class EnvironmentController extends AbstractController
             'offset' => '2,2',
             'blur' => '20',
             'opacity' => '50',
-            'color' => 'black'
+            'color' => 'black',
         ];
         // Warning: Re-uses $image from above!
         $imageProcessor->makeShadow($image, $conf['shadow.'], $workArea, $conf);
@@ -895,7 +964,7 @@ class EnvironmentController extends AbstractController
         $result = [
             'fileExists' => true,
             'outputFile' => $imResult[3],
-            'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Gdlib-shadow.' . $gifOrPng,
+            'referenceFile' => self::TEST_REFERENCE_PATH . '/Gdlib-shadow.' . $gifOrPng,
             'command' => $imageProcessor->IM_commands,
         ];
         return $this->getImageTestResponse($result);
@@ -926,7 +995,7 @@ class EnvironmentController extends AbstractController
     {
         $command = CommandUtility::imageMagickCommand('identify', '-version');
         CommandUtility::exec($command, $result);
-        $string = $result[0];
+        $string = $result[0] ?? '';
         $version = '';
         if (!empty($string)) {
             [, $version] = explode('Magick', $string);
@@ -956,8 +1025,8 @@ class EnvironmentController extends AbstractController
                         'Handling format ' . $inputFormat . ' must be enabled in TYPO3_CONF_VARS[\'GFX\'][\'imagefile_ext\']',
                         'Skipped test',
                         FlashMessage::WARNING
-                    )
-                ]
+                    ),
+                ],
             ]);
         }
         $imageBasePath = ExtensionManagementUtility::extPath('install') . 'Resources/Public/Images/';
@@ -969,7 +1038,7 @@ class EnvironmentController extends AbstractController
             $result = [
                 'fileExists' => file_exists($imResult[3]),
                 'outputFile' => $imResult[3],
-                'referenceFile' => Environment::getFrameworkBasePath() . '/install/Resources/Public/Images/TestReference/Read-' . $inputFormat . '.jpg',
+                'referenceFile' => self::TEST_REFERENCE_PATH . '/Read-' . $inputFormat . '.jpg',
                 'command' => $imageProcessor->IM_commands,
             ];
         } else {
@@ -997,11 +1066,11 @@ class EnvironmentController extends AbstractController
                 'connectionName' => $connectionName,
                 'version' => $connection->getServerVersion(),
                 'databaseName' => $connection->getDatabase(),
-                'username' => $connectionParameters['user'],
-                'host' => $connectionParameters['host'],
-                'port' => $connectionParameters['port'],
+                'username' => $connectionParameters['user'] ?? '',
+                'host' => $connectionParameters['host'] ?? '',
+                'port' => $connectionParameters['port'] ?? '',
                 'socket' => $connectionParameters['unix_socket'] ?? '',
-                'numberOfTables' => count($connection->getSchemaManager()->listTableNames()),
+                'numberOfTables' => count($connection->createSchemaManager()->listTableNames()),
                 'numberOfMappedTables' => 0,
             ];
             if (isset($GLOBALS['TYPO3_CONF_VARS']['DB']['TableMapping'])
@@ -1090,10 +1159,12 @@ class EnvironmentController extends AbstractController
         ];
         foreach ($testResult as $resultKey => $value) {
             if ($resultKey === 'referenceFile' && !empty($testResult['referenceFile'])) {
-                $fileExt = end(explode('.', $testResult['referenceFile']));
+                $referenceFileArray = explode('.', $testResult['referenceFile']);
+                $fileExt = end($referenceFileArray);
                 $responseData['referenceFile'] = 'data:image/' . $fileExt . ';base64,' . base64_encode((string)file_get_contents($testResult['referenceFile']));
             } elseif ($resultKey === 'outputFile' && !empty($testResult['outputFile'])) {
-                $fileExt = end(explode('.', $testResult['outputFile']));
+                $outputFileArray = explode('.', $testResult['outputFile']);
+                $fileExt = end($outputFileArray);
                 $responseData['outputFile'] = 'data:image/' . $fileExt . ';base64,' . base64_encode((string)file_get_contents($testResult['outputFile']));
             } else {
                 $responseData[$resultKey] = $value;

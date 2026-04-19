@@ -22,6 +22,7 @@ use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Resource\Folder;
 use TYPO3\CMS\Core\Resource\OnlineMedia\Helpers\OnlineMediaHelperRegistry;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -59,7 +60,7 @@ class InlineControlContainer extends AbstractContainer
     protected $iconFactory;
 
     /**
-     * @var string[]
+     * @var array<int,JavaScriptModuleInstruction|string|array<string,string>>
      */
     protected $requireJsModules = [];
 
@@ -106,7 +107,6 @@ class InlineControlContainer extends AbstractContainer
 
         $this->inlineData = $this->data['inlineData'];
 
-        /** @var InlineStackProcessor $inlineStackProcessor */
         $inlineStackProcessor = GeneralUtility::makeInstance(InlineStackProcessor::class);
         $this->inlineStackProcessor = $inlineStackProcessor;
         $inlineStackProcessor->initializeByGivenStructure($this->data['inlineStructure']);
@@ -122,7 +122,7 @@ class InlineControlContainer extends AbstractContainer
         $foreign_table = $config['foreign_table'];
         $isReadOnly = isset($config['readOnly']) && $config['readOnly'];
         $language = 0;
-        $languageFieldName = $GLOBALS['TCA'][$table]['ctrl']['languageField'];
+        $languageFieldName = $GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? '';
         if (BackendUtility::isTableLocalizable($table)) {
             $language = isset($row[$languageFieldName][0]) ? (int)$row[$languageFieldName][0] : (int)$row[$languageFieldName];
         }
@@ -180,10 +180,10 @@ class InlineControlContainer extends AbstractContainer
         $this->inlineData['config'][$nameObject . '-' . $foreign_table] = [
             'min' => $config['minitems'],
             'max' => $config['maxitems'],
-            'sortable' => $config['appearance']['useSortable'],
+            'sortable' => $config['appearance']['useSortable'] ?? false,
             'top' => [
                 'table' => $top['table'],
-                'uid' => $top['uid']
+                'uid' => $top['uid'],
             ],
             'context' => [
                 'config' => $configJson,
@@ -195,10 +195,10 @@ class InlineControlContainer extends AbstractContainer
         $uniqueMax = 0;
         $uniqueIds = [];
 
-        if ($config['foreign_unique']) {
+        if ($config['foreign_unique'] ?? false) {
             // Add inlineData['unique'] with JS unique configuration
             // @todo: Improve validation and throw an exception if type is neither select nor group here
-            $type = $config['selectorOrUniqueConfiguration']['config']['type'] === 'select' ? 'select' : 'groupdb';
+            $type = ($config['selectorOrUniqueConfiguration']['config']['type'] ?? '') === 'select' ? 'select' : 'groupdb';
             foreach ($parameterArray['fieldConf']['children'] as $child) {
                 // Determine used unique ids, skip not localized records
                 if (!$child['isInlineDefaultLanguageRecordInLocalizedParentContext']) {
@@ -207,7 +207,7 @@ class InlineControlContainer extends AbstractContainer
                     if ($type === 'select') {
                         // A select field is an array of uids. See TcaSelectItems data provider for details.
                         // Pick first entry, ends up as eg. $value = 42.
-                        $value = $value['0'];
+                        $value = $value['0'] ?? [];
                     } else {
                         // A group field is an array of arrays containing uid + table + title + row.
                         // See TcaGroup data provider for details.
@@ -222,23 +222,25 @@ class InlineControlContainer extends AbstractContainer
                     }
                     // Note structure of $value is different in select vs. group: It's a uid for select, but an
                     // array with uid + table for group.
-                    $uniqueIds[$child['databaseRow']['uid']] = $value;
+                    if (isset($child['databaseRow']['uid'])) {
+                        $uniqueIds[$child['databaseRow']['uid']] = $value;
+                    }
                 }
             }
-            $possibleRecords = $config['selectorOrUniquePossibleRecords'];
+            $possibleRecords = $config['selectorOrUniquePossibleRecords'] ?? [];
             $possibleRecordsUidToTitle = [];
             foreach ($possibleRecords as $possibleRecord) {
                 $possibleRecordsUidToTitle[$possibleRecord[1]] = $possibleRecord[0];
             }
-            $uniqueMax = $config['appearance']['useCombination'] || empty($possibleRecords) ? -1 : count($possibleRecords);
+            $uniqueMax = ($config['appearance']['useCombination'] ?? false) || empty($possibleRecords) ? -1 : count($possibleRecords);
             $this->inlineData['unique'][$nameObject . '-' . $foreign_table] = [
                 'max' => $uniqueMax,
                 'used' => $uniqueIds,
                 'type' => $type,
                 'table' => $foreign_table,
-                'elTable' => $config['selectorOrUniqueConfiguration']['foreignTable'],
-                'field' => $config['foreign_unique'],
-                'selector' => $config['selectorOrUniqueConfiguration']['isSelector'] ? $type : false,
+                'elTable' => $config['selectorOrUniqueConfiguration']['foreignTable'] ?? '',
+                'field' => $config['foreign_unique'] ?? '',
+                'selector' => ($config['selectorOrUniqueConfiguration']['isSelector'] ?? false) ? $type : false,
                 'possible' => $possibleRecordsUidToTitle,
             ];
         }
@@ -246,7 +248,7 @@ class InlineControlContainer extends AbstractContainer
         $resultArray['inlineData'] = $this->inlineData;
 
         // @todo: It might be a good idea to have something like "isLocalizedRecord" or similar set by a data provider
-        $uidOfDefaultRecord = $row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']];
+        $uidOfDefaultRecord = $row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? null] ?? 0;
         $isLocalizedParent = $language > 0
             && ($uidOfDefaultRecord[0] ?? $uidOfDefaultRecord) > 0
             && MathUtility::canBeInterpretedAsInteger($row['uid']);
@@ -265,17 +267,17 @@ class InlineControlContainer extends AbstractContainer
         $localizationButtons = '';
         if ($numberOfNotYetLocalizedChildren) {
             // Add the "Localize all records" button before all child records:
-            if (isset($config['appearance']['showAllLocalizationLink']) && $config['appearance']['showAllLocalizationLink']) {
+            if (!empty($config['appearance']['showAllLocalizationLink'])) {
                 $localizationButtons = ' ' . $this->getLevelInteractionButton('localize', $config);
             }
             // Add the "Synchronize with default language" button before all child records:
-            if (isset($config['appearance']['showSynchronizationLink']) && $config['appearance']['showSynchronizationLink']) {
+            if (!empty($config['appearance']['showSynchronizationLink'])) {
                 $localizationButtons .= ' ' . $this->getLevelInteractionButton('synchronize', $config);
             }
         }
 
         // Define how to show the "Create new record" button - if there are more than maxitems, hide it
-        if ($isReadOnly || $numberOfFullLocalizedChildren >= $config['maxitems'] || ($uniqueMax > 0 && $numberOfFullLocalizedChildren >= $uniqueMax)) {
+        if ($isReadOnly || $numberOfFullLocalizedChildren >= ($config['maxitems'] ?? 0) || ($uniqueMax > 0 && $numberOfFullLocalizedChildren >= $uniqueMax)) {
             $config['inline']['inlineNewButtonStyle'] = 'display: none;';
             $config['inline']['inlineNewRelationButtonStyle'] = 'display: none;';
             $config['inline']['inlineOnlineMediaAddButtonStyle'] = 'display: none;';
@@ -283,25 +285,38 @@ class InlineControlContainer extends AbstractContainer
 
         // Render the "new record" level button:
         $newRecordButton = '';
-        if (!empty($config['appearance']['enabledControls']['new'])) {
+        // For b/w compatibility, "showNewRecordLink" - in contrast to the other show* options - defaults to TRUE
+        if (!isset($config['appearance']['showNewRecordLink']) || $config['appearance']['showNewRecordLink']) {
             $newRecordButton = $this->getLevelInteractionButton('newRecord', $config);
         }
 
+        $formGroupAttributes = [
+            'class' => 'form-group',
+            'id' => $nameObject,
+            'data-uid' => (string)$row['uid'],
+            'data-local-table' => (string)$top['table'],
+            'data-local-field' => (string)$top['field'],
+            'data-foreign-table' => (string)$foreign_table,
+            'data-object-group' => $nameObject . '-' . $foreign_table,
+            'data-form-field' => $nameForm,
+            'data-appearance' => (string)json_encode($config['appearance'] ?? ''),
+        ];
+
         // Wrap all inline fields of a record with a <div> (like a container)
-        $html = '<div class="form-group" id="' . htmlspecialchars($nameObject) . '" data-uid="' . htmlspecialchars((string)$row['uid']) . '" data-foreign-table="' . htmlspecialchars($foreign_table) . '" data-object-group="' . htmlspecialchars($nameObject) . '-' . htmlspecialchars((string)$foreign_table) . '" data-form-field="' . htmlspecialchars($nameForm) . '" data-appearance="' . htmlspecialchars((string)json_encode($config['appearance'])) . '">';
+        $html = '<div ' . GeneralUtility::implodeAttributes($formGroupAttributes, true) . '>';
 
         $fieldInformationResult = $this->renderFieldInformation();
         $html .= $fieldInformationResult['html'];
         $resultArray = $this->mergeChildReturnIntoExistingResult($resultArray, $fieldInformationResult, false);
 
         // Add the level buttons before all child records:
-        if ($config['appearance']['levelLinksPosition'] === 'both' || $config['appearance']['levelLinksPosition'] === 'top') {
-            $html .= '<div class="form-group t3js-formengine-validation-marker">' . $newRecordButton . $localizationButtons . '</div>';
+        if (in_array($config['appearance']['levelLinksPosition'] ?? null, ['both', 'top'], true)) {
+            $html .= '<div class="form-group t3js-formengine-validation-marker t3js-inline-controls-top-outer-container">' . $newRecordButton . $localizationButtons . '</div>';
         }
 
         // If it's required to select from possible child records (reusable children), add a selector box
-        if (!$isReadOnly && $config['foreign_selector'] && $config['appearance']['showPossibleRecordsSelector'] !== false) {
-            if ($config['selectorOrUniqueConfiguration']['config']['type'] === 'select') {
+        if (!$isReadOnly && ($config['foreign_selector'] ?? false) && ($config['appearance']['showPossibleRecordsSelector'] ?? true) !== false) {
+            if (($config['selectorOrUniqueConfiguration']['config']['type'] ?? false) === 'select') {
                 $selectorBox = $this->renderPossibleRecordsSelectorTypeSelect($config, $uniqueIds);
             } else {
                 $selectorBox = $this->renderPossibleRecordsSelectorTypeGroupDB($config);
@@ -309,7 +324,7 @@ class InlineControlContainer extends AbstractContainer
             $html .= $selectorBox . $localizationButtons;
         }
 
-        $title = $languageService->sL(trim($parameterArray['fieldConf']['label']));
+        $title = $languageService->sL(trim($parameterArray['fieldConf']['label'] ?? ''));
         $html .= '<div class="panel-group panel-hover" data-title="' . htmlspecialchars($title) . '" id="' . $nameObject . '_records">';
 
         $sortableRecordUids = [];
@@ -325,7 +340,7 @@ class InlineControlContainer extends AbstractContainer
             $childResult = $this->nodeFactory->create($options)->render();
             $html .= $childResult['html'];
             $resultArray = $this->mergeChildReturnIntoExistingResult($resultArray, $childResult, false);
-            if (!$options['isInlineDefaultLanguageRecordInLocalizedParentContext']) {
+            if (!$options['isInlineDefaultLanguageRecordInLocalizedParentContext'] && isset($options['databaseRow']['uid'])) {
                 // Don't add record to list of "valid" uids if it is only the default
                 // language record of a not yet localized child
                 $sortableRecordUids[] = $options['databaseRow']['uid'];
@@ -340,10 +355,10 @@ class InlineControlContainer extends AbstractContainer
         $html .= $fieldWizardHtml;
 
         // Add the level buttons after all child records:
-        if (!$isReadOnly && ($config['appearance']['levelLinksPosition'] === 'both' || $config['appearance']['levelLinksPosition'] === 'bottom')) {
+        if (!$isReadOnly && in_array($config['appearance']['levelLinksPosition'] ?? false, ['both', 'bottom'], true)) {
             $html .= $newRecordButton . $localizationButtons;
         }
-        if (is_array($config['customControls'])) {
+        if (is_array($config['customControls'] ?? false)) {
             $html .= '<div id="' . $nameObject . '_customControls">';
             foreach ($config['customControls'] as $customControlConfig) {
                 if (!isset($customControlConfig['userFunc'])) {
@@ -357,21 +372,27 @@ class InlineControlContainer extends AbstractContainer
                     'nameForm' => $nameForm,
                     'config' => $config,
                     'customControlConfig' => $customControlConfig,
+                    // Warning: By reference should be used with care here and exists mostly to allow additional $resultArray['requireJsModules']
+                    'resultArray' => &$resultArray,
                 ];
                 $html .= GeneralUtility::callUserFunction($customControlConfig['userFunc'], $parameters, $this);
             }
             $html .= '</div>';
         }
         $resultArray['requireJsModules'] = array_merge($resultArray['requireJsModules'], $this->requireJsModules);
-        $resultArray['requireJsModules'][] = ['TYPO3/CMS/Backend/FormEngine/Container/InlineControlContainer' => '
-            function(InlineControlContainer) {
-                new InlineControlContainer(' . GeneralUtility::quoteJSvalue($nameObject) . ');
-            }'
-        ];
+        $resultArray['requireJsModules'][] = JavaScriptModuleInstruction::forRequireJS(
+            'TYPO3/CMS/Backend/FormEngine/Container/InlineControlContainer'
+        )->instance($nameObject);
 
         // Publish the uids of the child records in the given order to the browser
         $html .= '<input type="hidden" name="' . $nameForm . '" value="' . implode(',', $sortableRecordUids) . '" '
-            . ' data-formengine-validation-rules="' . htmlspecialchars($this->getValidationDataAsJsonString(['type' => 'inline', 'minitems' => $config['minitems'], 'maxitems' => $config['maxitems']])) . '"'
+            . ' data-formengine-validation-rules="'
+            . htmlspecialchars($this->getValidationDataAsJsonString([
+                'type' => 'inline',
+                'minitems' => $config['minitems'] ?? null,
+                'maxitems' => $config['maxitems'] ?? null,
+            ]))
+            . '"'
             . ' class="inlineRecord" />';
         // Close the wrap for all inline fields (container)
         $html .= '</div>';
@@ -474,7 +495,7 @@ class InlineControlContainer extends AbstractContainer
         } else {
             $createNewRelationText = htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.createNewRelation'));
         }
-        if (is_array($groupFieldConfiguration['appearance'])) {
+        if (is_array($groupFieldConfiguration['appearance'] ?? null)) {
             if (isset($groupFieldConfiguration['appearance']['elementBrowserType'])) {
                 $mode = $groupFieldConfiguration['appearance']['elementBrowserType'];
             }
@@ -514,13 +535,13 @@ class InlineControlContainer extends AbstractContainer
 
         $isDirectFileUploadEnabled = (bool)$backendUser->uc['edit_docModuleUpload'];
         $allowedArray = GeneralUtility::trimExplode(',', $allowed, true);
-        $onlineMediaAllowed = OnlineMediaHelperRegistry::getInstance()->getSupportedFileExtensions();
+        $onlineMediaAllowed = GeneralUtility::makeInstance(OnlineMediaHelperRegistry::class)->getSupportedFileExtensions();
         if (!empty($allowedArray)) {
             $onlineMediaAllowed = array_intersect($allowedArray, $onlineMediaAllowed);
         }
         if (($showUpload || $showByUrl) && $isDirectFileUploadEnabled) {
             $folder = $backendUser->getDefaultUploadFolder(
-                $this->data['tableName'] === 'pages' ? $this->data['vanillaUid'] : $this->data['parentPageRow']['uid'],
+                $this->data['tableName'] === 'pages' ? $this->data['vanillaUid'] : ($this->data['parentPageRow']['uid'] ?? 0),
                 $this->data['tableName'],
                 $this->data['fieldName']
             );
@@ -543,14 +564,14 @@ class InlineControlContainer extends AbstractContainer
                     $item .= htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:file_upload.select-and-submit'));
                     $item .= '</button>';
 
-                    $this->requireJsModules[] = ['TYPO3/CMS/Backend/DragUploader' => 'function(dragUploader){dragUploader.initialize()}'];
+                    $this->requireJsModules[] = JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/DragUploader');
                 }
                 if (!empty($onlineMediaAllowed) && $showByUrl) {
                     $buttonStyle = '';
                     if (isset($inlineConfiguration['inline']['inlineOnlineMediaAddButtonStyle'])) {
                         $buttonStyle = ' style="' . $inlineConfiguration['inline']['inlineOnlineMediaAddButtonStyle'] . '"';
                     }
-                    $this->requireJsModules[] = 'TYPO3/CMS/Backend/OnlineMedia';
+                    $this->requireJsModules[] = JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/OnlineMedia');
                     $buttonText = htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:online_media.new_media.button'));
                     $placeholder = htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:online_media.new_media.placeholder'));
                     $buttonSubmit = htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:online_media.new_media.submit'));
@@ -582,7 +603,7 @@ class InlineControlContainer extends AbstractContainer
         if (!empty($allowedList)) {
             $item .= '<div class="help-block">' . $allowedLabel . '<br>' . $allowedList . '</div>';
         }
-        $item = '<div class="form-group t3js-formengine-validation-marker">' . $item . '</div>';
+        $item = '<div class="form-group t3js-formengine-validation-marker t3js-inline-controls-top-outer-container">' . $item . '</div>';
         return $item;
     }
 
@@ -596,6 +617,10 @@ class InlineControlContainer extends AbstractContainer
      */
     protected function renderPossibleRecordsSelectorTypeSelect(array $config, array $uniqueIds)
     {
+        $config += [
+            'autoSizeMax' => 0,
+            'foreign_table' => '',
+        ];
         $possibleRecords = $config['selectorOrUniquePossibleRecords'];
         $nameObject = $this->inlineStackProcessor->getCurrentStructureDomObjectIdPrefix($this->data['inlineFirstPid']);
         // Create option tags:
@@ -606,10 +631,15 @@ class InlineControlContainer extends AbstractContainer
             }
         }
         // Put together the selector box:
-        $size = (int)$config['size'];
-        $size = $config['autoSizeMax'] ? MathUtility::forceIntegerInRange(count($possibleRecords) + 1, MathUtility::forceIntegerInRange($size, 1), $config['autoSizeMax']) : $size;
+        $size = (int)($config['size'] ?? 0);
+        $autoSizeMax = (int)($config['autoSizeMax'] ?? 0);
+        if ($autoSizeMax > 0) {
+            $size = MathUtility::forceIntegerInRange($size, 1);
+            $size = MathUtility::forceIntegerInRange(count($possibleRecords) + 1, $size, $autoSizeMax);
+        }
+
         $item = '
-            <select id="' . $nameObject . '-' . $config['foreign_table'] . '_selector" class="form-control t3js-create-new-selector"' . ($size ? ' size="' . $size . '"' : '') . '>
+            <select id="' . $nameObject . '-' . $config['foreign_table'] . '_selector" class="form-select t3js-create-new-selector"' . ($size ? ' size="' . $size . '"' : '') . '>
                 ' . implode('', $opt) . '
             </select>';
 
@@ -635,7 +665,7 @@ class InlineControlContainer extends AbstractContainer
         }
 
         // Wrap the selector and add a spacer to the bottom
-        $item = '<div class="input-group form-group t3js-formengine-validation-marker">' . $item . '</div>';
+        $item = '<div class="input-group form-group t3js-formengine-validation-marker t3js-inline-controls-top-outer-container">' . $item . '</div>';
         return $item;
     }
 

@@ -28,22 +28,15 @@ class FileWriter extends AbstractWriter
 {
     /**
      * Log file path, relative to TYPO3's base project folder
-     *
-     * @var string
      */
-    protected $logFile = '';
+    protected string $logFile = '';
 
-    /**
-     * @var string
-     */
-    protected $logFileInfix = '';
+    protected string $logFileInfix = '';
 
     /**
      * Default log file path
-     *
-     * @var string
      */
-    protected $defaultLogFileTemplate = '/log/typo3_%s.log';
+    protected string $defaultLogFileTemplate = '/log/typo3_%s.log';
 
     /**
      * Log file handle storage
@@ -52,21 +45,19 @@ class FileWriter extends AbstractWriter
      * we share the file handles in a static class variable
      *
      * @static
-     * @var array
      */
-    protected static $logFileHandles = [];
+    protected static array $logFileHandles = [];
 
     /**
      * Keep track of used file handles by different fileWriter instances
+     *
      * As the logger gets instantiated by class name but the resources
      * are shared via the static $logFileHandles we need to track usage
      * of file handles to avoid closing handles that are still needed
      * by different instances. Only if the count is zero may the file
      * handle be closed.
-     *
-     * @var array
      */
-    protected static $logFileHandlesCount = [];
+    protected static array $logFileHandlesCount = [];
 
     /**
      * Constructor, opens the log file handle
@@ -77,7 +68,10 @@ class FileWriter extends AbstractWriter
     {
         // the parent constructor reads $options and sets them
         parent::__construct($options);
-        if (empty($options['logFile'])) {
+        if (empty($options['logFile']) &&
+            // omit logging if TYPO3 has not been configured (avoid creating a guessable filename)
+            ($GLOBALS['TYPO3_CONF_VARS']['SYS']['encryptionKey'] ?? '') !== ''
+        ) {
             $this->setLogFile($this->getDefaultLogFileName());
         }
     }
@@ -87,6 +81,9 @@ class FileWriter extends AbstractWriter
      */
     public function __destruct()
     {
+        if ($this->logFile === '') {
+            return;
+        }
         self::$logFileHandlesCount[$this->logFile]--;
         if (self::$logFileHandlesCount[$this->logFile] <= 0) {
             $this->closeLogFile();
@@ -105,11 +102,11 @@ class FileWriter extends AbstractWriter
      * @return WriterInterface
      * @throws InvalidLogWriterConfigurationException
      */
-    public function setLogFile($relativeLogFile)
+    public function setLogFile(string $relativeLogFile)
     {
         $logFile = $relativeLogFile;
         // Skip handling if logFile is a stream resource. This is used by unit tests with vfs:// directories
-        if (false === strpos($logFile, '://') && !PathUtility::isAbsolutePath($logFile)) {
+        if (!PathUtility::hasProtocolAndScheme($logFile) && !PathUtility::isAbsolutePath($logFile)) {
             $logFile = GeneralUtility::getFileAbsFileName($logFile);
             if (empty($logFile)) {
                 throw new InvalidLogWriterConfigurationException(
@@ -126,10 +123,8 @@ class FileWriter extends AbstractWriter
 
     /**
      * Gets the path to the log file.
-     *
-     * @return string Path to the log file.
      */
-    public function getLogFile()
+    public function getLogFile(): string
     {
         return $this->logFile;
     }
@@ -143,30 +138,33 @@ class FileWriter extends AbstractWriter
      */
     public function writeLog(LogRecord $record)
     {
-        $timestamp = date('r', (int)$record->getCreated());
-        $levelName = strtoupper($record->getLevel());
+        if ($this->logFile === '') {
+            return $this;
+        }
+
         $data = '';
-        $recordData = $record->getData();
-        if (!empty($recordData)) {
-            // According to PSR3 the exception-key may hold an \Exception
-            // Since json_encode() does not encode an exception, we run the _toString() here
-            if (isset($recordData['exception']) && $recordData['exception'] instanceof \Exception) {
-                $recordData['exception'] = (string)$recordData['exception'];
+        $context = $record->getData();
+        $message = $record->getMessage();
+        if (!empty($context)) {
+            // Fold an exception into the message, and string-ify it into context so it can be jsonified.
+            if (isset($context['exception']) && $context['exception'] instanceof \Throwable) {
+                $message .= $this->formatException($context['exception']);
+                $context['exception'] = (string)$context['exception'];
             }
-            $data = '- ' . json_encode($recordData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $data = '- ' . json_encode($context, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         }
 
         $message = sprintf(
             '%s [%s] request="%s" component="%s": %s %s',
-            $timestamp,
-            $levelName,
+            date('r', (int)$record->getCreated()),
+            strtoupper($record->getLevel()),
             $record->getRequestId(),
             $record->getComponent(),
-            $record->getMessage(),
+            $this->interpolate($message, $context),
             $data
         );
 
-        if (false === fwrite(self::$logFileHandles[$this->logFile], $message . LF)) {
+        if (fwrite(self::$logFileHandles[$this->logFile], $message . LF) === false) {
             throw new \RuntimeException('Could not write log record to log file', 1345036335);
         }
 
@@ -219,7 +217,7 @@ class FileWriter extends AbstractWriter
 
         // skip mkdir if logFile refers to any scheme but vfs://, file:// or empty
         $scheme = parse_url($this->logFile, PHP_URL_SCHEME);
-        if ($scheme === null || $scheme === 'file' || $scheme === 'vfs' || GeneralUtility::isAbsPath($this->logFile)) {
+        if ($scheme === null || $scheme === 'file' || $scheme === 'vfs' || PathUtility::isAbsolutePath($this->logFile)) {
             // remove file:/ before creating the directory
             $logFileDirectory = PathUtility::dirname((string)preg_replace('#^file:/#', '', $this->logFile));
             if (!@is_dir($logFileDirectory)) {
@@ -244,7 +242,7 @@ class FileWriter extends AbstractWriter
     {
         // write .htaccess file to protect the log file
         if (!empty($GLOBALS['TYPO3_CONF_VARS']['SYS']['generateApacheHtaccess']) && !file_exists($htaccessFile)) {
-            $htaccessContent = '
+            $htaccessContent = <<<END
 # Apache < 2.3
 <IfModule !mod_authz_core.c>
 	Order allow,deny
@@ -256,7 +254,7 @@ class FileWriter extends AbstractWriter
 <IfModule mod_authz_core.c>
 	Require all denied
 </IfModule>
-			';
+END;
             GeneralUtility::writeFile($htaccessFile, $htaccessContent);
         }
     }

@@ -28,7 +28,6 @@ use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Routing\RouteNotFoundException;
 use TYPO3\CMS\Core\Utility\CommandUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\CMS\Fluid\View\StandaloneView;
 
 /**
@@ -82,9 +81,9 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
      */
     protected $typo3Version;
 
-    public function __construct(EventDispatcherInterface $eventDispatcher = null)
+    public function __construct(?EventDispatcherInterface $eventDispatcher = null)
     {
-        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::getContainer()->get(EventDispatcherInterface::class);
+        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::makeInstance(EventDispatcherInterface::class);
         $this->typo3Version = GeneralUtility::makeInstance(Typo3Version::class);
         $this->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/Toolbar/SystemInformationMenu');
         $this->highestSeverity = InformationStatus::cast(InformationStatus::STATUS_INFO);
@@ -104,7 +103,6 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
     {
         $this->totalCount += (int)$count;
 
-        /** @var InformationStatus $messageSeverity */
         $messageSeverity = InformationStatus::cast($status);
         // define the severity for the badge
         if ($messageSeverity->isGreaterThan($this->highestSeverity)) {
@@ -116,7 +114,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
             'params' => $params,
             'count' => (int)$count,
             'status' => $messageSeverity,
-            'text' => $text
+            'text' => $text,
         ];
     }
 
@@ -135,7 +133,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
             'title' => $title,
             'value' => $value,
             'iconIdentifier' => $iconIdentifier,
-            'status' => $status
+            'status' => $status,
         ];
     }
 
@@ -186,7 +184,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
             'messages' => $this->systemMessages,
             'count' => $this->totalCount > $this->maximumCountInBadge ? $this->maximumCountInBadge . '+' : $this->totalCount,
             'severityBadgeClass' => $this->severityBadgeClass,
-            'systemInformation' => $this->systemInformation
+            'systemInformation' => $this->systemInformation,
         ]);
         return $view->render();
     }
@@ -229,6 +227,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
         $this->getTypo3Version();
         $this->getWebServer();
         $this->getPhpVersion();
+        $this->getDebugger();
         $this->getDatabase();
         $this->getApplicationContext();
         $this->getComposerMode();
@@ -248,7 +247,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
         $this->systemInformation[] = [
             'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:toolbarItems.sysinfo.typo3-version',
             'value' => $this->typo3Version->getVersion(),
-            'iconIdentifier' => 'information-typo3-version'
+            'iconIdentifier' => 'information-typo3-version',
         ];
     }
 
@@ -260,7 +259,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
         $this->systemInformation[] = [
             'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:toolbarItems.sysinfo.webserver',
             'value' => $_SERVER['SERVER_SOFTWARE'],
-            'iconIdentifier' => 'information-webserver'
+            'iconIdentifier' => 'information-webserver',
         ];
     }
 
@@ -272,8 +271,23 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
         $this->systemInformation[] = [
             'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:toolbarItems.sysinfo.phpversion',
             'value' => PHP_VERSION,
-            'iconIdentifier' => 'information-php-version'
+            'iconIdentifier' => 'information-php-version',
         ];
+    }
+
+    protected function getDebugger(): void
+    {
+        $knownDebuggers = ['xdebug', 'Zend Debugger'];
+        foreach ($knownDebuggers as $debugger) {
+            if (extension_loaded($debugger)) {
+                $debuggerVersion = phpversion($debugger) ?: '';
+                $this->systemInformation[] = [
+                    'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:toolbarItems.sysinfo.debugger',
+                    'value' => sprintf('%s %s', $debugger, $debuggerVersion),
+                    'iconIdentifier' => 'information-debugger',
+                ];
+            }
+        }
     }
 
     /**
@@ -296,7 +310,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
                 'titleAddition' => $connectionName,
                 'value' => $serverVersion,
                 'status' => $success ?: InformationStatus::STATUS_WARNING,
-                'iconIdentifier' => 'information-database'
+                'iconIdentifier' => 'information-database',
             ];
         }
     }
@@ -311,7 +325,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
             'title'  => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:toolbarItems.sysinfo.applicationcontext',
             'value'  => (string)$applicationContext,
             'status' => $applicationContext->isProduction() ? InformationStatus::STATUS_OK : InformationStatus::STATUS_WARNING,
-            'iconIdentifier' => 'information-application-context'
+            'iconIdentifier' => 'information-application-context',
         ];
     }
 
@@ -327,7 +341,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
         $this->systemInformation[] = [
             'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:toolbarItems.sysinfo.composerMode',
             'value' => $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.enabled'),
-            'iconIdentifier' => 'information-composer-mode'
+            'iconIdentifier' => 'information-composer-mode',
         ];
     }
 
@@ -336,7 +350,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
      */
     protected function getGitRevision()
     {
-        if (!StringUtility::endsWith($this->typo3Version->getVersion(), '-dev') || $this->isFunctionDisabled('exec')) {
+        if (!str_ends_with($this->typo3Version->getVersion(), '-dev') || $this->isFunctionDisabled('exec')) {
             return;
         }
         // check if git exists
@@ -352,7 +366,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
             $this->systemInformation[] = [
                 'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:toolbarItems.sysinfo.gitrevision',
                 'value' => sprintf('%s [%s]', $revision, $branch),
-                'iconIdentifier' => 'information-git'
+                'iconIdentifier' => 'information-git',
             ];
         }
     }
@@ -378,7 +392,7 @@ class SystemInformationToolbarItem implements ToolbarItemInterface
         $this->systemInformation[] = [
             'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:toolbarItems.sysinfo.operatingsystem',
             'value' => PHP_OS . ' ' . php_uname('r'),
-            'iconIdentifier' => 'information-os-' . $icon
+            'iconIdentifier' => 'information-os-' . $icon,
         ];
     }
 

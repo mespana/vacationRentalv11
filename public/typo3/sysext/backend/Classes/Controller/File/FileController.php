@@ -23,12 +23,13 @@ use TYPO3\CMS\Backend\Clipboard\Clipboard;
 use TYPO3\CMS\Backend\Routing\Exception\RouteNotFoundException;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
-use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Http\HtmlResponse;
 use TYPO3\CMS\Core\Http\JsonResponse;
 use TYPO3\CMS\Core\Http\RedirectResponse;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
+use TYPO3\CMS\Core\Messaging\AbstractMessage;
+use TYPO3\CMS\Core\Messaging\FlashMessageService;
 use TYPO3\CMS\Core\Resource\DuplicationBehavior;
 use TYPO3\CMS\Core\Resource\File;
 use TYPO3\CMS\Core\Resource\Folder;
@@ -63,7 +64,7 @@ class FileController
      * Defines behaviour when uploading files with names that already exist; possible values are
      * the values of the \TYPO3\CMS\Core\Resource\DuplicationBehavior enumeration
      *
-     * @var \TYPO3\CMS\Core\Resource\DuplicationBehavior
+     * @var DuplicationBehavior
      */
     protected $overwriteExistingFiles;
 
@@ -75,19 +76,24 @@ class FileController
     protected $redirect;
 
     /**
-     * Internal, dynamic:
-     * File processor object
-     *
-     * @var ExtendedFileUtility
-     */
-    protected $fileProcessor;
-
-    /**
      * The result array from the file processor
      *
      * @var array
      */
     protected $fileData;
+
+    protected ExtendedFileUtility $fileProcessor;
+    protected ResourceFactory $fileFactory;
+    protected IconFactory $iconFactory;
+    protected UriBuilder $uriBuilder;
+
+    public function __construct(ResourceFactory $resourceFactory, ExtendedFileUtility $fileProcessor, IconFactory $iconFactory, UriBuilder $uriBuilder)
+    {
+        $this->fileFactory = $resourceFactory;
+        $this->fileProcessor = $fileProcessor;
+        $this->iconFactory = $iconFactory;
+        $this->uriBuilder = $uriBuilder;
+    }
 
     /**
      * Injects the request object for the current request or subrequest
@@ -95,7 +101,7 @@ class FileController
      *
      * @param ServerRequestInterface $request the current request
      * @return ResponseInterface the response with the content
-     * @throws \TYPO3\CMS\Backend\Routing\Exception\RouteNotFoundException
+     * @throws RouteNotFoundException
      */
     public function mainAction(ServerRequestInterface $request): ResponseInterface
     {
@@ -133,8 +139,10 @@ class FileController
     {
         $this->init($request);
         $this->main();
+        $includeMessages = (bool)($request->getQueryParams()['includeMessages'] ?? false);
         $errors = $this->fileProcessor->getErrorMessages();
-        if (!empty($errors)) {
+        if (!$includeMessages && !empty($errors)) {
+            $errors = array_map('htmlspecialchars', $errors);
             return (new HtmlResponse('<t3err>' . implode(',', $errors) . '</t3err>'))->withStatus(500, '(AJAX)');
         }
         $flatResult = [];
@@ -149,7 +157,25 @@ class FileController
                 }
             }
         }
-        return (new JsonResponse())->setPayload($flatResult);
+
+        // Used in the FileStorageTree when moving / copying folders
+        if ($includeMessages) {
+            $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
+            $messages = $flashMessageService->getMessageQueueByIdentifier()->getAllMessagesAndFlush();
+            if (!empty($messages)) {
+                foreach ($messages as $message) {
+                    $flatResult['messages'][] = [
+                        'title'    => $message->getTitle(),
+                        'message'  => $message->getMessage(),
+                        'severity' => $message->getSeverity(),
+                    ];
+                    if ($message->getSeverity() === AbstractMessage::ERROR) {
+                        $flatResult['hasErrors'] = true;
+                    }
+                }
+            }
+        }
+        return new JsonResponse($flatResult);
     }
 
     /**
@@ -164,15 +190,17 @@ class FileController
         $fileName = $request->getParsedBody()['fileName'] ?? $request->getQueryParams()['fileName'] ?? null;
         $fileTarget = $request->getParsedBody()['fileTarget'] ?? $request->getQueryParams()['fileTarget'] ?? null;
 
-        $fileFactory = GeneralUtility::makeInstance(ResourceFactory::class);
-        $fileTargetObject = $fileFactory->retrieveFileOrFolderObject($fileTarget);
+        $fileTargetObject = $this->fileFactory->retrieveFileOrFolderObject($fileTarget);
         $processedFileName = $fileTargetObject->getStorage()->sanitizeFileName($fileName, $fileTargetObject);
 
         $result = [];
         if ($fileTargetObject->hasFile($processedFileName)) {
-            $result = $this->flattenResultDataValue($fileTargetObject->getStorage()->getFileInFolder($processedFileName, $fileTargetObject));
+            $fileInFolder = $fileTargetObject->getStorage()->getFileInFolder($processedFileName, $fileTargetObject);
+            if ($fileInFolder instanceof File) {
+                $result = $this->flattenFileResultDataValue($fileInFolder);
+            }
         }
-        return (new JsonResponse())->setPayload($result);
+        return new JsonResponse($result);
     }
 
     /**
@@ -185,16 +213,17 @@ class FileController
         // Set the GPvars from outside
         $parsedBody = $request->getParsedBody();
         $queryParams = $request->getQueryParams();
-        $this->file = $parsedBody['data'] ?? $queryParams['data'] ?? null;
-        if ($this->file === null) {
-            // This happens in clipboard mode only
-            $this->redirect = GeneralUtility::sanitizeLocalUrl($parsedBody['redirect'] ?? $queryParams['redirect'] ?? '');
+        $this->file = (array)($parsedBody['data'] ?? $queryParams['data'] ?? []);
+        $redirectUrl = (string)($parsedBody['redirect'] ?? $queryParams['redirect'] ?? '');
+        if ($this->file === [] || $redirectUrl !== '') {
+            // This in clipboard mode or when a new folder is created
+            $this->redirect = GeneralUtility::sanitizeLocalUrl($redirectUrl);
         } else {
             $mode = key($this->file);
             $elementKey = key($this->file[$mode]);
-            $this->redirect = GeneralUtility::sanitizeLocalUrl($this->file[$mode][$elementKey]['redirect']);
+            $this->redirect = GeneralUtility::sanitizeLocalUrl($this->file[$mode][$elementKey]['redirect'] ?? '');
         }
-        $this->CB = $parsedBody['CB'] ?? $queryParams['CB'] ?? null;
+        $this->CB = (array)($parsedBody['CB'] ?? $queryParams['CB'] ?? []);
 
         if (isset($this->file['rename'][0]['conflictMode'])) {
             $conflictMode = $this->file['rename'][0]['conflictMode'];
@@ -203,25 +232,24 @@ class FileController
         } else {
             $this->overwriteExistingFiles = DuplicationBehavior::cast($parsedBody['overwriteExistingFiles'] ?? $queryParams['overwriteExistingFiles'] ?? null);
         }
-        $this->initClipboard();
-        $this->fileProcessor = GeneralUtility::makeInstance(ExtendedFileUtility::class);
+        $this->initClipboard($request);
     }
 
     /**
      * Initialize the Clipboard. This will fetch the data about files to paste/delete if such an action has been sent.
      */
-    protected function initClipboard(): void
+    protected function initClipboard(ServerRequestInterface $request): void
     {
-        if (is_array($this->CB)) {
+        if ($this->CB !== []) {
             $clipObj = GeneralUtility::makeInstance(Clipboard::class);
-            $clipObj->initializeClipboard();
-            if ($this->CB['paste']) {
-                $clipObj->setCurrentPad($this->CB['pad']);
-                $this->file = $clipObj->makePasteCmdArray_file($this->CB['paste'], $this->file);
+            $clipObj->initializeClipboard($request);
+            if ($this->CB['paste'] ?? false) {
+                $clipObj->setCurrentPad((string)($this->CB['pad'] ?? ''));
+                $this->setPasteCmd($clipObj);
             }
-            if ($this->CB['delete']) {
-                $clipObj->setCurrentPad($this->CB['pad']);
-                $this->file = $clipObj->makeDeleteCmdArray_file($this->file);
+            if ($this->CB['delete'] ?? false) {
+                $clipObj->setCurrentPad((string)($this->CB['pad'] ?? ''));
+                $this->setDeleteCmd($clipObj);
             }
         }
     }
@@ -232,7 +260,6 @@ class FileController
      */
     protected function main(): void
     {
-        // Initializing:
         $this->fileProcessor->setActionPermissions();
         $this->fileProcessor->setExistingFilesConflictMode($this->overwriteExistingFiles);
         $this->fileProcessor->start($this->file);
@@ -244,7 +271,7 @@ class FileController
      *
      * @param File $file to be edited
      * @return string|null URI to be redirected to
-     * @throws \TYPO3\CMS\Backend\Routing\Exception\RouteNotFoundException
+     * @throws RouteNotFoundException
      */
     protected function getFileEditRedirect(File $file): ?string
     {
@@ -253,18 +280,37 @@ class FileController
         }
         $properties = $file->getProperties();
         $urlParameters = [
-            'target' =>  $properties['storage'] . ':' . $properties['identifier']
+            'target' =>  $properties['storage'] . ':' . $properties['identifier'],
         ];
         if ($this->redirect) {
             $urlParameters['returnUrl'] = $this->redirect;
         }
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         try {
-            return (string)$uriBuilder->buildUriFromRoute('file_edit', $urlParameters);
+            return (string)$this->uriBuilder->buildUriFromRoute('file_edit', $urlParameters);
         } catch (RouteNotFoundException $exception) {
             // no route for editing files available
             return '';
         }
+    }
+
+    protected function flattenFileResultDataValue(File $result): array
+    {
+        $thumbUrl = $result->isImage()
+            ? ($result->process(ProcessedFile::CONTEXT_IMAGEPREVIEW, [])->getPublicUrl() ?? '')
+            : '';
+        $path = '';
+        if (is_callable([$result->getParentFolder(), 'getReadablePath'])) {
+            $path = $result->getParentFolder()->getReadablePath();
+        }
+        return array_merge(
+            $result->toArray(),
+            [
+                'date' => BackendUtility::date($result->getModificationTime()),
+                'icon' => $this->iconFactory->getIconForFileExtension($result->getExtension(), Icon::SIZE_SMALL)->render(),
+                'thumbUrl' => $thumbUrl,
+                'path' => $path,
+            ]
+        );
     }
 
     /**
@@ -272,29 +318,14 @@ class FileController
      *
      * The value can be a File, Folder or boolean
      *
-     * @param bool|File|Folder $result
+     * @param bool|File|Folder|ProcessedFile $result
      *
      * @return bool|string|array
      */
     protected function flattenResultDataValue($result)
     {
         if ($result instanceof File) {
-            $thumbUrl = '';
-            if ($result->isImage()) {
-                $processedFile = $result->process(ProcessedFile::CONTEXT_IMAGEPREVIEW, []);
-                if ($processedFile) {
-                    $thumbUrl = $processedFile->getPublicUrl(true);
-                }
-            }
-            $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-            $result = array_merge(
-                $result->toArray(),
-                [
-                    'date' => BackendUtility::date($result->getModificationTime()),
-                    'icon' => $iconFactory->getIconForFileExtension($result->getExtension(), Icon::SIZE_SMALL)->render(),
-                    'thumbUrl' => $thumbUrl
-                ]
-            );
+            $result = $this->flattenFileResultDataValue($result);
         } elseif ($result instanceof Folder) {
             $result = $result->getIdentifier();
         }
@@ -303,12 +334,32 @@ class FileController
     }
 
     /**
-     * Returns the current BE user.
-     *
-     * @return BackendUserAuthentication
+     * Applies the proper paste configuration to $this->file
      */
-    protected function getBackendUser(): BackendUserAuthentication
+    protected function setPasteCmd(Clipboard $clipboard): void
     {
-        return $GLOBALS['BE_USER'];
+        $target = explode('|', (string)$this->CB['paste'])[1] ?? '';
+        $mode = $clipboard->currentMode() === 'copy' ? 'copy' : 'move';
+        // Traverse elements and make CMD array
+        foreach ($clipboard->elFromTable('_FILE') as $key => $path) {
+            $this->file[$mode][] = ['data' => $path, 'target' => $target];
+            if ($mode === 'move') {
+                $clipboard->removeElement($key);
+            }
+        }
+        $clipboard->endClipboard();
+    }
+
+    /**
+     * Applies the proper delete configuration to $this->file
+     */
+    protected function setDeleteCmd(Clipboard $clipObj): void
+    {
+        // Traverse elements and make CMD array
+        foreach ($clipObj->elFromTable('_FILE') as $key => $path) {
+            $this->file['delete'][] = ['data' => $path];
+            $clipObj->removeElement($key);
+        }
+        $clipObj->endClipboard();
     }
 }

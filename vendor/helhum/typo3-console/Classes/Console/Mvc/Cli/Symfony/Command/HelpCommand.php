@@ -58,11 +58,11 @@ class HelpCommand extends \Symfony\Component\Console\Command\HelpCommand
             <<<'EOF'
 The <info>%command.name%</info> command displays help for a given command:
 
-  <info>%command.full_name% list</info>
+  <code>%command.full_name% list</code>
 
 You can also output the help in other formats by using the <comment>--format</comment> option:
 
-  <info>%command.full_name% --format=xml list</info>
+  <code>%command.full_name% --format=xml list</code>
 
 To display the list of available commands, please use the <info>list</info> command.
 EOF
@@ -86,7 +86,7 @@ EOF
      * @throws \Symfony\Component\Console\Exception\InvalidArgumentException
      * @throws \Symfony\Component\Console\Exception\CommandNotFoundException
      */
-    protected function execute(InputInterface $input, OutputInterface $output)
+    protected function execute(InputInterface $input, OutputInterface $output): int
     {
         if ($this->command === null) {
             $this->command = $this->getApplication()->find($input->getArgument('command_name'));

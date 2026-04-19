@@ -22,6 +22,10 @@ namespace TYPO3\CMS\Core\Error;
  */
 interface ErrorHandlerInterface
 {
+    // Constants to make the implications of the PHP error handling API a bit more obvious.
+    public const ERROR_HANDLED = true;
+    public const PROPAGATE_ERROR = false;
+
     /**
      * Registers this class as default error handler
      *
@@ -43,8 +47,8 @@ interface ErrorHandlerInterface
      * Handles an error.
      * If the error is registered as exceptionalError it will by converted into an exception, to be handled
      * by the configured exceptionhandler. Additionally the error message is written to the configured logs.
-     * If TYPO3_MODE is 'BE' the error message is also added to the flashMessageQueue, in FE the error message
-     * is displayed in the admin panel (as TsLog message)
+     * If application is backend, the error message is also added to the flashMessageQueue, in frontend the
+     * error message is displayed in the admin panel (as TsLog message).
      *
      * @param int $errorLevel The error level - one of the E_* constants
      * @param string $errorMessage The error message

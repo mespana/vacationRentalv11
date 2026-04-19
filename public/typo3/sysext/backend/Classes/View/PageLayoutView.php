@@ -15,17 +15,13 @@
 
 namespace TYPO3\CMS\Backend\View;
 
-use Doctrine\DBAL\Driver\Statement;
-use Doctrine\DBAL\ForwardCompatibility\Result;
-use Psr\EventDispatcher\EventDispatcherInterface;
+use Doctrine\DBAL\Result;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
-use TYPO3\CMS\Backend\Clipboard\Clipboard;
 use TYPO3\CMS\Backend\Controller\Page\LocalizationController;
+use TYPO3\CMS\Backend\Routing\PreviewUriBuilder;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
-use TYPO3\CMS\Backend\View\Event\AfterSectionMarkupGeneratedEvent;
-use TYPO3\CMS\Backend\View\Event\BeforeSectionMarkupGeneratedEvent;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Database\Connection;
@@ -41,6 +37,7 @@ use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Service\FlexFormService;
 use TYPO3\CMS\Core\Site\Entity\NullSite;
@@ -98,7 +95,7 @@ class PageLayoutView implements LoggerAwareInterface
         'sys_language_uid' => 0,
         'cols' => '1,0,2,3',
         // Which columns can be accessed by current BE user
-        'activeCols' => '1,0,2,3'
+        'activeCols' => '1,0,2,3',
     ];
 
     /**
@@ -107,7 +104,7 @@ class PageLayoutView implements LoggerAwareInterface
      */
     public $tt_contentData = [
         'prev' => [],
-        'next' => []
+        'next' => [],
     ];
 
     /**
@@ -144,11 +141,6 @@ class PageLayoutView implements LoggerAwareInterface
      * @var SiteLanguage[]
      */
     protected $siteLanguages = [];
-
-    /**
-     * @var Clipboard
-     */
-    protected $clipboard;
 
     /**
      * Current ids page record
@@ -190,21 +182,15 @@ class PageLayoutView implements LoggerAwareInterface
     protected $referenceCount = [];
 
     /**
-     * @var EventDispatcherInterface
-     */
-    protected $eventDispatcher;
-
-    /**
      * @var UriBuilder
      */
     protected $uriBuilder;
 
-    public function __construct(EventDispatcherInterface $eventDispatcher)
+    public function __construct()
     {
         $this->iconFactory = GeneralUtility::makeInstance(IconFactory::class);
         $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         $this->localizationController = GeneralUtility::makeInstance(LocalizationController::class);
-        $this->eventDispatcher = $eventDispatcher;
     }
 
     /**
@@ -216,10 +202,9 @@ class PageLayoutView implements LoggerAwareInterface
     {
         $drawingConfiguration = $context->getDrawingConfiguration();
         $languageId = $drawingConfiguration->getSelectedLanguageId();
-        /** @var PageLayoutView $pageLayoutView */
         $pageLayoutView = GeneralUtility::makeInstance(self::class);
         $pageLayoutView->id = $context->getPageId();
-        $pageLayoutView->pageinfo = BackendUtility::readPageAccess($pageLayoutView->id, '');
+        $pageLayoutView->pageinfo = BackendUtility::readPageAccess($pageLayoutView->id, '') ?: [];
         $pageLayoutView->pageRecord = $context->getPageRecord();
         $pageLayoutView->option_newWizard = $drawingConfiguration->getShowNewContentWizard();
         $pageLayoutView->defLangBinding = $drawingConfiguration->getDefaultLanguageBinding();
@@ -242,10 +227,10 @@ class PageLayoutView implements LoggerAwareInterface
     {
         $this->resolveSiteLanguages($this->id);
         $this->pageRecord = BackendUtility::getRecordWSOL('pages', $this->id);
-        $this->initializeClipboard();
-        $this->pageinfo = BackendUtility::readPageAccess($this->id, '');
+        $this->pageinfo = BackendUtility::readPageAccess($this->id, '') ?: [];
         $pageRenderer = GeneralUtility::makeInstance(PageRenderer::class);
-        $pageActionsCallback = null;
+
+        $pageActionsInstruction = JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/PageActions');
         if ($this->isPageEditable()) {
             $languageOverlayId = 0;
             $pageLocalizationRecord = BackendUtility::getRecordLocalization('pages', $this->id, (int)$this->tt_contentConfig['sys_language_uid']);
@@ -255,12 +240,11 @@ class PageLayoutView implements LoggerAwareInterface
             if (!empty($pageLocalizationRecord['uid'])) {
                 $languageOverlayId = $pageLocalizationRecord['uid'];
             }
-            $pageActionsCallback = 'function(PageActions) {
-                PageActions.setPageId(' . (int)$this->id . ');
-                PageActions.setLanguageOverlayId(' . $languageOverlayId . ');
-            }';
+            $pageActionsInstruction
+                ->invoke('setPageId', (int)$this->id)
+                ->invoke('setLanguageOverlayId', $languageOverlayId);
         }
-        $pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/PageActions', $pageActionsCallback);
+        $pageRenderer->getJavaScriptRenderer()->addJavaScriptModuleInstruction($pageActionsInstruction);
         // Get labels for CTypes and tt_content element fields in general:
         $this->CType_labels = [];
         foreach ($GLOBALS['TCA']['tt_content']['columns']['CType']['config']['items'] as $val) {
@@ -357,7 +341,7 @@ class PageLayoutView implements LoggerAwareInterface
                             'sys_language_uid' => $lP,
                             'colPos' => $columnId,
                             'uid_pid' => $id,
-                            'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                            'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
                         ];
                         $routeName = BackendUtility::getPagesTSconfig($id)['mod.']['newContentElementWizard.']['override']
                             ?? 'new_content_element_wizard';
@@ -366,16 +350,16 @@ class PageLayoutView implements LoggerAwareInterface
                         $urlParameters = [
                             'edit' => [
                                 'tt_content' => [
-                                    $id => 'new'
-                                ]
+                                    $id => 'new',
+                                ],
                             ],
                             'defVals' => [
                                 'tt_content' => [
                                     'colPos' => $columnId,
-                                    'sys_language_uid' => $lP
-                                ]
+                                    'sys_language_uid' => $lP,
+                                ],
                             ],
-                            'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                            'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
                         ];
                         $url = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $urlParameters);
                     }
@@ -421,7 +405,7 @@ class PageLayoutView implements LoggerAwareInterface
                         if (is_array($row) && !VersionState::cast($row['t3ver_state'])->equals(VersionState::DELETE_PLACEHOLDER)) {
                             $singleElementHTML = '<div class="t3-page-ce-dragitem" id="' . StringUtility::getUniqueId() . '">';
                             if (!$lP && ($this->defLangBinding || $row['sys_language_uid'] != -1)) {
-                                $defaultLanguageElementsByColumn[$columnId][] = $row['uid'];
+                                $defaultLanguageElementsByColumn[$columnId][] = ($row['_ORIG_uid'] ?? $row['uid']);
                             }
                             $editUidList .= $row['uid'] . ',';
                             $disableMoveAndNewButtons = $this->defLangBinding && $lP > 0 && $this->checkIfTranslationsExistInLanguage($contentRecordsPerColumn, $lP);
@@ -465,7 +449,7 @@ class PageLayoutView implements LoggerAwareInterface
                                         'sys_language_uid' => $row['sys_language_uid'],
                                         'colPos' => $row['colPos'],
                                         'uid_pid' => -$row['uid'],
-                                        'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                                        'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
                                     ];
                                     $routeName = BackendUtility::getPagesTSconfig($row['pid'])['mod.']['newContentElementWizard.']['override']
                                         ?? 'new_content_element_wizard';
@@ -474,10 +458,10 @@ class PageLayoutView implements LoggerAwareInterface
                                     $urlParameters = [
                                         'edit' => [
                                             'tt_content' => [
-                                                -$row['uid'] => 'new'
-                                            ]
+                                                -$row['uid'] => 'new',
+                                            ],
                                         ],
-                                        'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                                        'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
                                     ];
                                     $url = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $urlParameters);
                                 }
@@ -513,7 +497,7 @@ class PageLayoutView implements LoggerAwareInterface
                             $queue = $service->getMessageQueueByIdentifier();
                             $queue->addMessage($unusedElementsMessage);
                         }
-                        $colTitle = $this->getLanguageService()->sL('LLL:EXT:frontend/Resources/Private/Language/locallang_ttc.xlf:colPos.I.unused');
+                        $colTitle = $this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_layout.xlf:unusedColPos');
                         $editParam = '';
                     } else {
                         $colTitle = '';
@@ -598,14 +582,12 @@ class PageLayoutView implements LoggerAwareInterface
                             && GeneralUtility::inList($this->tt_contentConfig['activeCols'], $columnConfig['colPos'])
                         ) {
                             $grid .= $head[$columnKey];
-                            $grid .= $this->dispatchSectionMarkupGeneratedEvent('before', $lP, $columnConfig);
                             $grid .= $content[$columnKey];
                         } elseif (isset($columnConfig['colPos']) && $columnConfig['colPos'] !== ''
                             && GeneralUtility::inList($this->tt_contentConfig['activeCols'], $columnConfig['colPos'])
                         ) {
                             if (!$hideRestrictedCols) {
                                 $grid .= $this->tt_content_drawColHeader($this->getLanguageService()->getLL('noAccess'));
-                                $grid .= $this->dispatchSectionMarkupGeneratedEvent('before', $lP, $columnConfig);
                             }
                         } elseif (isset($columnConfig['colPos']) && $columnConfig['colPos'] !== ''
                             && !GeneralUtility::inList($this->tt_contentConfig['activeCols'], $columnConfig['colPos'])
@@ -613,18 +595,13 @@ class PageLayoutView implements LoggerAwareInterface
                             if (!$hideRestrictedCols) {
                                 $grid .= $this->tt_content_drawColHeader($this->getLanguageService()->sL($columnConfig['name']) .
                                   ' (' . $this->getLanguageService()->getLL('noAccess') . ')');
-                                $grid .= $this->dispatchSectionMarkupGeneratedEvent('before', $lP, $columnConfig);
                             }
                         } elseif (isset($columnConfig['name']) && $columnConfig['name'] !== '') {
                             $grid .= $this->tt_content_drawColHeader($this->getLanguageService()->sL($columnConfig['name'])
                                 . ' (' . $this->getLanguageService()->getLL('notAssigned') . ')');
-                            $grid .= $this->dispatchSectionMarkupGeneratedEvent('before', $lP, $columnConfig);
                         } else {
                             $grid .= $this->tt_content_drawColHeader($this->getLanguageService()->getLL('notAssigned'));
-                            $grid .= $this->dispatchSectionMarkupGeneratedEvent('before', $lP, $columnConfig);
                         }
-
-                        $grid .= $this->dispatchSectionMarkupGeneratedEvent('after', $lP, $columnConfig);
 
                         $grid .= '</td>';
                     }
@@ -650,26 +627,6 @@ class PageLayoutView implements LoggerAwareInterface
                 $out .= $grid . '</table></div>';
             }
         }
-        $elFromTable = $this->clipboard->elFromTable('tt_content');
-        if (!empty($elFromTable) && $this->isContentEditable()) {
-            $pasteItem = (int)substr((string)key($elFromTable), 11);
-            $pasteRecord = BackendUtility::getRecord('tt_content', $pasteItem);
-            $pasteTitle = $pasteRecord['header'] ?: (string)$pasteItem;
-            $copyMode = $this->clipboard->clipData['normal']['mode'] ? '-' . $this->clipboard->clipData['normal']['mode'] : '';
-            $inlineJavaScript = '
-                     top.pasteIntoLinkTemplate = '
-                . $this->tt_content_drawPasteIcon($pasteItem, $pasteTitle, $copyMode, 't3js-paste-into', 'pasteIntoColumn')
-                . ';
-                    top.pasteAfterLinkTemplate = '
-                . $this->tt_content_drawPasteIcon($pasteItem, $pasteTitle, $copyMode, 't3js-paste-after', 'pasteAfterRecord')
-                . ';';
-        } else {
-            $inlineJavaScript = '
-                top.pasteIntoLinkTemplate = \'\';
-                top.pasteAfterLinkTemplate = \'\';';
-        }
-        $pageRenderer = GeneralUtility::makeInstance(PageRenderer::class);
-        $pageRenderer->addJsInlineCode('pasteLinkTemplates', $inlineJavaScript);
         // If language mode, then make another presentation:
         // Notice that THIS presentation will override the value of $out!
         // But it needs the code above to execute since $languageColumn is filled with content we need!
@@ -727,7 +684,7 @@ class PageLayoutView implements LoggerAwareInterface
                 'class' => 't3-page-column t3-page-column-lang-name',
                 'data-language-uid' => (string)$languageId,
                 'data-language-title' => $this->siteLanguages[$languageId]->getTitle(),
-                'data-flag-identifier' => $this->siteLanguages[$languageId]->getFlagIdentifier()
+                'data-flag-identifier' => $this->siteLanguages[$languageId]->getFlagIdentifier(),
             ];
 
             $cCont[$languageId] = '
@@ -741,15 +698,11 @@ class PageLayoutView implements LoggerAwareInterface
             $viewLink = '';
             // "View page" icon is added:
             if (!VersionState::cast($this->pageinfo['t3ver_state'])->equals(VersionState::DELETE_PLACEHOLDER)) {
-                $onClick = BackendUtility::viewOnClick(
-                    $this->id,
-                    '',
-                    BackendUtility::BEgetRootLine($this->id),
-                    '',
-                    '',
-                    '&L=' . $languageId
-                );
-                $viewLink = '<a href="#" class="btn btn-default btn-sm" onclick="' . htmlspecialchars($onClick) . '" title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage')) . '">' . $this->iconFactory->getIcon('actions-view', Icon::SIZE_SMALL)->render() . '</a>';
+                $attributes = PreviewUriBuilder::create($this->id)
+                    ->withRootLine(BackendUtility::BEgetRootLine($this->id))
+                    ->withAdditionalQueryParameters('&L=' . $languageId)
+                    ->serializeDispatcherAttributes();
+                $viewLink = '<a href="#" class="btn btn-default btn-sm" ' . $attributes . ' title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage')) . '">' . $this->iconFactory->getIcon('actions-view', Icon::SIZE_SMALL)->render() . '</a>';
             }
             // Language overlay page header:
             if ($languageId) {
@@ -766,16 +719,16 @@ class PageLayoutView implements LoggerAwareInterface
                 $urlParameters = [
                     'edit' => [
                         'pages' => [
-                            $pageLocalizationRecord['uid'] => 'edit'
-                        ]
+                            $pageLocalizationRecord['uid'] => 'edit',
+                        ],
                     ],
                     // Disallow manual adjustment of the language field for pages
                     'overrideVals' => [
                         'pages' => [
-                            'sys_language_uid' => $languageId
-                        ]
+                            'sys_language_uid' => $languageId,
+                        ],
                     ],
-                    'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                    'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
                 ];
                 $url = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $urlParameters);
                 if ($this->getBackendUser()->check('tables_modify', 'pages')) {
@@ -785,7 +738,7 @@ class PageLayoutView implements LoggerAwareInterface
                 }
 
                 $defaultLanguageElements = [];
-                array_walk($defaultLanguageElementsByColumn, function (array $columnContent) use (&$defaultLanguageElements) {
+                array_walk($defaultLanguageElementsByColumn, static function (array $columnContent) use (&$defaultLanguageElements) {
                     $defaultLanguageElements = array_merge($defaultLanguageElements, $columnContent);
                 });
 
@@ -813,10 +766,10 @@ class PageLayoutView implements LoggerAwareInterface
                     $urlParameters = [
                         'edit' => [
                             'pages' => [
-                                $this->id => 'edit'
-                            ]
+                                $this->id => 'edit',
+                            ],
                         ],
-                        'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                        'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
                     ];
                     $url = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $urlParameters);
                     if ($this->getBackendUser()->check('tables_modify', 'pages')) {
@@ -901,13 +854,12 @@ class PageLayoutView implements LoggerAwareInterface
             $table,
             $id,
             [
-                $additionalWhereClause
+                $additionalWhereClause,
             ]
         );
 
         // Traverse any selected elements and render their display code:
-        /** @var Statement $result */
-        $result = $queryBuilder->execute();
+        $result = $queryBuilder->executeQuery();
         $results = $this->getResult($result);
         $unused = [];
         $hookArray = $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['cms/layout/class.tx_cms_layout.php']['record_is_used'] ?? [];
@@ -942,7 +894,7 @@ class PageLayoutView implements LoggerAwareInterface
         $icons = '';
         // Edit whole of column:
         if ($editParams && $this->hasContentModificationAndAccessPermissions() && $this->getBackendUser()->checkLanguageAccess(0)) {
-            $link = $this->uriBuilder->buildUriFromRoute('record_edit') . $editParams . '&returnUrl=' . rawurlencode(GeneralUtility::getIndpEnv('REQUEST_URI'));
+            $link = $this->uriBuilder->buildUriFromRoute('record_edit') . $editParams . '&returnUrl=' . rawurlencode($GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri());
             $icons = '<a href="' . htmlspecialchars($link) . '"  title="'
                 . htmlspecialchars($this->getLanguageService()->getLL('editColumn')) . '">'
                 . $this->iconFactory->getIcon('actions-document-open', Icon::SIZE_SMALL)->render() . '</a>';
@@ -952,32 +904,6 @@ class PageLayoutView implements LoggerAwareInterface
 					' . $icons . '
 					<div class="t3-page-column-header-label">' . htmlspecialchars($colName) . '</div>
 				</div>';
-    }
-
-    /**
-     * Draw a paste icon either for pasting into a column or for pasting after a record
-     *
-     * @param int $pasteItem ID of the item in the clipboard
-     * @param string $pasteTitle Title for the JS modal
-     * @param string $copyMode copy or cut
-     * @param string $cssClass CSS class to determine if pasting is done into column or after record
-     * @param string $title title attribute of the generated link
-     *
-     * @return string Generated HTML code with link and icon
-     */
-    protected function tt_content_drawPasteIcon($pasteItem, $pasteTitle, $copyMode, $cssClass, $title)
-    {
-        $pasteIcon = json_encode(
-            ' <button type="button"'
-            . ' data-content="' . htmlspecialchars((string)$pasteItem) . '"'
-            . ' data-title="' . htmlspecialchars($pasteTitle) . '"'
-            . ' data-severity="warning"'
-            . ' class="t3js-paste t3js-paste' . htmlspecialchars($copyMode) . ' ' . htmlspecialchars($cssClass) . ' btn btn-default btn-sm"'
-            . ' title="' . htmlspecialchars($this->getLanguageService()->getLL($title)) . '">'
-            . $this->iconFactory->getIcon('actions-document-paste-into', Icon::SIZE_SMALL)->render()
-            . '</button>'
-        );
-        return $pasteIcon;
     }
 
     /**
@@ -1040,10 +966,10 @@ class PageLayoutView implements LoggerAwareInterface
             $urlParameters = [
                 'edit' => [
                     'tt_content' => [
-                        $row['uid'] => 'edit'
-                    ]
+                        $row['uid'] => 'edit',
+                    ],
                 ],
-                'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI') . '#element-tt_content-' . $row['uid'],
+                'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri() . '#element-tt_content-' . $row['uid'],
             ];
             $url = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $urlParameters) . '#element-tt_content-' . $row['uid'];
 
@@ -1092,11 +1018,11 @@ class PageLayoutView implements LoggerAwareInterface
                 $out .= '<a class="btn btn-default t3js-modal-trigger" href="' . htmlspecialchars(BackendUtility::getLinkToDataHandlerAction($params)) . '"'
                     . ' data-severity="warning"'
                     . ' data-title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_alt_doc.xlf:label.confirm.delete_record.title')) . '"'
-                    . ' data-content="' . htmlspecialchars($confirm) . '" '
+                    . ' data-bs-content="' . htmlspecialchars($confirm) . '" '
                     . ' data-button-close-text="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:cancel')) . '"'
                     . ' title="' . htmlspecialchars($this->getLanguageService()->getLL('deleteItem')) . '">'
                     . $this->iconFactory->getIcon('actions-edit-delete', Icon::SIZE_SMALL)->render() . '</a>';
-                if ($out && $this->hasContentModificationAndAccessPermissions()) {
+                if ($this->hasContentModificationAndAccessPermissions()) {
                     $out = '<div class="btn-group btn-group-sm" role="group">' . $out . '</div>';
                 } else {
                     $out = '';
@@ -1144,7 +1070,7 @@ class PageLayoutView implements LoggerAwareInterface
         }
         // Get record locking status:
         if ($lockInfo = BackendUtility::isRecordLocked('tt_content', $row['uid'])) {
-            $additionalIcons[] = '<a href="#" data-toggle="tooltip" data-title="' . htmlspecialchars($lockInfo['msg']) . '">'
+            $additionalIcons[] = '<a href="#" data-bs-toggle="tooltip" title="' . htmlspecialchars($lockInfo['msg']) . '">'
                 . $this->iconFactory->getIcon('warning-in-use', Icon::SIZE_SMALL)->render() . '</a>';
         }
         // Call stats information hook
@@ -1290,14 +1216,13 @@ class PageLayoutView implements LoggerAwareInterface
                     }
                     return $view->render();
                 } catch (\Exception $e) {
-                    $this->logger->warning(sprintf(
-                        'The backend preview for content element %d can not be rendered using the Fluid template file "%s": %s',
-                        $row['uid'],
-                        $fluidTemplateFile,
-                        $e->getMessage()
-                    ));
+                    $this->logger->warning('The backend preview for content element {uid} can not be rendered using the Fluid template file "{file}"', [
+                        'uid' => $row['uid'],
+                        'file' => $fluidTemplateFile,
+                        $e->getMessage(),
+                    ]);
 
-                    if ($GLOBALS['TYPO3_CONF_VARS']['BE']['debug'] && $this->getBackendUser()->isAdmin()) {
+                    if ($this->getBackendUser()->shallDisplayDebugInformation()) {
                         $view = GeneralUtility::makeInstance(StandaloneView::class);
                         $view->assign('error', [
                             'message' => str_replace(Environment::getProjectPath(), '', $e->getMessage()),
@@ -1437,7 +1362,7 @@ class PageLayoutView implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'sys_language_uid',
-                        $queryBuilder->createNamedParameter($lP, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($lP, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->in(
                         'l18n_parent',
@@ -1445,12 +1370,12 @@ class PageLayoutView implements LoggerAwareInterface
                     )
                 );
 
-            $result = $queryBuilder->execute();
+            $result = $queryBuilder->executeQuery();
 
             // Flip uids:
             $defaultLanguageUids = array_flip($defaultLanguageUids);
             // Traverse any selected elements and unset original UID if any:
-            while ($row = $result->fetch()) {
+            while ($row = $result->fetchAssociative()) {
                 BackendUtility::workspaceOL('tt_content', $row);
                 unset($defaultLanguageUids[$row['l18n_parent']]);
             }
@@ -1539,10 +1464,10 @@ class PageLayoutView implements LoggerAwareInterface
             $urlParameters = [
                 'edit' => [
                     'tt_content' => [
-                        $row['uid'] => 'edit'
-                    ]
+                        $row['uid'] => 'edit',
+                    ],
                 ],
-                'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI') . '#element-tt_content-' . $row['uid']
+                'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri() . '#element-tt_content-' . $row['uid'],
             ];
             $url = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $urlParameters);
             return '<a href="' . htmlspecialchars($url) . '" title="' . htmlspecialchars($this->getLanguageService()->getLL('edit')) . '">' . $str . '</a>';
@@ -1585,11 +1510,11 @@ class PageLayoutView implements LoggerAwareInterface
             ->where(
                 $queryBuilder->expr()->eq(
                     $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'],
-                    $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)
                 )
             );
-        $statement = $queryBuilder->execute();
-        while ($row = $statement->fetch()) {
+        $statement = $queryBuilder->executeQuery();
+        while ($row = $statement->fetchAssociative()) {
             unset($availableTranslations[(int)$row[$GLOBALS['TCA']['pages']['ctrl']['languageField']]]);
         }
         // If any languages are left, make selector:
@@ -1601,7 +1526,7 @@ class PageLayoutView implements LoggerAwareInterface
                 // which, when finished editing should return back to the current page (returnUrl)
                 $parameters = [
                     'justLocalized' => 'pages:' . $id . ':' . $languageUid,
-                    'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                    'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
                 ];
                 $redirectUrl = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $parameters);
                 $targetUrl = BackendUtility::getLinkToDataHandlerAction(
@@ -1612,9 +1537,9 @@ class PageLayoutView implements LoggerAwareInterface
                 $output .= '<option value="' . htmlspecialchars($targetUrl) . '">' . htmlspecialchars($languageTitle) . '</option>';
             }
 
-            return '<div class="form-inline form-inline-spaced">'
-                . '<div class="form-group">'
-                . '<select class="form-control input-sm" name="createNewLanguage" data-global-event="change" data-action-navigate="$value">'
+            return '<div class="row row-cols-auto align-items-end g-3 mb-3">'
+                . '<div class="col">'
+                . '<select class="form-select" name="createNewLanguage" data-global-event="change" data-action-navigate="$value">'
                 . $output
                 . '</select></div></div>';
         }
@@ -1624,14 +1549,14 @@ class PageLayoutView implements LoggerAwareInterface
     /**
      * Traverse the result pointer given, adding each record to array and setting some internal values at the same time.
      *
-     * @param Statement|Result $result DBAL Statement or Result
+     * @param Result $result DBAL Result
      * @return array The selected rows returned in this array.
      */
     public function getResult($result): array
     {
         $output = [];
         // Traverse the result:
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             BackendUtility::workspaceOL('tt_content', $row, -99, true);
             if ($row) {
                 // Add the row to the array:
@@ -1648,31 +1573,6 @@ class PageLayoutView implements LoggerAwareInterface
      * Various helper functions
      *
      ********************************/
-
-    /**
-     * Initializes the clipboard for generating paste links
-     *
-     *
-     * @see \TYPO3\CMS\Backend\Controller\ContextMenuController::clipboardAction()
-     * @see \TYPO3\CMS\Filelist\Controller\FileListController::indexAction()
-     */
-    protected function initializeClipboard()
-    {
-        // Start clipboard
-        $this->clipboard = GeneralUtility::makeInstance(Clipboard::class);
-
-        // Initialize - reads the clipboard content from the user session
-        $this->clipboard->initializeClipboard();
-
-        // This locks the clipboard to the Normal for this request.
-        $this->clipboard->lockToNormal();
-
-        // Clean up pad
-        $this->clipboard->cleanCurrent();
-
-        // Save the clipboard content
-        $this->clipboard->endClipboard();
-    }
 
     /**
      * Generates the data for previous and next elements which is needed for movements.
@@ -1931,7 +1831,7 @@ class PageLayoutView implements LoggerAwareInterface
             'table' => $table,
             'fields' => $fieldList,
             'groupBy' => null,
-            'orderBy' => null
+            'orderBy' => null,
         ];
 
         $sortBy = (string)($GLOBALS['TCA'][$table]['ctrl']['sortby'] ?: $GLOBALS['TCA'][$table]['ctrl']['default_sortby']);
@@ -1943,7 +1843,7 @@ class PageLayoutView implements LoggerAwareInterface
         $queryBuilder->andWhere(
             $queryBuilder->expr()->eq(
                 $table . '.pid',
-                $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)
             )
         );
 
@@ -2017,16 +1917,16 @@ class PageLayoutView implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'],
-                        $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA']['pages']['ctrl']['languageField'],
-                        $queryBuilder->createNamedParameter($this->tt_contentConfig['sys_language_uid'], \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($this->tt_contentConfig['sys_language_uid'], Connection::PARAM_INT)
                     )
                 )
                 ->setMaxResults(1)
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
             BackendUtility::workspaceOL('pages', $localizedPage);
             return $localizedPage['title'];
         }
@@ -2080,23 +1980,5 @@ class PageLayoutView implements LoggerAwareInterface
     protected function getLanguageService()
     {
         return $GLOBALS['LANG'];
-    }
-
-    /**
-     * @param string $position Which event should be triggered? Possible options: before or after
-     * @param int $lP The language id you want to show data for
-     * @param array $columnConfig Array with the configuration of the current column
-     * @return string
-     */
-    protected function dispatchSectionMarkupGeneratedEvent(string $position, int $lP, array $columnConfig): string
-    {
-        if ($position === 'before') {
-            $event = new BeforeSectionMarkupGeneratedEvent($this, $lP, $columnConfig);
-        } else {
-            $event = new AfterSectionMarkupGeneratedEvent($this, $lP, $columnConfig);
-        }
-
-        $this->eventDispatcher->dispatch($event);
-        return $event->getContent();
     }
 }

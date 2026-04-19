@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 use TYPO3Fluid\Fluid\View\ViewInterface;
 
@@ -15,7 +16,6 @@ use TYPO3Fluid\Fluid\View\ViewInterface;
  */
 class ViewHelperVariableContainer
 {
-
     /**
      * Two-dimensional object array storing the values. The first dimension is the fully qualified ViewHelper name,
      * and the second dimension is the identifier for the data the ViewHelper wants to store.
@@ -36,7 +36,6 @@ class ViewHelperVariableContainer
      * @param string $viewHelperName The ViewHelper Class name (Fully qualified, like "TYPO3Fluid\Fluid\ViewHelpers\ForViewHelper")
      * @param string $key Key of the data
      * @param mixed $value The value to store
-     * @return void
      * @api
      */
     public function add($viewHelperName, $key, $value)
@@ -50,7 +49,6 @@ class ViewHelperVariableContainer
      *
      * @param string $viewHelperName The ViewHelper Class name (Fully qualified, like "TYPO3Fluid\Fluid\ViewHelpers\ForViewHelper")
      * @param array|\Traversable $variables An associative array of all variables to add
-     * @return void
      * @api
      */
     public function addAll($viewHelperName, $variables)
@@ -59,12 +57,12 @@ class ViewHelperVariableContainer
             throw new \InvalidArgumentException(
                 'Invalid argument type for $variables in ViewHelperVariableContainer->addAll(). Expects array/Traversable ' .
                 'but received ' . (is_object($variables) ? get_class($variables) : gettype($variables)),
-                1501425195
+                1501425195,
             );
         }
         $this->objects[$viewHelperName] = array_replace_recursive(
             isset($this->objects[$viewHelperName]) ? $this->objects[$viewHelperName] : [],
-            $variables instanceof \Traversable ? iterator_to_array($variables) : $variables
+            $variables instanceof \Traversable ? iterator_to_array($variables) : $variables,
         );
     }
 
@@ -76,7 +74,6 @@ class ViewHelperVariableContainer
      * @param string $viewHelperName The ViewHelper Class name (Fully qualified, like "TYPO3Fluid\Fluid\ViewHelpers\ForViewHelper")
      * @param string $key Key of the data
      * @param mixed $value The value to store
-     * @return void
      */
     public function addOrUpdate($viewHelperName, $key, $value)
     {
@@ -117,7 +114,7 @@ class ViewHelperVariableContainer
      *
      * @param string $viewHelperName The ViewHelper Class name (Fully qualified, like "TYPO3Fluid\Fluid\ViewHelpers\ForViewHelper")
      * @param string $key Key of the data
-     * @return boolean TRUE if a value for the given ViewHelperName / Key is stored, FALSE otherwise.
+     * @return bool true if a value for the given ViewHelperName / Key is stored
      * @api
      */
     public function exists($viewHelperName, $key)
@@ -130,7 +127,6 @@ class ViewHelperVariableContainer
      *
      * @param string $viewHelperName The ViewHelper Class name (Fully qualified, like "TYPO3Fluid\Fluid\ViewHelpers\ForViewHelper")
      * @param string $key Key of the data to remove
-     * @return void
      * @api
      */
     public function remove($viewHelperName, $key)
@@ -142,7 +138,6 @@ class ViewHelperVariableContainer
      * Set the view to pass it to ViewHelpers.
      *
      * @param ViewInterface $view View to set
-     * @return void
      */
     public function setView(ViewInterface $view)
     {

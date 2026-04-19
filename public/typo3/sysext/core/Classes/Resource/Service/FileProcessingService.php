@@ -52,27 +52,17 @@ class FileProcessingService
     protected $eventDispatcher;
 
     /**
-     * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11. Use the PSR-14 event instead.
-     */
-    const SIGNAL_PreFileProcess = 'preFileProcess';
-
-    /**
-     * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11. Use the PSR-14 event instead.
-     */
-    const SIGNAL_PostFileProcess = 'postFileProcess';
-
-    /**
      * Creates this object.
      *
      * @param Resource\ResourceStorage $storage
      * @param Resource\Driver\DriverInterface $driver
      * @param EventDispatcherInterface|null $eventDispatcher
      */
-    public function __construct(ResourceStorage $storage, DriverInterface $driver, EventDispatcherInterface $eventDispatcher = null)
+    public function __construct(ResourceStorage $storage, DriverInterface $driver, ?EventDispatcherInterface $eventDispatcher = null)
     {
         $this->storage = $storage;
         $this->driver = $driver;
-        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::getContainer()->get(EventDispatcherInterface::class);
+        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::makeInstance(EventDispatcherInterface::class);
     }
 
     /**
@@ -102,9 +92,7 @@ class FileProcessingService
             }
         }
 
-        /** @var Resource\ProcessedFileRepository $processedFileRepository */
         $processedFileRepository = GeneralUtility::makeInstance(ProcessedFileRepository::class);
-
         $processedFile = $processedFileRepository->findOneByOriginalFileAndTaskTypeAndConfiguration($fileObject, $taskType, $configuration);
 
         // set the storage of the processed file
@@ -149,7 +137,6 @@ class FileProcessingService
             $processor->processTask($task);
 
             if ($task->isExecuted() && $task->isSuccessful() && $processedFile->isProcessed()) {
-                /** @var Resource\ProcessedFileRepository $processedFileRepository */
                 $processedFileRepository = GeneralUtility::makeInstance(ProcessedFileRepository::class);
                 $processedFileRepository->add($processedFile);
             }

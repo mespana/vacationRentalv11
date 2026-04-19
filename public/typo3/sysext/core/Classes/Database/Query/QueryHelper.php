@@ -47,7 +47,7 @@ class QueryHelper
         $orderExpressions = GeneralUtility::trimExplode(',', $input, true);
 
         return array_map(
-            function ($expression) {
+            static function ($expression) {
                 $fieldNameOrderArray = GeneralUtility::trimExplode(' ', $expression, true);
                 $fieldName = $fieldNameOrderArray[0] ?? null;
                 $order = $fieldNameOrderArray[1] ?? null;
@@ -75,7 +75,7 @@ class QueryHelper
         $tableExpressions = GeneralUtility::trimExplode(',', $input, true);
 
         return array_map(
-            function ($expression) {
+            static function ($expression) {
                 [$tableName, $as, $alias] = array_pad(GeneralUtility::trimExplode(' ', $expression, true), 3, null);
 
                 if (!empty($as) && strtolower($as) === 'as' && !empty($alias)) {
@@ -116,9 +116,15 @@ class QueryHelper
     {
         $input = trim($input);
         $quoteCharacter = ' ';
+        $matchQuotingStartCharacters = [
+            '`' => '`',
+            '"' => '"',
+            '[' => '[]',
+        ];
+
         // Check if the tableName is quoted
-        if ($input[0] === '`' || $input[0] === '"') {
-            $quoteCharacter .= $input[0];
+        if ($matchQuotingStartCharacters[$input[0]] ?? false) {
+            $quoteCharacter .= $matchQuotingStartCharacters[$input[0]];
             $input = substr($input, 1);
             $tableName = strtok($input, $quoteCharacter);
         } else {
@@ -144,7 +150,7 @@ class QueryHelper
         // table alias is actually quoted. This will not work in the case
         // that the quoted table alias contains whitespace.
         $firstCharacterOfTableAlias = $tableAlias[0] ?? null;
-        if ($firstCharacterOfTableAlias === '`' || $firstCharacterOfTableAlias === '"') {
+        if ($matchQuotingStartCharacters[$firstCharacterOfTableAlias] ?? false) {
             $tableAlias = substr((string)$tableAlias, 1, -1);
         }
 
@@ -179,16 +185,19 @@ class QueryHelper
         return [
             'date' => [
                 'empty' => '0000-00-00',
-                'format' => 'Y-m-d'
+                'format' => 'Y-m-d',
+                'reset' => null,
             ],
             'datetime' => [
                 'empty' => '0000-00-00 00:00:00',
-                'format' => 'Y-m-d H:i:s'
+                'format' => 'Y-m-d H:i:s',
+                'reset' => null,
             ],
             'time' => [
                 'empty' => '00:00:00',
-                'format' => 'H:i:s'
-            ]
+                'format' => 'H:i:s',
+                'reset' => 0,
+            ],
         ];
     }
 
@@ -204,7 +213,7 @@ class QueryHelper
         return [
             'date',
             'datetime',
-            'time'
+            'time',
         ];
     }
 
@@ -218,10 +227,10 @@ class QueryHelper
      */
     public static function quoteDatabaseIdentifiers(Connection $connection, string $sql): string
     {
-        if (strpos($sql, '{#') !== false) {
+        if (str_contains($sql, '{#')) {
             $sql = preg_replace_callback(
                 '/{#(?P<identifier>[^}]+)}/',
-                function (array $matches) use ($connection) {
+                static function (array $matches) use ($connection) {
                     return $connection->quoteIdentifier($matches['identifier']);
                 },
                 $sql
@@ -229,5 +238,71 @@ class QueryHelper
         }
 
         return $sql;
+    }
+
+    /**
+     * Implode array to comma separated list with database int-quoted values to be used as direct
+     * value list for database 'in(...)' or  'notIn(...') expressions. Empty array will return 'NULL'
+     * as string to avoid database query failure, as 'in()' is invalid, but 'in(null)' will be executed.
+     *
+     * This function should be used with care, as it should be preferred to use placeholders, although
+     * there are use cases in some (system) areas which reaches placeholder limit really fast.
+     *
+     * Return value should only be used as value list for database query 'IN()' or 'NOTIN()' .
+     *
+     * Will be removed in v12, use QueryHelper::quoteArrayBasedValueListToIntegerList() instead.
+     *
+     * @param array $values
+     * @param Connection $connection
+     * @return string
+     */
+    public static function implodeToIntQuotedValueList(array $values, Connection $connection): string
+    {
+        if (empty($values)) {
+            return 'NULL';
+        }
+
+        // Ensure values are all integer
+        $values = GeneralUtility::intExplode(',', implode(',', $values));
+
+        // Ensure all values are quoted as int for used dbms
+        array_walk($values, static function (&$value) use ($connection) {
+            $value = $connection->quote($value, Connection::PARAM_INT);
+        });
+
+        return implode(',', $values);
+    }
+
+    /**
+     * Implode array to comma separated list with database string-quoted values to be used as direct
+     * value list for database 'in(...)' or  'notIn(...') expressions. Empty array will return 'NULL'
+     * as string to avoid database query failure, as 'in()' is invalid, but 'in(null)' will be executed.
+     *
+     * This function should be used with care, as it should be preferred to use placeholders, although
+     * there are use cases in some (system) areas which reaches placeholder limit really fast.
+     *
+     * Return value should only be used as value list for database query 'IN()' or 'NOTIN()' .
+     *
+     * Will be removed in v12, use QueryHelper::quoteArrayBasedValueListToStringList() instead.
+     *
+     * @param array $values
+     * @param Connection $connection
+     * @return string
+     */
+    public static function implodeToStringQuotedValueList(array $values, Connection $connection): string
+    {
+        if (empty($values)) {
+            return 'NULL';
+        }
+
+        // Ensure values are all strings
+        $values = GeneralUtility::trimExplode(',', implode(',', $values));
+
+        // Ensure all values are quoted as string values for used dbmns
+        array_walk($values, static function (&$value) use ($connection) {
+            $value = $connection->quote($value, Connection::PARAM_STR);
+        });
+
+        return implode(',', $values);
     }
 }

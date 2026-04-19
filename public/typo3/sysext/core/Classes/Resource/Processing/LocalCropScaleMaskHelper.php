@@ -19,6 +19,7 @@ use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Resource;
 use TYPO3\CMS\Core\Resource\FileInterface;
 use TYPO3\CMS\Core\Resource\ProcessedFile;
+use TYPO3\CMS\Core\Utility\CommandUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Frontend\Imaging\GifBuilder;
@@ -68,7 +69,7 @@ class LocalCropScaleMaskHelper
         $gifBuilder = GeneralUtility::makeInstance(GifBuilder::class);
 
         $configuration = $targetFile->getProcessingConfiguration();
-        $configuration['additionalParameters'] = $this->modifyImageMagickStripProfileParameters($configuration['additionalParameters'], $configuration);
+        $configuration['additionalParameters'] = $this->modifyImageMagickStripProfileParameters((string)($configuration['additionalParameters'] ?? ''), $configuration);
 
         if (empty($configuration['fileExtension'])) {
             $configuration['fileExtension'] = $task->getTargetFileExtension();
@@ -78,16 +79,16 @@ class LocalCropScaleMaskHelper
 
         $croppedImage = null;
         if (!empty($configuration['crop'])) {
-
             // check if it is a json object
             $cropData = json_decode($configuration['crop']);
             if ($cropData) {
-                $crop = implode(',', [(int)$cropData->x, (int)$cropData->y, (int)$cropData->width, (int)$cropData->height]);
+                $offsetLeft = (int)($cropData->x ?? 0);
+                $offsetTop = (int)($cropData->y ?? 0);
+                $newWidth = (int)($cropData->width ?? 0);
+                $newHeight = (int)($cropData->height ?? 0);
             } else {
-                $crop = $configuration['crop'];
+                [$offsetLeft, $offsetTop, $newWidth, $newHeight] = explode(',', $configuration['crop'], 4);
             }
-
-            [$offsetLeft, $offsetTop, $newWidth, $newHeight] = explode(',', $crop, 4);
 
             $backupPrefix = $gifBuilder->filenamePrefix;
             $gifBuilder->filenamePrefix = 'crop_';
@@ -113,21 +114,23 @@ class LocalCropScaleMaskHelper
         }
 
         // Normal situation (no masking)
-        if (!(is_array($configuration['maskImages']) && $GLOBALS['TYPO3_CONF_VARS']['GFX']['processor_enabled'])) {
+        if (!(is_array($configuration['maskImages'] ?? null) && $GLOBALS['TYPO3_CONF_VARS']['GFX']['processor_enabled'])) {
             // the result info is an array with 0=width,1=height,2=extension,3=filename
             $result = $gifBuilder->imageMagickConvert(
                 $originalFileName,
                 $configuration['fileExtension'],
-                $configuration['width'],
-                $configuration['height'],
+                $configuration['width'] ?? '',
+                $configuration['height'] ?? '',
                 $configuration['additionalParameters'],
-                $configuration['frame'],
-                $options
+                $configuration['frame'] ?? '',
+                $options,
+                // in case file is in `/typo3temp/`, it must create a result
+                $this->isTemporaryFile($originalFileName)
             );
         } else {
             $targetFileName = $this->getFilenameForImageCropScaleMask($task);
             $temporaryFileName = Environment::getPublicPath() . '/typo3temp/' . $targetFileName;
-            $maskImage = $configuration['maskImages']['maskImage'];
+            $maskImage = $configuration['maskImages']['maskImage'] ?? null;
             $maskBackgroundImage = $configuration['maskImages']['backgroundImage'];
             if ($maskImage instanceof FileInterface && $maskBackgroundImage instanceof FileInterface) {
                 $temporaryExtension = 'png';
@@ -138,10 +141,10 @@ class LocalCropScaleMaskHelper
                 $tempFileInfo = $gifBuilder->imageMagickConvert(
                     $originalFileName,
                     $temporaryExtension,
-                    $configuration['width'],
-                    $configuration['height'],
+                    $configuration['width'] ?? '',
+                    $configuration['height'] ?? '',
                     $configuration['additionalParameters'],
-                    $configuration['frame'],
+                    $configuration['frame'] ?? '',
                     $options
                 );
                 if (is_array($tempFileInfo)) {
@@ -219,24 +222,24 @@ class LocalCropScaleMaskHelper
     {
         $configuration = $processedFile->getProcessingConfiguration();
 
-        if ($configuration['useSample']) {
+        if ($configuration['useSample'] ?? false) {
             $gifBuilder->scalecmd = '-sample';
         }
         $options = [];
-        if ($configuration['maxWidth']) {
+        if ($configuration['maxWidth'] ?? false) {
             $options['maxW'] = $configuration['maxWidth'];
         }
-        if ($configuration['maxHeight']) {
+        if ($configuration['maxHeight'] ?? false) {
             $options['maxH'] = $configuration['maxHeight'];
         }
-        if ($configuration['minWidth']) {
+        if ($configuration['minWidth'] ?? false) {
             $options['minW'] = $configuration['minWidth'];
         }
-        if ($configuration['minHeight']) {
+        if ($configuration['minHeight'] ?? false) {
             $options['minH'] = $configuration['minHeight'];
         }
 
-        $options['noScale'] = $configuration['noScale'];
+        $options['noScale'] = $configuration['noScale'] ?? null;
 
         return $options;
     }
@@ -268,19 +271,27 @@ class LocalCropScaleMaskHelper
      * @param array $configuration The TypoScript configuration of [IMAGE].file
      * @return string
      */
-    protected function modifyImageMagickStripProfileParameters($parameters, array $configuration)
+    protected function modifyImageMagickStripProfileParameters(string $parameters, array $configuration)
     {
-        // Strips profile information of image to save some space:
-        if (isset($configuration['stripProfile'])) {
-            if (
-                $configuration['stripProfile']
-                && $GLOBALS['TYPO3_CONF_VARS']['GFX']['processor_stripColorProfileCommand'] !== ''
-            ) {
-                $parameters = $GLOBALS['TYPO3_CONF_VARS']['GFX']['processor_stripColorProfileCommand'] . $parameters;
-            } else {
-                $parameters .= '###SkipStripProfile###';
-            }
+        if (!isset($configuration['stripProfile'])) {
+            return $parameters;
         }
-        return $parameters;
+
+        $gfxConf = $GLOBALS['TYPO3_CONF_VARS']['GFX'] ?? [];
+        // Use legacy processor_stripColorProfileCommand setting if defined, otherwise
+        // use the preferred configuration option processor_stripColorProfileParameters
+        $stripColorProfileCommand = $gfxConf['processor_stripColorProfileCommand'] ??
+            implode(' ', array_map([CommandUtility::class, 'escapeShellArgument'], $gfxConf['processor_stripColorProfileParameters'] ?? []));
+
+        // Strips profile information of image to save some space:
+        if ($configuration['stripProfile'] && $stripColorProfileCommand !== '') {
+            return $stripColorProfileCommand . $parameters;
+        }
+        return $parameters . '###SkipStripProfile###';
+    }
+
+    protected function isTemporaryFile(string $filePath): bool
+    {
+        return str_starts_with($filePath, Environment::getPublicPath() . '/typo3temp/');
     }
 }

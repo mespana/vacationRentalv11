@@ -23,19 +23,17 @@ interface FolderInterface extends ResourceInterface
     /**
      * Roles for folders
      */
-    const ROLE_DEFAULT = 'default';
-    const ROLE_RECYCLER = 'recycler';
-    const ROLE_PROCESSING = 'processing';
-    const ROLE_TEMPORARY = 'temporary';
-    const ROLE_USERUPLOAD = 'userupload';
-    const ROLE_MOUNT = 'mount';
-    const ROLE_READONLY_MOUNT = 'readonly-mount';
-    const ROLE_USER_MOUNT = 'user-mount';
+    public const ROLE_DEFAULT = 'default';
+    public const ROLE_RECYCLER = 'recycler';
+    public const ROLE_PROCESSING = 'processing';
+    public const ROLE_TEMPORARY = 'temporary';
+    public const ROLE_USERUPLOAD = 'userupload';
+    public const ROLE_MOUNT = 'mount';
+    public const ROLE_READONLY_MOUNT = 'readonly-mount';
+    public const ROLE_USER_MOUNT = 'user-mount';
 
     /**
-     * Returns a list of all subfolders
-     *
-     * @return Folder[]
+     * @return array<string|int, Folder>
      */
     public function getSubfolders();
 
@@ -62,6 +60,15 @@ interface FolderInterface extends ResourceInterface
      * @return bool
      */
     public function hasFile($name);
+
+    /**
+     * Fetches a file from a folder, must be a direct descendant of a folder.
+     * @todo enable this method in TYPO3 v12 with a Breaking.rst as the interface changes
+     *
+     * @param string $fileName
+     * @return File|ProcessedFile|null
+     */
+    //public function getFile(string $fileName);
 
     /**
      * Renames this folder.

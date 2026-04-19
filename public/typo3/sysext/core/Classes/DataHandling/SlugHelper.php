@@ -20,6 +20,7 @@ namespace TYPO3\CMS\Core\DataHandling;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Charset\CharsetConverter;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
@@ -112,10 +113,10 @@ class SlugHelper
 
         // Convert some special tokens (space, "_" and "-") to the space character
         $fallbackCharacter = (string)($this->configuration['fallbackCharacter'] ?? '-');
-        $slug = preg_replace('/[ \t\x{00A0}\-+_]+/u', $fallbackCharacter, $slug);
+        $slug = (string)preg_replace('/[ \t\x{00A0}\-+_]+/u', $fallbackCharacter, $slug);
 
-        if (!\Normalizer::isNormalized((string)$slug)) {
-            $slug = \Normalizer::normalize((string)$slug);
+        if (!\Normalizer::isNormalized($slug)) {
+            $slug = \Normalizer::normalize($slug) ?: $slug;
         }
 
         // Convert extended letters to ascii equivalents
@@ -123,11 +124,11 @@ class SlugHelper
         $slug = GeneralUtility::makeInstance(CharsetConverter::class)->specCharsToASCII('utf-8', $slug);
 
         // Get rid of all invalid characters, but allow slashes
-        $slug = preg_replace('/[^\p{L}\p{M}0-9\/' . preg_quote($fallbackCharacter) . ']/u', '', $slug);
+        $slug = (string)preg_replace('/[^\p{L}\p{M}0-9\/' . preg_quote($fallbackCharacter) . ']/u', '', $slug);
 
         // Convert multiple fallback characters to a single one
         if ($fallbackCharacter !== '') {
-            $slug = preg_replace('/' . preg_quote($fallbackCharacter) . '{2,}/', $fallbackCharacter, $slug);
+            $slug = (string)preg_replace('/' . preg_quote($fallbackCharacter) . '{2,}/', $fallbackCharacter, $slug);
         }
 
         // Ensure slug is lower cased after all replacement was done
@@ -213,7 +214,7 @@ class SlugHelper
         $slug = $this->sanitize($slug);
         // No valid data found
         if ($slug === '' || $slug === '/') {
-            $slug = 'default-' . GeneralUtility::shortMD5(json_encode($recordData));
+            $slug = 'default-' . md5((string)json_encode($recordData));
         }
         if ($this->prependSlashInSlug && ($slug[0] ?? '') !== '/') {
             $slug = '/' . $slug;
@@ -258,10 +259,10 @@ class SlugHelper
         $this->applyRecordConstraint($queryBuilder, $recordId);
         $this->applyLanguageConstraint($queryBuilder, $languageId);
         $this->applyWorkspaceConstraint($queryBuilder, $state);
-        $statement = $queryBuilder->execute();
+        $statement = $queryBuilder->executeQuery();
 
         $records = $this->resolveVersionOverlays(
-            $statement->fetchAll()
+            $statement->fetchAllAssociative()
         );
         return count($records) === 0;
     }
@@ -291,10 +292,10 @@ class SlugHelper
         $this->applyRecordConstraint($queryBuilder, $recordId);
         $this->applyLanguageConstraint($queryBuilder, $languageId);
         $this->applyWorkspaceConstraint($queryBuilder, $state);
-        $statement = $queryBuilder->execute();
+        $statement = $queryBuilder->executeQuery();
 
         $records = $this->resolveVersionOverlays(
-            $statement->fetchAll()
+            $statement->fetchAllAssociative()
         );
         if (count($records) === 0) {
             return true;
@@ -351,10 +352,10 @@ class SlugHelper
         $this->applyRecordConstraint($queryBuilder, $recordId);
         $this->applyLanguageConstraint($queryBuilder, $languageId);
         $this->applyWorkspaceConstraint($queryBuilder, $state);
-        $statement = $queryBuilder->execute();
+        $statement = $queryBuilder->executeQuery();
 
         $records = $this->resolveVersionOverlays(
-            $statement->fetchAll()
+            $statement->fetchAllAssociative()
         );
 
         return count($records) === 0;
@@ -386,14 +387,14 @@ class SlugHelper
         $newValue = $slug;
         $counter = 0;
         while (
-            !call_user_func($isUnique, $newValue, $state)
+            !$isUnique($newValue, $state)
             && ++$counter < 100
         ) {
             $newValue = $this->sanitize($rawValue . '-' . $counter);
         }
         if ($counter === 100) {
             $uniqueId = StringUtility::getUniqueId();
-            $newValue = $this->sanitize($rawValue . '-' . GeneralUtility::shortMD5($uniqueId));
+            $newValue = $this->sanitize($rawValue . '-' . md5($uniqueId));
         }
         return $newValue;
     }
@@ -488,8 +489,9 @@ class SlugHelper
     }
 
     /**
-     * @param QueryBuilder $queryBuilder
-     * @param int $languageId
+     * Apply constraint to fetch records with same language (Slug / language should be unique).
+     * If language is -1 (all languages), there should not be any other records with the
+     * same slug of any language (or -1).
      */
     protected function applyLanguageConstraint(QueryBuilder $queryBuilder, int $languageId)
     {
@@ -497,12 +499,23 @@ class SlugHelper
         if (!is_string($languageFieldName)) {
             return;
         }
+        if ($languageId === -1) {
+            // if language is -1 "all languages" we need to check against all languages, thus not adding
+            // any kind of language constraints.
+            return;
+        }
 
-        // Only check records of the given language
+        // Only check records of the given language or -1 (all languages)
         $queryBuilder->andWhere(
-            $queryBuilder->expr()->eq(
-                $languageFieldName,
-                $queryBuilder->createNamedParameter($languageId, \PDO::PARAM_INT)
+            $queryBuilder->expr()->or(
+                $queryBuilder->expr()->eq(
+                    $languageFieldName,
+                    $queryBuilder->createNamedParameter($languageId, Connection::PARAM_INT)
+                ),
+                $queryBuilder->expr()->eq(
+                    $languageFieldName,
+                    $queryBuilder->createNamedParameter(-1, Connection::PARAM_INT)
+                )
             )
         );
     }
@@ -540,7 +553,7 @@ class SlugHelper
         $queryBuilder->andWhere(
             $queryBuilder->expr()->eq(
                 'pid',
-                $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
             )
         );
     }
@@ -557,12 +570,12 @@ class SlugHelper
         }
 
         $queryBuilder->andWhere(
-            $queryBuilder->expr()->neq('uid', $queryBuilder->createNamedParameter($recordId, \PDO::PARAM_INT))
+            $queryBuilder->expr()->neq('uid', $queryBuilder->createNamedParameter($recordId, Connection::PARAM_INT))
         );
         if ($this->workspaceId > 0 && $this->workspaceEnabled) {
-            $liveId = BackendUtility::getLiveVersionIdOfRecord($this->tableName, $recordId) ?? $recordId;
+            $liveId = BackendUtility::getLiveVersionIdOfRecord($this->tableName, (int)$recordId) ?? $recordId;
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->neq('uid', $queryBuilder->createNamedParameter($liveId, \PDO::PARAM_INT))
+                $queryBuilder->expr()->neq('uid', $queryBuilder->createNamedParameter($liveId, Connection::PARAM_INT))
             );
         }
     }
@@ -605,12 +618,11 @@ class SlugHelper
      */
     protected function resolveParentPageRecord(int $pid, int $languageId): ?array
     {
-        $parentPageRecord = null;
         $rootLine = BackendUtility::BEgetRootLine($pid, '', true, ['nav_title']);
         $excludeDokTypes = [
             PageRepository::DOKTYPE_SPACER,
             PageRepository::DOKTYPE_RECYCLER,
-            PageRepository::DOKTYPE_SYSFOLDER
+            PageRepository::DOKTYPE_SYSFOLDER,
         ];
         do {
             $parentPageRecord = array_shift($rootLine);

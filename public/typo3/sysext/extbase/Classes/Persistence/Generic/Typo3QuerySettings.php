@@ -15,18 +15,21 @@
 
 namespace TYPO3\CMS\Extbase\Persistence\Generic;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\LanguageAspect;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
-use TYPO3\CMS\Extbase\Service\EnvironmentService;
 
 /**
  * Query settings, reflects the settings unique to TYPO3 CMS.
  */
 class Typo3QuerySettings implements QuerySettingsInterface
 {
+    protected ConfigurationManagerInterface $configurationManager;
+    protected Context $context;
+
     /**
      * Flag if the storage page should be respected for the query.
      *
@@ -86,38 +89,27 @@ class Typo3QuerySettings implements QuerySettingsInterface
      */
     protected $languageUid = 0;
 
-    /**
-     * @var EnvironmentService
-     */
-    protected $environmentService;
-
-    /**
-     * @param EnvironmentService $environmentService
-     */
-    public function injectEnvironmentService(EnvironmentService $environmentService)
-    {
-        $this->environmentService = $environmentService;
-    }
-
-    /**
-     * As long as we use a feature flag ignoreAllEnableFieldsInBe to determine the default behavior, the
-     * initializeObject is responsible for handling that.
-     */
-    public function initializeObject()
-    {
-        /** @var ObjectManager $objectManager */
-        $objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        /** @var ConfigurationManagerInterface $configurationManager */
-        $configurationManager = $objectManager->get(ConfigurationManagerInterface::class);
-        if ($this->environmentService->isEnvironmentInBackendMode() && $configurationManager->isFeatureEnabled('ignoreAllEnableFieldsInBe')) {
+    public function __construct(
+        Context $context,
+        ConfigurationManagerInterface $configurationManager
+    ) {
+        // QuerySettings should always keep its own Context, as they can differ
+        // Currently this is only used for reading, but might be improved in the future
+        $this->context = clone $context;
+        $this->configurationManager = $configurationManager;
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend()
+            && $this->configurationManager->isFeatureEnabled('ignoreAllEnableFieldsInBe')) {
             $this->setIgnoreEnableFields(true);
         }
         /** @var LanguageAspect $languageAspect */
-        $languageAspect = GeneralUtility::makeInstance(Context::class)->getAspect('language');
+        $languageAspect = $this->context->getAspect('language');
         $this->setLanguageUid($languageAspect->getContentId());
         $this->setLanguageOverlayMode(false);
 
-        if ($this->environmentService->isEnvironmentInFrontendMode()) {
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
+        ) {
             $overlayMode = $languageAspect->getLegacyOverlayType() === 'hideNonTranslated' ? 'hideNonTranslated' : (bool)$languageAspect->getLegacyOverlayType();
             $this->setLanguageOverlayMode($overlayMode);
         } elseif ((int)GeneralUtility::_GP('L')) {
@@ -211,9 +203,14 @@ class Typo3QuerySettings implements QuerySettingsInterface
      *
      * @param string $languageMode
      * @return QuerySettingsInterface instance of $this to allow method chaining
+     * @deprecated since TYPO3 11.0, will be removed in version 12.0
      */
     public function setLanguageMode($languageMode = '')
     {
+        trigger_error(
+            __METHOD__ . ' does not have any functionality any more, stop calling it.',
+            E_USER_DEPRECATED
+        );
         return $this;
     }
 
@@ -221,9 +218,14 @@ class Typo3QuerySettings implements QuerySettingsInterface
      * Language Mode is NOT used anymore, so just avoid using it. Will be deprecated in the future.
      *
      * @return string NULL, "content_fallback", "strict" or "ignore"
+     * @deprecated since TYPO3 11.0, will be removed in version 12.0
      */
     public function getLanguageMode()
     {
+        trigger_error(
+            __METHOD__ . ' does not have any functionality any more, stop calling it.',
+            E_USER_DEPRECATED
+        );
         return null;
     }
 

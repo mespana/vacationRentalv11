@@ -79,11 +79,13 @@ class Indexer implements LoggerAwareInterface
         }
 
         $fileProperties = $this->gatherFileInformationArray($identifier);
-        $record = $this->getFileIndexRepository()->addRaw($fileProperties);
+        $fileIndexRepository = $this->getFileIndexRepository();
 
+        $record = $fileIndexRepository->addRaw($fileProperties);
         $fileObject = $this->getResourceFactory()->getFileObject($record['uid'], $record);
-        $metaData = $this->extractRequiredMetaData($fileObject);
+        $fileIndexRepository->updateIndexingTime($fileObject->getUid());
 
+        $metaData = $this->extractRequiredMetaData($fileObject);
         if ($this->storage->autoExtractMetadataEnabled()) {
             $metaData = array_merge($metaData, $this->getExtractorService()->extractMetaData($fileObject));
         }
@@ -103,13 +105,16 @@ class Indexer implements LoggerAwareInterface
         $updatedInformation = $this->gatherFileInformationArray($fileObject->getIdentifier());
         $fileObject->updateProperties($updatedInformation);
 
-        $this->getFileIndexRepository()->update($fileObject);
-        $metaData = $this->extractRequiredMetaData($fileObject);
+        $fileIndexRepository = $this->getFileIndexRepository();
+        $fileIndexRepository->update($fileObject);
+        $fileIndexRepository->updateIndexingTime($fileObject->getUid());
 
+        $metaData = $this->extractRequiredMetaData($fileObject);
         if ($this->storage->autoExtractMetadataEnabled()) {
             $metaData = array_merge($metaData, $this->getExtractorService()->extractMetaData($fileObject));
         }
         $fileObject->getMetaData()->add($metaData)->save();
+
         return $fileObject;
     }
 
@@ -155,7 +160,7 @@ class Indexer implements LoggerAwareInterface
     public function extractMetaData(File $fileObject)
     {
         $metaData = array_merge([
-            $fileObject->getMetaData()->get()
+            $fileObject->getMetaData()->get(),
         ], $this->getExtractorService()->extractMetaData($fileObject));
 
         $fileObject->getMetaData()->add($metaData)->save();
@@ -213,7 +218,7 @@ class Indexer implements LoggerAwareInterface
             // Get the modification time for file-identifier from the storage
             $modificationTime = $this->storage->getFileInfoByIdentifier($fileIdentifier, ['mtime']);
             // Look if the the modification time in FS is higher than the one in database (key needed on timestamps)
-            $indexRecord = $this->getFileIndexRepository()->findOneByStorageUidAndIdentifier($this->storage->getUid(), $fileIdentifier);
+            $indexRecord = $this->getFileIndexRepository()->findOneByStorageAndIdentifier($this->storage, $fileIdentifier);
 
             if ($indexRecord !== false) {
                 $this->identifiedFileUids[] = $indexRecord['uid'];
@@ -270,9 +275,12 @@ class Indexer implements LoggerAwareInterface
                     $this->updateIndexEntry($fileObject);
                 }
             } catch (InvalidHashException $e) {
-                $this->logger->error('Unable to create hash for file ' . $identifier);
+                $this->logger->error('Unable to create hash for file: {identifier}', ['identifier' => $identifier]);
             } catch (\Exception $e) {
-                $this->logger->error('Unable to index / update file with identifier ' . $identifier . ' (Error: ' . $e->getMessage() . ')');
+                $this->logger->error('Unable to index / update file with identifier {identifier}', [
+                    'identifier' => $identifier,
+                    'exception' => $e,
+                ]);
             }
         }
     }
@@ -373,7 +381,7 @@ class Indexer implements LoggerAwareInterface
             'atime' => null,
             'mtime' => 'modification_date',
             'ctime' => 'creation_date',
-            'mimetype' => 'mime_type'
+            'mimetype' => 'mime_type',
         ];
         $mappedFileInfo = [];
         foreach ($fileInfo as $key => $value) {
@@ -395,7 +403,7 @@ class Indexer implements LoggerAwareInterface
      */
     protected function getFileIndexRepository()
     {
-        return FileIndexRepository::getInstance();
+        return GeneralUtility::makeInstance(FileIndexRepository::class);
     }
 
     /**
@@ -405,7 +413,7 @@ class Indexer implements LoggerAwareInterface
      */
     protected function getMetaDataRepository()
     {
-        return MetaDataRepository::getInstance();
+        return GeneralUtility::makeInstance(MetaDataRepository::class);
     }
 
     /**

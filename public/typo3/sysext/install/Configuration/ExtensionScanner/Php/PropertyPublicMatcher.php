@@ -165,11 +165,6 @@ return [
             'Breaking-55298-DecoupledHistoryFunctionality.rst',
         ],
     ],
-    'TYPO3\CMS\Backend\Controller\ContentElement\ElementHistoryController->content' => [
-        'restFiles' => [
-            'Breaking-55298-DecoupledHistoryFunctionality.rst',
-        ],
-    ],
     'TYPO3\CMS\Backend\Controller\ContentElement\ElementHistoryController->doc' => [
         'restFiles' => [
             'Breaking-55298-DecoupledHistoryFunctionality.rst',
@@ -304,6 +299,7 @@ return [
         'restFiles' => [
             'Deprecation-83273-PublicPropertiesOfTemplateService.rst',
             'Breaking-87193-DeprecatedFunctionalityRemoved.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Core\TypoScript\TemplateService->sectionsMatch' => [
@@ -346,7 +342,7 @@ return [
         'restFiles' => [
             'Deprecation-83905-TypoScriptFrontendController-page_cache_reg1.rst',
             'Breaking-87193-DeprecatedFunctionalityRemoved.rst',
-        ]
+        ],
     ],
     'TYPO3\CMS\Backend\Tree\View\AbstractTreeView->dataLookup' => [
         'restFiles' => [
@@ -373,12 +369,6 @@ return [
         ],
     ],
     'TYPO3\CMS\Backend\Controller\File\CreateFolderController->target' => [
-        'restFiles' => [
-            'Deprecation-84289-UseServerRequestInterfaceInFileCreateFolderController.rst',
-            'Breaking-87193-DeprecatedFunctionalityRemoved.rst',
-        ],
-    ],
-    'TYPO3\CMS\Backend\Controller\File\CreateFolderController->content' => [
         'restFiles' => [
             'Deprecation-84289-UseServerRequestInterfaceInFileCreateFolderController.rst',
             'Breaking-87193-DeprecatedFunctionalityRemoved.rst',
@@ -417,13 +407,13 @@ return [
     'TYPO3\CMS\IndexedSearch\Lexer->csObj' => [
         'restFiles' => [
             'Deprecation-85125-UsagesOfCharsetConverterInCore.rst',
-            'Breaking-87193-DeprecatedFunctionalityRemoved.rst'
+            'Breaking-87193-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\IndexedSearch\Indexer->csObj' => [
         'restFiles' => [
             'Deprecation-85125-UsagesOfCharsetConverterInCore.rst',
-            'Breaking-87193-DeprecatedFunctionalityRemoved.rst'
+            'Breaking-87193-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->showHiddenPage' => [
@@ -558,6 +548,7 @@ return [
     'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->sys_language_isocode' => [
         'restFiles' => [
             'Deprecation-88559-TSFE-sys_language_isocode.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\IndexedSearch\Indexer->cHashParams' => [
@@ -568,6 +559,7 @@ return [
     'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->fePreview' => [
         'restFiles' => [
             'Feature-88791-IntroducePreviewAspectInContext.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Recordlist\RecordList\DatabaseRecordList->modSharedTSconfig' => [
@@ -599,42 +591,50 @@ return [
         'restFiles' => [
             'Deprecation-88792-ForceTemplateParsingInTSFEAndTemplateService.rst',
             'Feature-88792-AddTypoScriptAspectToHandleTypoScriptRenderingContextSettings.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Core\TypoScript\TemplateService->forceTemplateParsing' => [
         'restFiles' => [
             'Deprecation-88792-ForceTemplateParsingInTSFEAndTemplateService.rst',
             'Feature-88792-AddTypoScriptAspectToHandleTypoScriptRenderingContextSettings.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->cHash' => [
         'restFiles' => [
             'Deprecation-89001-InternalPublicTSFEProperties.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->cHash_array' => [
         'restFiles' => [
             'Deprecation-89001-InternalPublicTSFEProperties.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->domainStartPage' => [
         'restFiles' => [
             'Deprecation-89001-InternalPublicTSFEProperties.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Backend\History\RecordHistory->changeLog' => [
         'restFiles' => [
             'Deprecation-89127-CleanupRecordHistoryHandling.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Backend\History\RecordHistory->lastHistoryEntry' => [
         'restFiles' => [
             'Deprecation-89127-CleanupRecordHistoryHandling.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->divSection' => [
         'restFiles' => [
             'Deprecation-89722-GMENU_LAYERSRelatedPropertyTSFE-divSection.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Frontend\Plugin\AbstractPlugin->pi_USER_INT_obj' => [
@@ -650,11 +650,263 @@ return [
     'TYPO3\CMS\Core\DataHandling\DataHandler->defaultPermissions' => [
         'restFiles' => [
             'Deprecation-90019-PagePermissionLogicByDataHandler.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Core\DataHandling\DataHandler->pMap' => [
         'restFiles' => [
             'Deprecation-90019-PagePermissionLogicByDataHandler.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->additionalJavaScript' => [
+        'restFiles' => [
+            'Breaking-91563-PHP-basedJSCSSInclusionsForFrontendRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->additionalCSS' => [
+        'restFiles' => [
+            'Breaking-91563-PHP-basedJSCSSInclusionsForFrontendRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->JSCode' => [
+        'restFiles' => [
+            'Breaking-91563-PHP-basedJSCSSInclusionsForFrontendRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->inlineJS' => [
+        'restFiles' => [
+            'Breaking-91563-PHP-basedJSCSSInclusionsForFrontendRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->showHiddenRecords' => [
+        'restFiles' => [
+            'Breaking-92499-AdminPanelDoesNotPreviewHiddenFrontendUserGroups.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\DataHandling\DataHandler->deleteTree' => [
+        'restFiles' => [
+            'Breaking-92560-BackendEditorsCanAlwaysDeletePagesRecursive.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->auth_timeout_field' => [
+        'restFiles' => [
+            'Breaking-92802-DatabaseBasedAuthenticationTimeoutFieldRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->warningEmail' => [
+        'restFiles' => [
+            'Breaking-92801-RemovedFailedLoginFunctionalityFromUserAuthenticationObject.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->warningPeriod' => [
+        'restFiles' => [
+            'Breaking-92801-RemovedFailedLoginFunctionalityFromUserAuthenticationObject.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->warningMax' => [
+        'restFiles' => [
+            'Breaking-92801-RemovedFailedLoginFunctionalityFromUserAuthenticationObject.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->loginFailure' => [
+        'restFiles' => [
+            'Breaking-92989-AbstractUserAuthentication-loginFailureRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->svConfig' => [
+        'restFiles' => [
+            'Breaking-92990-AbstractUserAuthentication-svConfigRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->id' => [
+        'restFiles' => [
+            'Breaking-93023-ReworkedSessionHandling.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->hash_length' => [
+        'restFiles' => [
+            'Breaking-93023-ReworkedSessionHandling.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->sessionTimeout' => [
+        'restFiles' => [
+            'Breaking-93023-ReworkedSessionHandling.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->gc_time' => [
+        'restFiles' => [
+            'Breaking-93023-ReworkedSessionHandling.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->gc_probability' => [
+        'restFiles' => [
+            'Breaking-93023-ReworkedSessionHandling.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->newSessionID' => [
+        'restFiles' => [
+            'Breaking-93023-ReworkedSessionHandling.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Authentication\FrontendUserAuthentication->sesData_change' => [
+        'restFiles' => [
+            'Breaking-93023-ReworkedSessionHandling.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Authentication\FrontendUserAuthentication->lifetime' => [
+        'restFiles' => [
+            'Breaking-93023-ReworkedSessionHandling.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->sendNoCacheHeaders' => [
+        'restFiles' => [
+            'Breaking-93047-RemovedPropertySendNoCacheHeadersInAbstractUserAuthentication.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\BackendUserAuthentication->sendNoCacheHeaders' => [
+        'restFiles' => [
+            'Breaking-93047-RemovedPropertySendNoCacheHeadersInAbstractUserAuthentication.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Authentication\FrontendUserAuthentication->sendNoCacheHeaders' => [
+        'restFiles' => [
+            'Breaking-93047-RemovedPropertySendNoCacheHeadersInAbstractUserAuthentication.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\BackendUserAuthentication->groupList' => [
+        'restFiles' => [
+            'Breaking-93062-VariousGroup-relatedPublicPropertiesInBE_USERRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\BackendUserAuthentication->includeGroupArray' => [
+        'restFiles' => [
+            'Breaking-93062-VariousGroup-relatedPublicPropertiesInBE_USERRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AbstractUserAuthentication->forceSetCookie' => [
+        'restFiles' => [
+            'Breaking-93073-AbstractUserAuthentication-forceSetCookieRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Authentication\AuthenticationService->db_groups' => [
+        'restFiles' => [
+            'Breaking-93108-ReworkedInternalUserGroupFetchingForFrontendUsers.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Authentication\FrontendUserAuthentication->TSdataArray' => [
+        'restFiles' => [
+            'Breaking-93108-ReworkedInternalUserGroupFetchingForFrontendUsers.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Authentication\FrontendUserAuthentication->userTS' => [
+        'restFiles' => [
+            'Breaking-93108-ReworkedInternalUserGroupFetchingForFrontendUsers.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Authentication\FrontendUserAuthentication->userTSUpdated' => [
+        'restFiles' => [
+            'Breaking-93108-ReworkedInternalUserGroupFetchingForFrontendUsers.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Authentication\FrontendUserAuthentication->userData_change' => [
+        'restFiles' => [
+            'Breaking-93108-ReworkedInternalUserGroupFetchingForFrontendUsers.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\TypoScript\Parser\TypoScriptParser->breakPointLN' => [
+        'restFiles' => [
+            'Deprecation-93726-DeprecatedTypoScriptParserRelatedProperties.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\TypoScript\Parser\TypoScriptParser->parentObject' => [
+        'restFiles' => [
+            'Deprecation-93726-DeprecatedTypoScriptParserRelatedProperties.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\TypoScript\TemplateService->ext_constants_BRP' => [
+        'restFiles' => [
+            'Deprecation-93726-DeprecatedTypoScriptParserRelatedProperties.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\TypoScript\TemplateService->ext_config_BRP' => [
+        'restFiles' => [
+            'Deprecation-93726-DeprecatedTypoScriptParserRelatedProperties.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer->align' => [
+        'restFiles' => [
+            'Deprecation-94958-ContentObjectRendererProperties.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer->oldData' => [
+        'restFiles' => [
+            'Deprecation-94958-ContentObjectRendererProperties.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer->alternativeData' => [
+        'restFiles' => [
+            'Deprecation-94958-ContentObjectRendererProperties.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer->currentRecordTotal' => [
+        'restFiles' => [
+            'Deprecation-94958-ContentObjectRendererProperties.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer->recordRegister' => [
+        'restFiles' => [
+            'Deprecation-94958-ContentObjectRendererProperties.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->cObjectDepthCounter' => [
+        'restFiles' => [
+            'Deprecation-94957-TypoScriptFrontendController-cObjectDepthCounter.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->displayEditIcons' => [
+        'restFiles' => [
+            'Deprecation-94953-EditPanelRelatedFrontendFunctionality.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->displayFieldEditIcons' => [
+        'restFiles' => [
+            'Deprecation-94953-EditPanelRelatedFrontendFunctionality.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Plugin\AbstractPlugin->pi_EPtemp_cObj' => [
+        'restFiles' => [
+            'Deprecation-94953-EditPanelRelatedFrontendFunctionality.rst',
+        ],
+    ],
+    'TYPO3\CMS\Extbase\Mvc\Controller\ActionController->controllerContext' => [
+        'restFiles' => [
+            'Deprecation-95139-ExtbaseControllerContext.rst',
+        ],
+    ],
+    'TYPO3\CMS\Extbase\Mvc\View\JsonView->controllerContext' => [
+        'restFiles' => [
+            'Deprecation-95139-ExtbaseControllerContext.rst',
+        ],
+    ],
+    'TYPO3\CMS\Fluid\Core\Rendering\RenderingContext->controllerContext' => [
+        'restFiles' => [
+            'Deprecation-95139-ExtbaseControllerContext.rst',
+        ],
+    ],
+    'TYPO3\CMS\Fluid\View\AbstractTemplateView->controllerContext' => [
+        'restFiles' => [
+            'Deprecation-95139-ExtbaseControllerContext.rst',
+        ],
+    ],
+    'TYPO3\CMS\Form\Domain\Renderer\AbstractElementRenderer->controllerContext' => [
+        'restFiles' => [
+            'Deprecation-95139-ExtbaseControllerContext.rst',
+        ],
+    ],
+    'TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController->ATagParams' => [
+        'restFiles' => [
+            'Deprecation-95219-TypoScriptFrontendController-ATagParams.rst',
         ],
     ],
 ];

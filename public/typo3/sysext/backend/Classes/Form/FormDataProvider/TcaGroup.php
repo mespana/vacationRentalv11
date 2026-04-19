@@ -43,7 +43,6 @@ class TcaGroup implements FormDataProviderInterface
         foreach ($result['processedTca']['columns'] as $fieldName => $fieldConfig) {
             if (empty($fieldConfig['config']['type'])
                 || $fieldConfig['config']['type'] !== 'group'
-                || empty($fieldConfig['config']['internal_type'])
             ) {
                 continue;
             }
@@ -65,7 +64,7 @@ class TcaGroup implements FormDataProviderInterface
 
             $items = [];
             $sanitizedClipboardElements = [];
-            $internalType = $fieldConfig['config']['internal_type'];
+            $internalType = (string)($fieldConfig['config']['internal_type'] ?? 'db');
             if ($internalType === 'db') {
                 if (empty($fieldConfig['config']['allowed'])) {
                     throw new \RuntimeException(
@@ -80,19 +79,19 @@ class TcaGroup implements FormDataProviderInterface
                 $relationHandler = GeneralUtility::makeInstance(RelationHandler::class);
                 $relationHandler->start(
                     $databaseRowFieldContent,
-                    $fieldConfig['config']['allowed'],
-                    $fieldConfig['config']['MM'],
+                    $fieldConfig['config']['allowed'] ?? '',
+                    $fieldConfig['config']['MM'] ?? '',
                     $MMuid,
-                    $result['tableName'],
-                    $fieldConfig['config']
+                    $result['tableName'] ?? '',
+                    $fieldConfig['config'] ?? []
                 );
                 $relationHandler->getFromDB();
                 $relationHandler->processDeletePlaceholder();
                 $relations = $relationHandler->getResolvedItemArray();
                 foreach ($relations as $relation) {
                     $tableName = $relation['table'];
-                    $uid = $relation['uid'];
-                    $record = BackendUtility::getRecordWSOL($tableName, $uid);
+                    $record = $relation['record'];
+                    BackendUtility::workspaceOL($tableName, $record);
                     $title = BackendUtility::getRecordTitle($tableName, $record, false, false);
                     $items[] = [
                         'table' => $tableName,
@@ -149,8 +148,8 @@ class TcaGroup implements FormDataProviderInterface
                 }
             } else {
                 throw new \UnexpectedValueException(
-                    'TCA internal_type of field "' . $fieldName . '" in table ' . $result['tableName']
-                    . ' must be set to "db" or "folder".',
+                    'Invalid TCA internal_type "' . $internalType . '" for field "' . $fieldName
+                    . '" of table "' . $result['tableName'] . '". Valid values are "db" (default) and "folder".',
                     1438780511
                 );
             }

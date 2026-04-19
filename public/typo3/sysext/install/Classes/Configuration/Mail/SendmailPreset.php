@@ -15,7 +15,6 @@
 
 namespace TYPO3\CMS\Install\Configuration\Mail;
 
-use TYPO3\CMS\Install\Configuration;
 use TYPO3\CMS\Install\Configuration\AbstractPreset;
 
 /**
@@ -44,7 +43,7 @@ class SendmailPreset extends AbstractPreset
         'MAIL/transport_smtp_encrypt' => '',
         'MAIL/transport_smtp_username' => '',
         'MAIL/transport_smtp_password' => '',
-        ];
+    ];
 
     /**
      * Get configuration values to activate prefix
@@ -55,7 +54,7 @@ class SendmailPreset extends AbstractPreset
     {
         $configurationValues = $this->configurationValues;
         $configurationValues['MAIL/transport_sendmail_command'] = $this->getSendmailPath();
-        if ($this->postValues['Mail']['enable'] === 'Sendmail') {
+        if (($this->postValues['Mail']['enable'] ?? false) === 'Sendmail') {
             $configurationValues['MAIL/transport'] = 'sendmail';
         }
         return $configurationValues;

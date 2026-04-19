@@ -21,9 +21,11 @@ use Doctrine\Common\EventManager;
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Driver;
 use Doctrine\DBAL\Driver\ServerInfoAwareConnection;
-use Doctrine\DBAL\Driver\Statement;
-use Doctrine\DBAL\Platforms\PostgreSqlPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQL94Platform as PostgreSqlPlatform;
 use Doctrine\DBAL\Platforms\SQLServer2012Platform;
+use Doctrine\DBAL\Result;
+use Doctrine\DBAL\Schema\AbstractSchemaManager;
+use Doctrine\DBAL\Types\Type;
 use Doctrine\DBAL\VersionAwarePlatformDriver;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
@@ -39,32 +41,32 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
     /**
      * Represents a SQL NULL data type.
      */
-    const PARAM_NULL = \PDO::PARAM_NULL; // 0
+    public const PARAM_NULL = \PDO::PARAM_NULL; // 0
 
     /**
      * Represents a SQL INTEGER data type.
      */
-    const PARAM_INT = \PDO::PARAM_INT; // 1
+    public const PARAM_INT = \PDO::PARAM_INT; // 1
 
     /**
      * Represents a SQL CHAR, VARCHAR data type.
      */
-    const PARAM_STR = \PDO::PARAM_STR; // 2
+    public const PARAM_STR = \PDO::PARAM_STR; // 2
 
     /**
      * Represents a SQL large object data type.
      */
-    const PARAM_LOB = \PDO::PARAM_LOB; // 3
+    public const PARAM_LOB = \PDO::PARAM_LOB; // 3
 
     /**
      * Represents a recordset type. Not currently supported by any drivers.
      */
-    const PARAM_STMT = \PDO::PARAM_STMT; // 4
+    public const PARAM_STMT = \PDO::PARAM_STMT; // 4
 
     /**
      * Represents a boolean data type.
      */
-    const PARAM_BOOL = \PDO::PARAM_BOOL; // 5
+    public const PARAM_BOOL = \PDO::PARAM_BOOL; // 5
 
     /** @var ExpressionBuilder */
     protected $_expr;
@@ -82,9 +84,9 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
      * @param Configuration|null $config The configuration, optional.
      * @param EventManager|null $em The event manager, optional.
      *
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      */
-    public function __construct(array $params, Driver $driver, Configuration $config = null, EventManager $em = null)
+    public function __construct(array $params, Driver $driver, ?Configuration $config = null, ?EventManager $em = null)
     {
         parent::__construct($params, $driver, $config, $em);
         $this->_expr = GeneralUtility::makeInstance(ExpressionBuilder::class, $this);
@@ -103,9 +105,7 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
         }
 
         foreach ($this->prepareConnectionCommands as $command) {
-            if ($this->executeUpdate($command) === false) {
-                $this->logger->critical('Could not initialize DB connection with query "' . $command . '": ' . $this->errorInfo());
-            }
+            $this->executeStatement($command);
         }
 
         return true;
@@ -188,10 +188,21 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
     }
 
     /**
+     * Quotes like wildcards for given string value.
+     *
+     * @param string $value The value to be quoted.
+     *
+     * @return string The quoted value.
+     */
+    public function escapeLikeWildcards(string $value): string
+    {
+        return addcslashes($value, '_%');
+    }
+
+    /**
      * Inserts a table row with specified data.
      *
      * All SQL identifiers are expected to be unquoted and will be quoted when building the query.
-     * Table expression and columns are not escaped and are not safe for user-input.
      *
      * @param string $tableName The name of the table to insert data into.
      * @param array $data An associative array containing column-value pairs.
@@ -212,7 +223,6 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
      * Bulk inserts table rows with specified data.
      *
      * All SQL identifiers are expected to be unquoted and will be quoted when building the query.
-     * Table expression and columns are not escaped and are not safe for user-input.
      *
      * @param string $tableName The name of the table to insert data into.
      * @param array $data An array containing associative arrays of column-value pairs or just the values to be inserted.
@@ -235,7 +245,6 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
      * Executes an SQL SELECT statement on a table.
      *
      * All SQL identifiers are expected to be unquoted and will be quoted when building the query.
-     * Table expression and columns are not escaped and are not safe for user-input.
      *
      * @param string[] $columns The columns of the table which to select.
      * @param string $tableName The name of the table on which to select.
@@ -245,7 +254,7 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
      * @param int $limit The maximum number of rows to return.
      * @param int $offset The first result row to select (when used with limit)
      *
-     * @return Statement|\Doctrine\DBAL\ForwardCompatibility\Result|\Doctrine\DBAL\Driver\ResultStatement  The executed statement.
+     * @return Result The executed statement.
      */
     public function select(
         array $columns,
@@ -277,14 +286,13 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
             $query->setFirstResult($offset);
         }
 
-        return $query->execute();
+        return $query->executeQuery();
     }
 
     /**
      * Executes an SQL UPDATE statement on a table.
      *
      * All SQL identifiers are expected to be unquoted and will be quoted when building the query.
-     * Table expression and columns are not escaped and are not safe for user-input.
      *
      * @param string $tableName The name of the table to update.
      * @param array $data An associative array containing column-value pairs.
@@ -307,7 +315,6 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
      * Executes an SQL DELETE statement on a table.
      *
      * All SQL identifiers are expected to be unquoted and will be quoted when building the query.
-     * Table expression and columns are not escaped and are not safe for user-input.
      *
      * @param string $tableName The name of the table on which to delete.
      * @param array $identifier The deletion criteria. An associative array containing column-value pairs.
@@ -328,7 +335,6 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
      * Executes an SQL TRUNCATE statement on a table.
      *
      * All SQL identifiers are expected to be unquoted and will be quoted when building the query.
-     * Table expression is not escaped and not safe for user-input.
      *
      * @param string $tableName The name of the table to truncate.
      * @param bool $cascade Not supported on many platforms but would cascade the truncate by following foreign keys.
@@ -337,7 +343,7 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
      */
     public function truncate(string $tableName, bool $cascade = false): int
     {
-        return $this->executeUpdate(
+        return $this->executeStatement(
             $this->getDatabasePlatform()->getTruncateTableSQL(
                 $this->quoteIdentifier($tableName),
                 $cascade
@@ -364,7 +370,7 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
             $query->andWhere($query->expr()->eq($identifier, $query->createNamedParameter($value)));
         }
 
-        return (int)$query->execute()->fetchColumn(0);
+        return (int)$query->executeQuery()->fetchOne();
     }
 
     /**
@@ -411,6 +417,17 @@ class Connection extends \Doctrine\DBAL\Connection implements LoggerAwareInterfa
         }
 
         return $version;
+    }
+
+    /**
+     * Creates a SchemaManager that can be used to inspect or change the
+     * database schema through the connection.
+     *
+     * This is a copy from Doctrine DBAL 3.x, and can be removed once Doctrine DBAL 3.2 is included
+     */
+    public function createSchemaManager(): AbstractSchemaManager
+    {
+        return $this->_driver->getSchemaManager($this);
     }
 
     /**

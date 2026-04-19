@@ -51,16 +51,17 @@ abstract class AbstractServiceProvider implements ServiceProviderInterface
         return [
             'middlewares' => [ static::class, 'configureMiddlewares' ],
             'backend.routes' => [ static::class, 'configureBackendRoutes' ],
+            'icons' => [ static::class, 'configureIcons' ],
         ];
     }
 
     /**
      * @param ContainerInterface $container
      * @param ArrayObject $middlewares
-     * @param string $path supplied when invoked internally through PseudoServiceProvider
+     * @param string|null $path supplied when invoked internally through PseudoServiceProvider
      * @return ArrayObject
      */
-    public static function configureMiddlewares(ContainerInterface $container, ArrayObject $middlewares, string $path = null): ArrayObject
+    public static function configureMiddlewares(ContainerInterface $container, ArrayObject $middlewares, ?string $path = null): ArrayObject
     {
         $packageConfiguration = ($path ?? static::getPackagePath()) . 'Configuration/RequestMiddlewares.php';
         if (file_exists($packageConfiguration)) {
@@ -79,7 +80,7 @@ abstract class AbstractServiceProvider implements ServiceProviderInterface
      * @param string|null $path supplied when invoked internally through PseudoServiceProvider
      * @return ArrayObject
      */
-    public static function configureBackendRoutes(ContainerInterface $container, ArrayObject $routes, string $path = null): ArrayObject
+    public static function configureBackendRoutes(ContainerInterface $container, ArrayObject $routes, ?string $path = null): ArrayObject
     {
         $path = $path ?? static::getPackagePath();
         $routesFileNameForPackage = $path . 'Configuration/Backend/Routes.php';
@@ -103,6 +104,19 @@ abstract class AbstractServiceProvider implements ServiceProviderInterface
         }
 
         return $routes;
+    }
+
+    public static function configureIcons(ContainerInterface $container, ArrayObject $icons, ?string $path = null): ArrayObject
+    {
+        $path = $path ?? static::getPackagePath();
+        $iconsFileNameForPackage = $path . 'Configuration/Icons.php';
+        if (file_exists($iconsFileNameForPackage)) {
+            $definedIconsInPackage = require $iconsFileNameForPackage;
+            if (is_array($definedIconsInPackage)) {
+                $icons->exchangeArray(array_merge($icons->getArrayCopy(), $definedIconsInPackage));
+            }
+        }
+        return $icons;
     }
 
     /**

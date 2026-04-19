@@ -27,17 +27,17 @@ class EnableFileService
     /**
      * @var string Relative path to ENABLE_INSTALL_TOOL file
      */
-    const INSTALL_TOOL_ENABLE_FILE_PATH = 'typo3conf/ENABLE_INSTALL_TOOL';
+    public const INSTALL_TOOL_ENABLE_FILE_PATH = 'typo3conf/ENABLE_INSTALL_TOOL';
 
     /**
      * @var string Relative path to  FIRST_INSTALL file
      */
-    const FIRST_INSTALL_FILE_PATH = 'FIRST_INSTALL';
+    public const FIRST_INSTALL_FILE_PATH = 'FIRST_INSTALL';
 
     /**
      * @var string Maximum age of ENABLE_INSTALL_TOOL file before it gets removed (in seconds)
      */
-    const INSTALL_TOOL_ENABLE_FILE_LIFETIME = 3600;
+    public const INSTALL_TOOL_ENABLE_FILE_LIFETIME = 3600;
 
     /**
      * @return bool
@@ -133,7 +133,7 @@ class EnableFileService
     {
         if (self::installToolEnableFileExists()) {
             $content = (string)@file_get_contents(self::getInstallToolEnableFilePath());
-            if (strpos($content, 'KEEP_FILE') !== false) {
+            if (str_contains($content, 'KEEP_FILE')) {
                 return true;
             }
         }
@@ -190,7 +190,7 @@ class EnableFileService
     {
         $files = scandir(Environment::getPublicPath() . '/');
         $files = is_array($files) ? $files : [];
-        $files = array_filter($files, function ($file) {
+        $files = array_filter($files, static function ($file) {
             return @is_file(Environment::getPublicPath() . '/' . $file) && preg_match('~^' . self::FIRST_INSTALL_FILE_PATH . '.*~i', $file);
         });
         return $files;

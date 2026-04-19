@@ -22,11 +22,11 @@ class CoreRelease
     protected const RELEASE_TYPE_REGULAR = 'regular';
     protected const RELEASE_TYPE_SECURITY = 'security';
 
-    protected $version;
-    protected $date;
-    protected $type;
-    protected $checksum;
-    protected $isElts;
+    protected string $version;
+    protected \DateTimeInterface $date;
+    protected string $type;
+    protected string $checksum;
+    protected bool $isElts;
 
     public function __construct(string $version, \DateTimeInterface $date, string $type, string $checksum, bool $isElts = false)
     {

@@ -19,7 +19,7 @@
     <div class="row">
         <div class="col-md-12">
             <div class="form-group">
-                <div class="input-group">
+                <div class="input-group flex-nowrap">
                     <span class="input-group-addon">Filter by:</span>
                     <select
                         class="chosen-select t3js-upgradeDocs-chosen-select"
@@ -41,13 +41,13 @@
                 <div class="panel-heading" role="tab" id="heading-{iterator.index}">
                     <h2 class="panel-title">
                         <a href="#version-{iterator.index}"
-                            class="collapsed" data-toggle="collapse"
+                            class="collapsed" data-bs-toggle="collapse"
                             aria-expanded="false"
                             aria-controls="#version-{iterator.index}"
                         >
                             <span class="caret"></span>
                             Version: <strong>{version}</strong>
-                            <span class="pull-right t3js-panel-loading"><core:icon identifier="spinner-circle" size="small" /></span>
+                            <span class="float-end t3js-panel-loading"><core:icon identifier="spinner-circle" size="small" /></span>
                         </a>
                     </h2>
                 </div>
@@ -61,7 +61,7 @@
         <div class="panel panel-default panel-version">
             <div class="panel-heading" role="tab" id="heading-read">
                 <h2 class="panel-title">
-                    <a href="#collapseRead" class="collapsed" data-toggle="collapse" aria-expanded="false"
+                    <a href="#collapseRead" class="collapsed" data-bs-toggle="collapse" aria-expanded="false"
                         aria-controls="collapseRead">
                         <span class="caret"></span>
                         Files marked as read
@@ -76,7 +76,7 @@
         <div class="panel panel-default panel-version">
             <div class="panel-heading" role="tab" id="heading-not-affected">
                 <h2 class="panel-title">
-                    <a href="#collapseNotAffected" class="collapsed" data-toggle="collapse">
+                    <a href="#collapseNotAffected" class="collapsed" data-bs-toggle="collapse">
                         <span class="caret"></span>
                         Files marked as not affected by extension scanner
                     </a>

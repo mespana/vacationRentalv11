@@ -17,8 +17,6 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Backend\View\Drawing;
 
-use Psr\Log\LoggerAwareTrait;
-use TYPO3\CMS\Backend\Clipboard\Clipboard;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Backend\View\BackendLayout\ContentFetcher;
 use TYPO3\CMS\Backend\View\BackendLayout\Grid\Grid;
@@ -29,17 +27,11 @@ use TYPO3\CMS\Backend\View\BackendLayout\Grid\LanguageColumn;
 use TYPO3\CMS\Backend\View\BackendLayout\RecordRememberer;
 use TYPO3\CMS\Backend\View\PageLayoutContext;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
-use TYPO3\CMS\Core\Imaging\Icon;
-use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
-use TYPO3\CMS\Core\Page\PageRenderer;
-use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext;
 use TYPO3\CMS\Extbase\Mvc\Request;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
 use TYPO3\CMS\Fluid\View\TemplateView;
 
 /**
@@ -49,52 +41,20 @@ use TYPO3\CMS\Fluid\View\TemplateView;
  * which renders the Resources/Private/PageLayout/PageLayout template
  * with necessary assigned template variables.
  *
- * - Initializes the clipboard used in the page layout
- * - Inserts an encoded paste icon as JS which is made visible when clipboard elements are registered
- *
  * @internal this is experimental and subject to change in TYPO3 v10 / v11
  */
 class BackendLayoutRenderer
 {
-    use LoggerAwareTrait;
-
-    /**
-     * @var IconFactory
-     */
-    protected $iconFactory;
-
-    /**
-     * @var PageLayoutContext
-     */
-    protected $context;
-
-    /**
-     * @var ContentFetcher
-     */
-    protected $contentFetcher;
-
-    /**
-     * @var Clipboard
-     */
-    protected $clipboard;
-
-    /**
-     * @var TemplateView
-     */
-    protected $view;
+    protected PageLayoutContext $context;
+    protected ContentFetcher $contentFetcher;
+    protected TemplateView $view;
 
     public function __construct(PageLayoutContext $context)
     {
         $this->context = $context;
         $this->contentFetcher = GeneralUtility::makeInstance(ContentFetcher::class, $context);
-        $this->iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        $this->initializeClipboard();
-        $objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        $controllerContext = $objectManager->get(ControllerContext::class);
-        $request = $objectManager->get(Request::class);
-        $controllerContext->setRequest($request);
         $this->view = GeneralUtility::makeInstance(TemplateView::class);
-        $this->view->getRenderingContext()->setControllerContext($controllerContext);
+        $this->view->getRenderingContext()->setRequest(GeneralUtility::makeInstance(Request::class));
         $this->view->getRenderingContext()->getTemplatePaths()->fillDefaultsByPackageName('backend');
         $this->view->getRenderingContext()->setControllerName('PageLayout');
         $this->view->assign('context', $context);
@@ -109,9 +69,11 @@ class BackendLayoutRenderer
         } else {
             $languageId = $context->getDrawingConfiguration()->getSelectedLanguageId();
         }
-        foreach ($context->getBackendLayout()->getStructure()['__config']['backend_layout.']['rows.'] ?? [] as $row) {
+        $rows = $context->getBackendLayout()->getStructure()['__config']['backend_layout.']['rows.'] ?? [];
+        ksort($rows);
+        foreach ($rows as $row) {
             $rowObject = GeneralUtility::makeInstance(GridRow::class, $context);
-            foreach ($row['columns.'] as $column) {
+            foreach (($row['columns.'] ?? []) as $column) {
                 $columnObject = GeneralUtility::makeInstance(GridColumn::class, $context, $column);
                 $rowObject->addColumn($columnObject);
                 if (isset($column['colPos'])) {
@@ -131,7 +93,7 @@ class BackendLayoutRenderer
     /**
      * @return LanguageColumn[]
      */
-    public function getLanguageColumnsForPageLayoutContext(PageLayoutContext $context): iterable
+    protected function getLanguageColumnsForPageLayoutContext(PageLayoutContext $context): iterable
     {
         $languageColumns = [];
         foreach ($context->getLanguagesToShow() as $siteLanguage) {
@@ -203,7 +165,7 @@ class BackendLayoutRenderer
 
             foreach ($grid->getRows() as $rows) {
                 foreach ($rows->getColumns() as $column) {
-                    if ($translationInfo['mode'] === 'connected') {
+                    if (($translationInfo['mode'] ?? '') === 'connected') {
                         foreach ($column->getItems() as $item) {
                             // check if translation exists
                             foreach ($translatedRows as $translation) {
@@ -236,10 +198,13 @@ class BackendLayoutRenderer
      */
     public function drawContent(bool $renderUnused = true): string
     {
+        $backendUser = $this->getBackendUser();
+
         $this->view->assign('hideRestrictedColumns', (bool)(BackendUtility::getPagesTSconfig($this->context->getPageId())['mod.']['web_layout.']['hideRestrictedCols'] ?? false));
         $this->view->assign('newContentTitle', $this->getLanguageService()->getLL('newContentElement'));
         $this->view->assign('newContentTitleShort', $this->getLanguageService()->getLL('content'));
-        $this->view->assign('allowEditContent', $this->getBackendUser()->check('tables_modify', 'tt_content'));
+        $this->view->assign('allowEditContent', $backendUser->check('tables_modify', 'tt_content'));
+        $this->view->assign('maxTitleLength', $backendUser->uc['titleLen'] ?? 20);
 
         if ($this->context->getDrawingConfiguration()->getLanguageMode()) {
             if ($this->context->getDrawingConfiguration()->getDefaultLanguageBinding()) {
@@ -296,79 +261,6 @@ class BackendLayoutRenderer
             }
         }
         return $rendered;
-    }
-
-    /**
-     * Initializes the clipboard for generating paste links
-     *
-     * @see \TYPO3\CMS\Backend\Controller\ContextMenuController::clipboardAction()
-     * @see \TYPO3\CMS\Filelist\Controller\FileListController::indexAction()
-     */
-    protected function initializeClipboard(): void
-    {
-        $this->clipboard = GeneralUtility::makeInstance(Clipboard::class);
-        $this->clipboard->initializeClipboard();
-        $this->clipboard->lockToNormal();
-        $this->clipboard->cleanCurrent();
-        $this->clipboard->endClipboard();
-
-        $elFromTable = $this->clipboard->elFromTable('tt_content');
-        if (!empty($elFromTable) && $this->isContentEditable()) {
-            $pasteItem = (int)substr((string)key($elFromTable), 11);
-            $pasteRecord = BackendUtility::getRecord('tt_content', (int)$pasteItem);
-            $pasteTitle = (string)($pasteRecord['header'] ?: $pasteItem);
-            $copyMode = $this->clipboard->clipData['normal']['mode'] ? '-' . $this->clipboard->clipData['normal']['mode'] : '';
-            $addExtOnReadyCode = '
-                     top.pasteIntoLinkTemplate = '
-                . $this->drawPasteIcon($pasteItem, $pasteTitle, $copyMode, 't3js-paste-into', 'pasteIntoColumn')
-                . ';
-                    top.pasteAfterLinkTemplate = '
-                . $this->drawPasteIcon($pasteItem, $pasteTitle, $copyMode, 't3js-paste-after', 'pasteAfterRecord')
-                . ';';
-        } else {
-            $addExtOnReadyCode = '
-                top.pasteIntoLinkTemplate = \'\';
-                top.pasteAfterLinkTemplate = \'\';';
-        }
-        GeneralUtility::makeInstance(PageRenderer::class)->addJsInlineCode('pasteLinkTemplates', $addExtOnReadyCode);
-    }
-
-    /**
-     * Draw a paste icon either for pasting into a column or for pasting after a record
-     *
-     * @param int $pasteItem ID of the item in the clipboard
-     * @param string $pasteTitle Title for the JS modal
-     * @param string $copyMode copy or cut
-     * @param string $cssClass CSS class to determine if pasting is done into column or after record
-     * @param string $title title attribute of the generated link
-     *
-     * @return string Generated HTML code with link and icon
-     */
-    private function drawPasteIcon(int $pasteItem, string $pasteTitle, string $copyMode, string $cssClass, string $title): string
-    {
-        $pasteIcon = json_encode(
-            ' <button type="button"'
-            . ' data-content="' . htmlspecialchars((string)$pasteItem) . '"'
-            . ' data-title="' . htmlspecialchars($pasteTitle) . '"'
-            . ' data-severity="warning"'
-            . ' class="t3js-paste t3js-paste' . htmlspecialchars($copyMode) . ' ' . htmlspecialchars($cssClass) . ' btn btn-default btn-sm"'
-            . ' title="' . htmlspecialchars($this->getLanguageService()->getLL($title)) . '">'
-            . $this->iconFactory->getIcon('actions-document-paste-into', Icon::SIZE_SMALL)->render()
-            . '</button>'
-        );
-        return $pasteIcon;
-    }
-
-    protected function isContentEditable(): bool
-    {
-        if ($this->getBackendUser()->isAdmin()) {
-            return true;
-        }
-
-        $pageRecord = $this->context->getPageRecord();
-        return !$pageRecord['editlock']
-            && $this->getBackendUser()->check('tables_modify', 'tt_content')
-            && $this->getBackendUser()->doesUserHaveAccess($pageRecord, Permission::CONTENT_EDIT);
     }
 
     protected function getBackendUser(): BackendUserAuthentication

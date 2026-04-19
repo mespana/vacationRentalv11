@@ -46,6 +46,8 @@ use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
  * .. note:
  *
  *    Normally you won't need to set getVars & setVars parameters in Extbase modules.
+ *
+ * @deprecated since v11, will be removed in v12. Deprecation logged by ModuleTemplate->makeShortcutIcon()
  */
 class ShortcutViewHelper extends AbstractBackendViewHelper
 {
@@ -98,7 +100,7 @@ class ShortcutViewHelper extends AbstractBackendViewHelper
 
         if ($mayMakeShortcut) {
             $moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
-            $currentRequest = $renderingContext->getControllerContext()->getRequest();
+            $currentRequest = $renderingContext->getRequest();
             $extensionName = $currentRequest->getControllerExtensionName();
             $moduleName = $currentRequest->getPluginName();
             if (count($getVars) === 0) {

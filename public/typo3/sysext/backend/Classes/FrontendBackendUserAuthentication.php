@@ -69,20 +69,16 @@ class FrontendBackendUserAuthentication extends BackendUserAuthentication
      * Implementing the access checks that the TYPO3 CMS bootstrap script does before a user is ever logged in.
      * Used in the frontend.
      *
-     * @param bool $proceedIfNoUserIsLoggedIn
+     * @param bool|null $proceedIfNoUserIsLoggedIn
      * @return bool Returns TRUE if access is OK
      */
-    public function backendCheckLogin($proceedIfNoUserIsLoggedIn = false)
+    public function backendCheckLogin($proceedIfNoUserIsLoggedIn = null)
     {
         if (empty($this->user['uid'])) {
             return false;
         }
         // Check Hardcoded lock on BE
         if ($GLOBALS['TYPO3_CONF_VARS']['BE']['adminOnly'] < 0) {
-            return false;
-        }
-        // Check IP mask based on TSconfig
-        if (!$this->checkLockToIP()) {
             return false;
         }
         return $this->isUserAllowedToLogin();
@@ -108,7 +104,7 @@ class FrontendBackendUserAuthentication extends BackendUserAuthentication
             $languageId = $languageAspect->getId();
         } elseif ($table === 'tt_content') {
             $languageId = $languageAspect->getContentId();
-        } elseif ($GLOBALS['TCA'][$table]['ctrl']['languageField']) {
+        } elseif ($GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? false) {
             $languageId = $currentRecord[$GLOBALS['TCA'][$table]['ctrl']['languageField']];
         } else {
             $languageId = -1;
@@ -158,10 +154,10 @@ class FrontendBackendUserAuthentication extends BackendUserAuthentication
                         $mayEdit = true;
                     }
                 } else {
-                    $perms = $this->calcPerms($GLOBALS['TSFE']->page);
+                    $perms = new Permission($this->calcPerms($GLOBALS['TSFE']->page));
                     $types = GeneralUtility::trimExplode(',', strtolower($conf['allow']), true);
                     $allow = array_flip($types);
-                    $mayEdit = !empty($allow) && $perms & Permission::CONTENT_EDIT;
+                    $mayEdit = !empty($allow) && $perms->editContentPermissionIsGranted();
                 }
             }
         }
@@ -180,11 +176,11 @@ class FrontendBackendUserAuthentication extends BackendUserAuthentication
     {
         $types = GeneralUtility::trimExplode(',', strtolower($conf['allow']), true);
         $allow = array_flip($types);
-        if (!$conf['onlyCurrentPid'] || $pid == $GLOBALS['TSFE']->id) {
+        if (!($conf['onlyCurrentPid'] ?? false) || $pid == $GLOBALS['TSFE']->id) {
             // Permissions
             $types = GeneralUtility::trimExplode(',', strtolower($conf['allow']), true);
             $allow = array_flip($types);
-            $perms = $this->calcPerms($GLOBALS['TSFE']->page);
+            $perms = new Permission($this->calcPerms($GLOBALS['TSFE']->page));
             if ($table === 'pages') {
                 // Rootpage
                 if (count($GLOBALS['TSFE']->config['rootLine']) === 1) {
@@ -192,19 +188,29 @@ class FrontendBackendUserAuthentication extends BackendUserAuthentication
                     unset($allow['hide']);
                     unset($allow['delete']);
                 }
-                if (!($perms & Permission::PAGE_EDIT) || !$this->checkLanguageAccess(0)) {
+                if (!$perms->editPagePermissionIsGranted() || !$this->checkLanguageAccess(0)) {
                     unset($allow['edit']);
                     unset($allow['move']);
                     unset($allow['hide']);
                 }
-                if (!($perms & Permission::PAGE_DELETE)) {
+                if (!$perms->deletePagePermissionIsGranted()) {
                     unset($allow['delete']);
                 }
-                if (!($perms & Permission::PAGE_NEW)) {
+                if (!$perms->createPagePermissionIsGranted()) {
                     unset($allow['new']);
                 }
             }
         }
         return $allow;
+    }
+
+    /**
+     * If a user is in a workspace, but previews the live workspace (GET keyword "LIVE") even if the user
+     * has no editing permissions for this, it should still be visible, even though "be_users.workspace_perms" is set to "0".
+     * If this ain't true, users without the live permission cannot see the live page, only the preview of the workspace of the user.
+     */
+    protected function hasEditAccessToLiveWorkspace(): bool
+    {
+        return true;
     }
 }

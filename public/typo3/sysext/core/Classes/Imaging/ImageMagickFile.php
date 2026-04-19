@@ -17,7 +17,7 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Imaging;
 
-use TYPO3\CMS\Core\Exception;
+use TYPO3\CMS\Core\Imaging\Exception\UnsupportedFileException;
 use TYPO3\CMS\Core\Type\File\FileInfo;
 use TYPO3\CMS\Core\Utility\CommandUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -59,7 +59,7 @@ class ImageMagickFile
     /**
      * Resolved mime-type of file
      *
-     * @var string
+     * @var string|null
      */
     protected $mimeType;
 
@@ -120,7 +120,7 @@ class ImageMagickFile
      * @param int|null $frame
      * @return ImageMagickFile
      */
-    public static function fromFilePath(string $filePath, int $frame = null): self
+    public static function fromFilePath(string $filePath, ?int $frame = null): self
     {
         return GeneralUtility::makeInstance(
             static::class,
@@ -132,9 +132,9 @@ class ImageMagickFile
     /**
      * @param string $filePath
      * @param int|null $frame
-     * @throws Exception
+     * @throws UnsupportedFileException
      */
-    public function __construct(string $filePath, int $frame = null)
+    public function __construct(string $filePath, ?int $frame = null)
     {
         $this->frame = $frame;
         $this->fileExists = file_exists($filePath);
@@ -143,7 +143,7 @@ class ImageMagickFile
 
         if ($this->fileExists) {
             $fileInfo = $this->getFileInfo($filePath);
-            $this->mimeType = $fileInfo->getMimeType();
+            $this->mimeType = $fileInfo->getMimeType() ?: null;
             $this->mimeExtensions = $fileInfo->getMimeExtensions();
         }
 
@@ -170,7 +170,7 @@ class ImageMagickFile
      * + potentially malicious script formats (eps, ps, ...) are not allowed
      *
      * @return string
-     * @throws Exception
+     * @throws UnsupportedFileException
      */
     protected function resolvePrefix(): string
     {
@@ -186,7 +186,7 @@ class ImageMagickFile
         if ($prefixExtension !== null && !in_array(strtolower($prefixExtension), $this->deniedExtensions, true)) {
             return $prefixExtension . ':';
         }
-        throw new Exception(
+        throw new UnsupportedFileException(
             sprintf(
                 'Unsupported file %s (%s)',
                 basename($this->filePath),

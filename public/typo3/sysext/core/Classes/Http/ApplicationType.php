@@ -50,10 +50,7 @@ use TYPO3\CMS\Core\Core\SystemEnvironmentBuilder;
  */
 final class ApplicationType
 {
-    /**
-     * @var int
-     */
-    private $type = 0;
+    private int $type = 0;
 
     /**
      * Create an ApplicationType object from a given PSR-7 request.

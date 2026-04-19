@@ -36,7 +36,7 @@ class Category extends AbstractEntity
     protected $description = '';
 
     /**
-     * @var \TYPO3\CMS\Extbase\Domain\Model\Category|null
+     * @var Category|null
      * @Extbase\ORM\Lazy
      */
     protected $parent;
@@ -84,7 +84,7 @@ class Category extends AbstractEntity
     /**
      * Gets the parent category.
      *
-     * @return \TYPO3\CMS\Extbase\Domain\Model\Category|null the parent category
+     * @return Category|null the parent category
      */
     public function getParent()
     {
@@ -97,9 +97,9 @@ class Category extends AbstractEntity
     /**
      * Sets the parent category.
      *
-     * @param \TYPO3\CMS\Extbase\Domain\Model\Category $parent the parent category
+     * @param Category $parent the parent category
      */
-    public function setParent(\TYPO3\CMS\Extbase\Domain\Model\Category $parent)
+    public function setParent(Category $parent)
     {
         $this->parent = $parent;
     }

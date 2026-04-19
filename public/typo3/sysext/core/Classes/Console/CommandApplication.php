@@ -15,21 +15,24 @@
 
 namespace TYPO3\CMS\Core\Console;
 
-use Symfony\Component\Console\Application;
-use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Application as SymfonyConsoleApplication;
+use Symfony\Component\Console\Exception\ExceptionInterface;
 use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Output\ConsoleOutput;
+use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 use TYPO3\CMS\Core\Authentication\CommandLineUserAuthentication;
+use TYPO3\CMS\Core\Configuration\ConfigurationManager;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\DateTimeAspect;
 use TYPO3\CMS\Core\Context\UserAspect;
 use TYPO3\CMS\Core\Context\VisibilityAspect;
 use TYPO3\CMS\Core\Context\WorkspaceAspect;
 use TYPO3\CMS\Core\Core\ApplicationInterface;
+use TYPO3\CMS\Core\Core\BootService;
 use TYPO3\CMS\Core\Core\Bootstrap;
-use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Information\Typo3Version;
-use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Localization\LanguageServiceFactory;
+use TYPO3\SymfonyPsrEventDispatcherAdapter\EventDispatcherAdapter as SymfonyEventDispatcher;
 
 /**
  * Entry point for the TYPO3 Command Line for Commands
@@ -37,64 +40,125 @@ use TYPO3\CMS\Core\Localization\LanguageService;
  */
 class CommandApplication implements ApplicationInterface
 {
-    /**
-     * @var Context
-     */
-    protected $context;
+    protected Context $context;
 
-    /**
-     * @var CommandRegistry
-     */
-    protected $commandRegistry;
+    protected CommandRegistry $commandRegistry;
 
-    /**
-     * Instance of the symfony application
-     * @var Application
-     */
-    protected $application;
+    protected ConfigurationManager $configurationManager;
 
-    public function __construct(Context $context, CommandRegistry $commandRegistry)
-    {
+    protected BootService $bootService;
+
+    protected LanguageServiceFactory $languageServiceFactory;
+
+    protected SymfonyConsoleApplication $application;
+
+    public function __construct(
+        Context $context,
+        CommandRegistry $commandRegistry,
+        EventDispatcherInterface $eventDispatcher,
+        ConfigurationManager $configurationMananger,
+        BootService $bootService,
+        LanguageServiceFactory $languageServiceFactory
+    ) {
         $this->context = $context;
         $this->commandRegistry = $commandRegistry;
+        $this->configurationManager = $configurationMananger;
+        $this->bootService = $bootService;
+        $this->languageServiceFactory = $languageServiceFactory;
+
         $this->checkEnvironmentOrDie();
-        $this->application = new Application('TYPO3 CMS', sprintf(
-            '%s (Application Context: <comment>%s</comment>)',
-            (new Typo3Version())->getVersion(),
-            Environment::getContext()
-        ));
+        $this->application = new Application('TYPO3 CMS', (new Typo3Version())->getVersion());
         $this->application->setAutoExit(false);
+        $this->application->setDispatcher($eventDispatcher);
         $this->application->setCommandLoader($commandRegistry);
+        // Replace default list command with TYPO3 override
+        $this->application->add($commandRegistry->get('list'));
     }
 
     /**
      * Run the Symfony Console application in this TYPO3 application
      *
-     * @param callable $execute
+     * @param callable $execute Deprecated, will be removed in TYPO3 v12.0
      */
-    public function run(callable $execute = null)
+    public function run(?callable $execute = null)
     {
-        $this->initializeContext();
-
         $input = new ArgvInput();
         $output = new ConsoleOutput();
 
-        Bootstrap::loadExtTables();
+        $commandName = $this->getCommandName($input);
+        if ($this->wantsFullBoot($commandName)) {
+            // Do a full container boot if command is not a 1:1 matching low-level command
+            $container = $this->bootService->getContainer();
+            $eventDispatcher = $container->get(SymfonyEventDispatcher::class);
+            $commandRegistry = $container->get(CommandRegistry::class);
+            $this->application->setDispatcher($eventDispatcher);
+            $this->application->setCommandLoader($commandRegistry);
+            $this->context = $container->get(Context::class);
+
+            $realName = $this->resolveShortcut($commandName, $commandRegistry);
+            $isLowLevelCommandShortcut = $realName !== null && !$this->wantsFullBoot($realName);
+            // Load ext_localconf, except if a low level command shortcut was found
+            // or if essential configuration is missing
+            if (!$isLowLevelCommandShortcut && Bootstrap::checkIfEssentialConfigurationExists($this->configurationManager)) {
+                $this->bootService->loadExtLocalconfDatabaseAndExtTables();
+            }
+        }
+
+        $this->initializeContext();
         // create the BE_USER object (not logged in yet)
         Bootstrap::initializeBackendUser(CommandLineUserAuthentication::class);
-        $GLOBALS['LANG'] = LanguageService::createFromUserPreferences($GLOBALS['BE_USER']);
+        $GLOBALS['LANG'] = $this->languageServiceFactory->createFromUserPreferences($GLOBALS['BE_USER']);
         // Make sure output is not buffered, so command-line output and interaction can take place
         ob_clean();
-
-        $this->populateAvailableCommands();
 
         $exitCode = $this->application->run($input, $output);
 
         if ($execute !== null) {
-            call_user_func($execute);
+            trigger_error('Custom execution of Application code will be removed in TYPO3 v12.0.', E_USER_DEPRECATED);
+            $execute();
         }
 
         exit($exitCode);
+    }
+
+    private function resolveShortcut(string $commandName, CommandRegistry $commandRegistry): ?string
+    {
+        if ($commandRegistry->has($commandName)) {
+            return $commandName;
+        }
+
+        $allCommands = $commandRegistry->getNames();
+        $expr = implode('[^:]*:', array_map('preg_quote', explode(':', $commandName))) . '[^:]*';
+        $commands = preg_grep('{^' . $expr . '}', $allCommands);
+
+        if ($commands === false || count($commands) === 0) {
+            $commands = preg_grep('{^' . $expr . '}i', $allCommands);
+        }
+
+        if ($commands === false || count($commands) !== 1) {
+            return null;
+        }
+
+        return reset($commands);
+    }
+
+    protected function wantsFullBoot(string $commandName): bool
+    {
+        if ($commandName === 'help') {
+            return true;
+        }
+        return !$this->commandRegistry->has($commandName);
+    }
+
+    protected function getCommandName(ArgvInput $input): string
+    {
+        try {
+            $input->bind($this->application->getDefinition());
+        } catch (ExceptionInterface $e) {
+            // Errors must be ignored, full binding/validation happens later when the console application runs.
+        }
+
+        return $input->getFirstArgument() ?? 'list';
     }
 
     /**
@@ -112,22 +176,14 @@ class CommandApplication implements ApplicationInterface
      */
     protected function initializeContext(): void
     {
-        $this->context->setAspect('date', new DateTimeAspect(new \DateTimeImmutable('@' . $GLOBALS['EXEC_TIME'])));
+        $this->context->setAspect(
+            'date',
+            new DateTimeAspect(
+                (new \DateTimeImmutable())->setTimestamp($GLOBALS['EXEC_TIME'])
+            )
+        );
         $this->context->setAspect('visibility', new VisibilityAspect(true, true));
         $this->context->setAspect('workspace', new WorkspaceAspect(0));
         $this->context->setAspect('backend.user', new UserAspect(null));
-    }
-
-    /**
-     * Put all available commands inside the application
-     *
-     * Note: This method will be removed in TYPO3 v11 when support for Configuration/Commands.php is dropped.
-     */
-    protected function populateAvailableCommands(): void
-    {
-        foreach ($this->commandRegistry->getLegacyCommands() as $commandName => $command) {
-            /** @var Command $command */
-            $this->application->add($command);
-        }
     }
 }

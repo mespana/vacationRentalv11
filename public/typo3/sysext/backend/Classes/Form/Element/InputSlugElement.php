@@ -20,6 +20,7 @@ namespace TYPO3\CMS\Backend\Form\Element;
 use TYPO3\CMS\Backend\Controller\FormSlugAjaxController;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
@@ -29,7 +30,6 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class InputSlugElement extends AbstractFormElement
 {
-
     /**
      * Default field information enabled for this element.
      *
@@ -53,7 +53,7 @@ class InputSlugElement extends AbstractFormElement
         'otherLanguageContent' => [
             'renderType' => 'otherLanguageContent',
             'after' => [
-                'localizationStateSelector'
+                'localizationStateSelector',
             ],
         ],
         'defaultLanguageDifferences' => [
@@ -79,14 +79,14 @@ class InputSlugElement extends AbstractFormElement
         $languageId = 0;
         if (isset($GLOBALS['TCA'][$table]['ctrl']['languageField']) && !empty($GLOBALS['TCA'][$table]['ctrl']['languageField'])) {
             $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'];
-            $languageId = (int)((is_array($row[$languageField]) ? $row[$languageField][0] : $row[$languageField]) ?? 0);
+            $languageId = (int)((is_array($row[$languageField] ?? null) ? ($row[$languageField][0] ?? 0) : $row[$languageField]) ?? 0);
         }
 
         $itemValue = $parameterArray['itemFormElValue'];
         $config = $parameterArray['fieldConf']['config'];
-        $evalList = GeneralUtility::trimExplode(',', $config['eval'], true);
+        $evalList = GeneralUtility::trimExplode(',', $config['eval'] ?? '', true);
         $size = MathUtility::forceIntegerInRange($config['size'] ?? $this->defaultInputWidth, $this->minimumInputWidth, $this->maxInputWidth);
-        $width = (int)$this->formMaxWidth($size);
+        $width = $this->formMaxWidth($size);
         $baseUrl = $this->data['customData'][$this->data['fieldName']]['slugPrefix'] ?? '';
 
         // Convert UTF-8 characters back (that is important, see Slug class when sanitizing)
@@ -95,6 +95,40 @@ class InputSlugElement extends AbstractFormElement
         $fieldInformationResult = $this->renderFieldInformation();
         $fieldInformationHtml = $fieldInformationResult['html'];
         $resultArray = $this->mergeChildReturnIntoExistingResult($resultArray, $fieldInformationResult, false);
+
+        // readOnly is not supported as columns config but might be set by SingleFieldContainer in case
+        // "l10n_display" is set to "defaultAsReadonly". To prevent misbehaviour for fields, which falsely
+        // set this, we also check for "defaultAsReadonly" being set and whether the record is an overlay.
+        if (($config['readOnly'] ?? false)
+            && ($this->data['processedTca']['ctrl']['transOrigPointerField'] ?? false)
+            && ($row[$this->data['processedTca']['ctrl']['transOrigPointerField']][0] ?? $row[$this->data['processedTca']['ctrl']['transOrigPointerField']] ?? false)
+            && GeneralUtility::inList($parameterArray['fieldConf']['l10n_display'] ?? '', 'defaultAsReadonly')
+        ) {
+            $disabledFieldAttributes = [
+                'class' => 'form-control',
+                'data-formengine-input-name' => $parameterArray['itemFormElName'],
+                'type' => 'text',
+                'value' => $itemValue,
+                'title' => $itemValue,
+            ];
+
+            $html[] = '<div class="formengine-field-item t3js-formengine-field-item">';
+            $html[] =     $fieldInformationHtml;
+            $html[] =     '<div class="form-control-wrap" style="max-width: ' . $width . 'px">';
+            $html[] =         '<div class="form-wizards-wrap">';
+            $html[] =             '<div class="form-wizards-element">';
+            $html[] =                 '<div class="input-group">';
+            $html[] =                     ($baseUrl ? '<span class="input-group-addon">' . htmlspecialchars($baseUrl) . '</span>' : '');
+            $html[] =                     '<input ' . GeneralUtility::implodeAttributes($disabledFieldAttributes, true) . ' disabled>';
+            $html[] =                 '</div>';
+            $html[] =             '</div>';
+            $html[] =         '</div>';
+            $html[] =     '</div>';
+            $html[] = '</div>';
+
+            $resultArray['html'] = implode(LF, $html);
+            return $resultArray;
+        }
 
         $fieldControlResult = $this->renderFieldControl();
         $fieldControlHtml = $fieldControlResult['html'];
@@ -122,8 +156,8 @@ class InputSlugElement extends AbstractFormElement
         // field to manipulate the value, and the final hidden field used to send the value
         $mainFieldHtml[] =                  '<input';
         $mainFieldHtml[] =                      ' class="form-control t3js-form-field-slug-readonly"';
-        $mainFieldHtml[] =                      ' data-toggle="tooltip"';
-        $mainFieldHtml[] =                      ' data-title="' . htmlspecialchars($itemValue) . '"';
+        $mainFieldHtml[] =                      ' data-bs-toggle="tooltip"';
+        $mainFieldHtml[] =                      ' title="' . htmlspecialchars($itemValue) . '"';
         $mainFieldHtml[] =                      ' value="' . htmlspecialchars($itemValue) . '"';
         $mainFieldHtml[] =                      ' readonly';
         $mainFieldHtml[] =                  ' />';
@@ -151,15 +185,15 @@ class InputSlugElement extends AbstractFormElement
         $mainFieldHtml[] =              '</div>';
         $mainFieldHtml[] =          '</div>';
         if (!empty($fieldControlHtml)) {
-            $mainFieldHtml[] =      '<div class="form-wizards-items-aside">';
+            $mainFieldHtml[] =      '<div class="form-wizards-items-aside form-wizards-items-aside--field-control">';
             $mainFieldHtml[] =          '<div class="btn-group">';
             $mainFieldHtml[] =              $fieldControlHtml;
             $mainFieldHtml[] =          '</div>';
             $mainFieldHtml[] =      '</div>';
         }
         $mainFieldHtml[] =          '<div class="form-wizards-items-bottom">';
-        $mainFieldHtml[] =              '<span class="t3js-form-proposal-accepted hidden label label-success" style="margin-top: 1em; padding: 0.75em 1em; display: inline-block; font-size: 90%; font-weight: 400;">' . sprintf(htmlspecialchars($successMessage), '<samp class="text-nowrap">' . htmlspecialchars($baseUrl) . '<span style="font-weight: 800;">/abc/</span></samp>') . '</span>';
-        $mainFieldHtml[] =              '<span class="t3js-form-proposal-different hidden label label-warning" style="margin-top: 1em; padding: 0.75em 1em; display: inline-block; font-size: 90%; font-weight: 400;">' . sprintf(htmlspecialchars($errorMessage), '<samp class="text-nowrap">' . htmlspecialchars($baseUrl) . '<span style="font-weight: 800;">/abc/</span></samp>') . '</span>';
+        $mainFieldHtml[] =              '<span class="t3js-form-proposal-accepted hidden d-inline-block bg-success mt-2 p-1 ps-2 pe-2 lh-base">' . sprintf(htmlspecialchars($successMessage), '<samp class="text-nowrap">' . htmlspecialchars($baseUrl) . '<span class="fw-bold">/abc/</span></samp>') . '</span>';
+        $mainFieldHtml[] =              '<span class="t3js-form-proposal-different hidden d-inline-block bg-warning mt-2 p-1 ps-2 pe-2 lh-base">' . sprintf(htmlspecialchars($errorMessage), '<samp class="text-nowrap">' . htmlspecialchars($baseUrl) . '<span class="fw-bold">/abc/</span></samp>') . '</span>';
         $mainFieldHtml[] =              $fieldWizardHtml;
         $mainFieldHtml[] =          '</div>';
         $mainFieldHtml[] =      '</div>';
@@ -194,7 +228,7 @@ class InputSlugElement extends AbstractFormElement
                     $languageId,
                     $this->data['fieldName'],
                     $this->data['command'],
-                    $parentPageId
+                    $parentPageId,
                 ]
             ),
             FormSlugAjaxController::class
@@ -213,11 +247,9 @@ class InputSlugElement extends AbstractFormElement
             'parentPageId' => $parentPageId,
             'includeUidInValues' => $includeUidInValues,
         ];
-        $resultArray['requireJsModules'][] = ['TYPO3/CMS/Backend/FormEngine/Element/SlugElement' => '
-            function(SlugElement) {
-                new SlugElement(' . GeneralUtility::quoteJSvalue('#' . $thisSlugId) . ', ' . json_encode($optionsForModule) . ');
-            }'
-        ];
+        $resultArray['requireJsModules'][] = JavaScriptModuleInstruction::forRequireJS(
+            'TYPO3/CMS/Backend/FormEngine/Element/SlugElement'
+        )->instance('#' . $thisSlugId, $optionsForModule);
         return $resultArray;
     }
 

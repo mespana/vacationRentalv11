@@ -32,7 +32,6 @@ use TYPO3\CMS\Core\Utility\MathUtility;
  */
 class PagePermissionAssembler
 {
-
     /**
      * Can be overridden from $GLOBALS['TYPO3_CONF_VARS']['BE']['defaultPermissions']
      *
@@ -41,10 +40,10 @@ class PagePermissionAssembler
     protected $defaultPermissions = [
         'user' => 'show,edit,delete,new,editcontent',
         'group' => 'show,edit,new,editcontent',
-        'everybody' => ''
+        'everybody' => '',
     ];
 
-    public function __construct(array $defaultPermissions = null)
+    public function __construct(?array $defaultPermissions = null)
     {
         // Initializing default permissions for pages
         if (isset($defaultPermissions['user'])) {
@@ -91,19 +90,19 @@ class PagePermissionAssembler
      */
     protected function setTSconfigPermissions(array $fieldArray, array $tsconfig): array
     {
-        if ((string)$tsconfig['userid'] !== '') {
+        if ((string)($tsconfig['userid'] ?? '') !== '') {
             $fieldArray['perms_userid'] = (int)$tsconfig['userid'];
         }
-        if ((string)$tsconfig['groupid'] !== '') {
+        if ((string)($tsconfig['groupid'] ?? '') !== '') {
             $fieldArray['perms_groupid'] = (int)$tsconfig['groupid'];
         }
-        if ((string)$tsconfig['user'] !== '') {
+        if ((string)($tsconfig['user'] ?? '') !== '') {
             $fieldArray['perms_user'] = $this->assemblePermissions($tsconfig['user']);
         }
-        if ((string)$tsconfig['group'] !== '') {
+        if ((string)($tsconfig['group'] ?? '') !== '') {
             $fieldArray['perms_group'] = $this->assemblePermissions($tsconfig['group']);
         }
-        if ((string)$tsconfig['everybody'] !== '') {
+        if ((string)($tsconfig['everybody'] ?? '') !== '') {
             $fieldArray['perms_everybody'] = $this->assemblePermissions($tsconfig['everybody']);
         }
         return $fieldArray;

@@ -17,7 +17,8 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Database\Query\Expression;
 
-use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Platforms\PostgreSqlPlatform;
+use Doctrine\DBAL\Platforms\TrimMode;
 use TYPO3\CMS\Core\Database\Connection;
 
 /**
@@ -33,16 +34,16 @@ use TYPO3\CMS\Core\Database\Connection;
  */
 class ExpressionBuilder
 {
-    const EQ = '=';
-    const NEQ = '<>';
-    const LT = '<';
-    const LTE = '<=';
-    const GT = '>';
-    const GTE = '>=';
+    public const EQ = '=';
+    public const NEQ = '<>';
+    public const LT = '<';
+    public const LTE = '<=';
+    public const GT = '>';
+    public const GTE = '>=';
 
-    const QUOTE_NOTHING = 0;
-    const QUOTE_IDENTIFIER = 1;
-    const QUOTE_PARAMETER = 2;
+    public const QUOTE_NOTHING = 0;
+    public const QUOTE_IDENTIFIER = 1;
+    public const QUOTE_PARAMETER = 2;
 
     /**
      * The DBAL Connection.
@@ -67,10 +68,11 @@ class ExpressionBuilder
      * @param string ...$expressions Optional clause. Requires at least one defined when converting to string.
      *
      * @return CompositeExpression
+     * @see ExpressionBuilder::and() which will replace this method in v13.
      */
     public function andX(...$expressions): CompositeExpression
     {
-        return new CompositeExpression(CompositeExpression::TYPE_AND, $expressions);
+        return CompositeExpression::and(...$expressions);
     }
 
     /**
@@ -79,10 +81,35 @@ class ExpressionBuilder
      * @param string ...$expressions Optional clause. Requires at least one defined when converting to string.
      *
      * @return CompositeExpression
+     * @see ExpressionBuilder::or() which will replace this method in v13.
      */
     public function orX(...$expressions): CompositeExpression
     {
-        return new CompositeExpression(CompositeExpression::TYPE_OR, $expressions);
+        return CompositeExpression::or(...$expressions);
+    }
+
+    /**
+     * Creates a conjunction of the given boolean expressions
+     *
+     * @param CompositeExpression|string|null ...$expressions Optional clause. Requires at least one defined when converting to string.
+     *
+     * @return CompositeExpression
+     */
+    public function and(...$expressions): CompositeExpression
+    {
+        return CompositeExpression::and(...$expressions);
+    }
+
+    /**
+     * Creates a disjunction of the given boolean expressions.
+     *
+     * @param CompositeExpression|string|null ...$expressions Optional clause. Requires at least one defined when converting to string.
+     *
+     * @return CompositeExpression
+     */
+    public function or(...$expressions): CompositeExpression
+    {
+        return CompositeExpression::or(...$expressions);
     }
 
     /**
@@ -212,12 +239,19 @@ class ExpressionBuilder
      *
      * @param string $fieldName The fieldname. Will be quoted according to database platform automatically.
      * @param mixed $value Argument to be used in LIKE() comparison. No automatic quoting/escaping is done.
-     *
-     * @return string
      */
     public function like(string $fieldName, $value): string
     {
-        return $this->comparison($this->connection->quoteIdentifier($fieldName), 'LIKE', $value);
+        $platform = $this->connection->getDatabasePlatform();
+        if ($platform instanceof PostgreSqlPlatform) {
+            // Use ILIKE to mimic case-insensitive search like most people are trained from MySQL/MariaDB.
+            return $this->comparison($this->connection->quoteIdentifier($fieldName), 'ILIKE', $value);
+        }
+        // Note: SQLite does not properly work with non-ascii letters as search word for case-insensitive
+        //       matching, UPPER() and LOWER() have the same issue, it only works with ascii letters.
+        //       See: https://www.sqlite.org/src/doc/trunk/ext/icu/README.txt
+        return $this->comparison($this->connection->quoteIdentifier($fieldName), 'LIKE', $value)
+            . sprintf(' ESCAPE %s', $this->connection->quote('\\'));
     }
 
     /**
@@ -225,16 +259,23 @@ class ExpressionBuilder
      *
      * @param string $fieldName The fieldname. Will be quoted according to database platform automatically.
      * @param mixed $value Argument to be used in NOT LIKE() comparison. No automatic quoting/escaping is done.
-     *
-     * @return string
      */
     public function notLike(string $fieldName, $value): string
     {
-        return $this->comparison($this->connection->quoteIdentifier($fieldName), 'NOT LIKE', $value);
+        $platform = $this->connection->getDatabasePlatform();
+        if ($platform instanceof PostgreSqlPlatform) {
+            // Use ILIKE to mimic case-insensitive search like most people are trained from MySQL/MariaDB.
+            return $this->comparison($this->connection->quoteIdentifier($fieldName), 'NOT ILIKE', $value);
+        }
+        // Note: SQLite does not properly work with non-ascii letters as search word for case-insensitive
+        //       matching, UPPER() and LOWER() have the same issue, it only works with ascii letters.
+        //       See: https://www.sqlite.org/src/doc/trunk/ext/icu/README.txt
+        return $this->comparison($this->connection->quoteIdentifier($fieldName), 'NOT LIKE', $value)
+            . sprintf(' ESCAPE %s', $this->connection->quote('\\'));
     }
 
     /**
-     * Creates a IN () comparison expression with the given arguments.
+     * Creates an IN () comparison expression with the given arguments.
      *
      * @param string $fieldName The fieldname. Will be quoted according to database platform automatically.
      * @param string|array $value The placeholder or the array of values to be used by IN() comparison.
@@ -288,7 +329,7 @@ class ExpressionBuilder
             );
         }
 
-        if (strpos($value, ',') !== false) {
+        if (str_contains($value, ',')) {
             throw new \InvalidArgumentException(
                 'ExpressionBuilder::inSet() can not be used with values that contain a comma (",").',
                 1459696090
@@ -383,6 +424,119 @@ class ExpressionBuilder
     }
 
     /**
+     * Returns a comparison that can find a value in a list field (CSV) but is negated.
+     *
+     * @param string $fieldName The field name. Will be quoted according to database platform automatically.
+     * @param string $value Argument to be used in FIND_IN_SET() comparison. No automatic quoting/escaping is done.
+     * @param bool $isColumn Set when the value to compare is a column on a table to activate casting
+     * @return string
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
+     */
+    public function notInSet(string $fieldName, string $value, bool $isColumn = false): string
+    {
+        if ($value === '') {
+            throw new \InvalidArgumentException(
+                'ExpressionBuilder::notInSet() can not be used with an empty string value.',
+                1627573099
+            );
+        }
+
+        if (str_contains($value, ',')) {
+            throw new \InvalidArgumentException(
+                'ExpressionBuilder::notInSet() can not be used with values that contain a comma (",").',
+                1627573100
+            );
+        }
+
+        switch ($this->connection->getDatabasePlatform()->getName()) {
+            case 'postgresql':
+            case 'pdo_postgresql':
+                return $this->comparison(
+                    $isColumn ? $value . '::text' : $this->literal($this->unquoteLiteral((string)$value)),
+                    self::NEQ,
+                    sprintf(
+                        'ALL(string_to_array(%s, %s))',
+                        $this->connection->quoteIdentifier($fieldName) . '::text',
+                        $this->literal(',')
+                    )
+                );
+            case 'oci8':
+            case 'pdo_oracle':
+                throw new \RuntimeException(
+                    'negative FIND_IN_SET support for database platform "Oracle" not yet implemented.',
+                    1627573101
+                );
+            case 'sqlsrv':
+            case 'pdo_sqlsrv':
+            case 'mssql':
+                // See unit and functional tests for details
+                if ($isColumn) {
+                    $expression = $this->andX(
+                        $this->neq($fieldName, $value),
+                        $this->notLike($fieldName, $value . ' + \',%\''),
+                        $this->notLike($fieldName, '\'%,\' + ' . $value),
+                        $this->notLike($fieldName, '\'%,\' + ' . $value . ' + \',%\'')
+                    );
+                } else {
+                    $likeEscapedValue = str_replace(
+                        ['[', '%'],
+                        ['[[]', '[%]'],
+                        $this->unquoteLiteral($value)
+                    );
+                    $expression = $this->andX(
+                        $this->neq($fieldName, $this->literal($this->unquoteLiteral((string)$value))),
+                        $this->notLike($fieldName, $this->literal($likeEscapedValue . ',%')),
+                        $this->notLike($fieldName, $this->literal('%,' . $likeEscapedValue)),
+                        $this->notLike($fieldName, $this->literal('%,' . $likeEscapedValue . ',%'))
+                    );
+                }
+                return (string)$expression;
+            case 'sqlite':
+            case 'sqlite3':
+            case 'pdo_sqlite':
+                if (strpos($value, ':') === 0 || $value === '?') {
+                    throw new \InvalidArgumentException(
+                        'ExpressionBuilder::inSet() for SQLite can not be used with placeholder arguments.',
+                        1627573103
+                    );
+                }
+                $comparison = sprintf(
+                    'instr(%s, %s) = 0',
+                    implode(
+                        '||',
+                        [
+                            $this->literal(','),
+                            $this->connection->quoteIdentifier($fieldName),
+                            $this->literal(','),
+                        ]
+                    ),
+                    $isColumn ?
+                        implode(
+                            '||',
+                            [
+                                $this->literal(','),
+                                // do not explicitly quote value as it is expected to be
+                                // quoted by the caller
+                                'cast(' . $value . ' as text)',
+                                $this->literal(','),
+                            ]
+                        )
+                        : $this->literal(
+                            ',' . $this->unquoteLiteral($value) . ','
+                        )
+                );
+                return $comparison;
+            default:
+                return sprintf(
+                    'NOT FIND_IN_SET(%s, %s)',
+                    $value,
+                    $this->connection->quoteIdentifier($fieldName)
+                );
+        }
+    }
+
+    /**
      * Creates a bitwise AND expression with the given arguments.
      *
      * @param string $fieldName The fieldname. Will be quoted according to database platform automatically.
@@ -415,7 +569,7 @@ class ExpressionBuilder
      * @param string|null $alias
      * @return string
      */
-    public function min(string $fieldName, string $alias = null): string
+    public function min(string $fieldName, ?string $alias = null): string
     {
         return $this->calculation('MIN', $fieldName, $alias);
     }
@@ -427,19 +581,19 @@ class ExpressionBuilder
      * @param string|null $alias
      * @return string
      */
-    public function max(string $fieldName, string $alias = null): string
+    public function max(string $fieldName, ?string $alias = null): string
     {
         return $this->calculation('MAX', $fieldName, $alias);
     }
 
     /**
-     * Creates a AVG expression for the given field/alias.
+     * Creates an AVG expression for the given field/alias.
      *
      * @param string $fieldName
      * @param string|null $alias
      * @return string
      */
-    public function avg(string $fieldName, string $alias = null): string
+    public function avg(string $fieldName, ?string $alias = null): string
     {
         return $this->calculation('AVG', $fieldName, $alias);
     }
@@ -451,7 +605,7 @@ class ExpressionBuilder
      * @param string|null $alias
      * @return string
      */
-    public function sum(string $fieldName, string $alias = null): string
+    public function sum(string $fieldName, ?string $alias = null): string
     {
         return $this->calculation('SUM', $fieldName, $alias);
     }
@@ -463,7 +617,7 @@ class ExpressionBuilder
      * @param string|null $alias
      * @return string
      */
-    public function count(string $fieldName, string $alias = null): string
+    public function count(string $fieldName, ?string $alias = null): string
     {
         return $this->calculation('COUNT', $fieldName, $alias);
     }
@@ -475,7 +629,7 @@ class ExpressionBuilder
      * @param string|null $alias
      * @return string
      */
-    public function length(string $fieldName, string $alias = null): string
+    public function length(string $fieldName, ?string $alias = null): string
     {
         return $this->calculation('LENGTH', $fieldName, $alias);
     }
@@ -488,7 +642,7 @@ class ExpressionBuilder
      * @param string|null $alias
      * @return string
      */
-    protected function calculation(string $aggregateName, string $fieldName, string $alias = null): string
+    protected function calculation(string $aggregateName, string $fieldName, ?string $alias = null): string
     {
         $aggregateSQL = sprintf(
             '%s(%s)',
@@ -508,10 +662,10 @@ class ExpressionBuilder
      *
      * @param string $fieldName Field name to build expression for
      * @param int $position Either constant out of LEADING, TRAILING, BOTH
-     * @param string $char Character to be trimmed (defaults to space)
+     * @param string|null $char Character to be trimmed (defaults to space)
      * @return string
      */
-    public function trim(string $fieldName, int $position = AbstractPlatform::TRIM_UNSPECIFIED, string $char = null)
+    public function trim(string $fieldName, int $position = TrimMode::UNSPECIFIED, ?string $char = null)
     {
         return $this->connection->getDatabasePlatform()->getTrimExpression(
             $this->connection->quoteIdentifier($fieldName),
@@ -524,12 +678,14 @@ class ExpressionBuilder
      * Quotes a given input parameter.
      *
      * @param mixed $input The parameter to be quoted.
-     * @param string|null $type The type of the parameter.
-     *
+     * @param string|Connection::PARAM_*|null $type The type of the parameter.
      * @return mixed Often string, but also int or float or similar depending on $input and platform
+     * @todo: Change signature to literal($input, int $type = Connection::PARAM_STR) as breaking change in v12.
      */
-    public function literal($input, string $type = null)
+    public function literal($input, $type = Connection::PARAM_STR)
     {
+        // @todo: drop this line together with signature change in v12
+        $type = $type ?? Connection::PARAM_STR;
         return $this->connection->quote($input, $type);
     }
 

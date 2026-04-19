@@ -28,11 +28,12 @@ class YouTubeHelper extends AbstractOEmbedHelper
      * Get public url
      *
      * @param File $file
-     * @param bool $relativeToCurrentScript
+     * @param bool $relativeToCurrentScript Deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
      * @return string|null
      */
     public function getPublicUrl(File $file, $relativeToCurrentScript = false)
     {
+        // @deprecated $relativeToCurrentScript since v11, will be removed in TYPO3 v12.0
         $videoId = $this->getOnlineMediaId($file);
         return sprintf('https://www.youtube.com/watch?v=%s', rawurlencode($videoId));
     }
@@ -49,7 +50,7 @@ class YouTubeHelper extends AbstractOEmbedHelper
         $temporaryFileName = $this->getTempFolderPath() . 'youtube_' . md5($videoId) . '.jpg';
 
         if (!file_exists($temporaryFileName)) {
-            $tryNames = ['maxresdefault.jpg', 'mqdefault.jpg', '0.jpg'];
+            $tryNames = ['maxresdefault.jpg', 'sddefault.jpg', 'hqdefault.jpg', 'mqdefault.jpg', '0.jpg'];
             foreach ($tryNames as $tryName) {
                 $previewImage = GeneralUtility::getUrl(
                     sprintf('https://img.youtube.com/vi/%s/%s', $videoId, $tryName)
@@ -82,7 +83,8 @@ class YouTubeHelper extends AbstractOEmbedHelper
         // - www.youtube.com/v/<code>
         // - www.youtube-nocookie.com/v/<code> # youtube-nocookie.com web link
         // - www.youtube.com/embed/<code> # URL form iframe embed code, can also get code from full iframe snippet
-        if (preg_match('%(?:youtube(?:-nocookie)?\.com/(?:[^/]+/.+/|(?:v|e(?:mbed)?)/|.*[?&]v=)|youtu\.be/)([^"&?/ ]{11})%i', $url, $match)) {
+        // - www.youtube.com/shorts/<code>
+        if (preg_match('%(?:youtube(?:-nocookie)?\.com/(?:[^/]+/.+/|(?:v|e(?:mbed)?|shorts)/|.*[?&]v=)|youtu\.be/)([^"&?/ ]{11})%i', $url, $match)) {
             $videoId = $match[1];
         }
         if (empty($videoId)) {
@@ -101,7 +103,7 @@ class YouTubeHelper extends AbstractOEmbedHelper
     protected function getOEmbedUrl($mediaId, $format = 'json')
     {
         return sprintf(
-            'https://www.youtube.com/oembed?url=%s&format=%s',
+            'https://www.youtube.com/oembed?url=%s&format=%s&maxwidth=2048&maxheight=2048',
             rawurlencode(sprintf('https://www.youtube.com/watch?v=%s', rawurlencode($mediaId))),
             rawurlencode($format)
         );

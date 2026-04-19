@@ -15,80 +15,50 @@
 
 namespace TYPO3\CMS\Extbase\Mvc\Web;
 
-use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
-use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
+use Psr\Http\Message\ResponseInterface;
+use TYPO3\CMS\Extbase\Mvc\Dispatcher;
+use TYPO3\CMS\Extbase\Mvc\Exception\InfiniteLoopException;
+use TYPO3\CMS\Extbase\Mvc\RequestHandlerInterface;
+use TYPO3\CMS\Extbase\Mvc\RequestInterface;
 
 /**
- * A request handler which can handle web requests invoked by the frontend.
+ * A request handler which can handle web requests.
  * @internal only to be used within Extbase, not part of TYPO3 Core API.
  */
-class FrontendRequestHandler extends AbstractRequestHandler
+class FrontendRequestHandler implements RequestHandlerInterface
 {
-    /**
-     * @var ConfigurationManagerInterface
-     */
-    protected $configurationManager;
+    protected Dispatcher $dispatcher;
 
-    /**
-     * @param ConfigurationManagerInterface $configurationManager
-     */
-    public function injectConfigurationManager(ConfigurationManagerInterface $configurationManager)
+    public function __construct(Dispatcher $dispatcher)
     {
-        $this->configurationManager = $configurationManager;
+        $this->dispatcher = $dispatcher;
     }
 
     /**
      * Handles the web request. The response will automatically be sent to the client.
      *
-     * @return \TYPO3\CMS\Extbase\Mvc\ResponseInterface|null
+     * @param RequestInterface $request
+     * @return ResponseInterface
+     * @throws InfiniteLoopException
      */
-    public function handleRequest()
+    public function handleRequest(RequestInterface $request)
     {
-        $request = $this->requestBuilder->build();
-        if ($this->isActionCacheable($request->getControllerObjectName(), $request->getControllerActionName())) {
-            $request->setIsCached(true);
-        } else {
-            $contentObject = $this->configurationManager->getContentObject();
-            if ($contentObject->getUserObjectType() === ContentObjectRenderer::OBJECTTYPE_USER) {
-                $contentObject->convertToUserIntObject();
-                // \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer::convertToUserIntObject() will recreate the object, so we have to stop the request here
-                return null;
-            }
-            $request->setIsCached(false);
-        }
-
-        if ($this->configurationManager->isFeatureEnabled('requireCHashArgumentForActionArguments')) {
-            trigger_error('The option requireCHashArgumentForActionArguments is removed', E_USER_DEPRECATED);
-        }
-
-        /** @var \TYPO3\CMS\Extbase\Mvc\ResponseInterface $response */
-        $response = $this->objectManager->get(Response::class);
-        $this->dispatcher->dispatch($request, $response);
-        return $response;
+        return $this->dispatcher->dispatch($request);
     }
 
     /**
      * This request handler can handle any web request.
      *
+     * @param RequestInterface $request
      * @return bool If the request is a web request, TRUE otherwise FALSE
      */
-    public function canHandleRequest()
+    public function canHandleRequest(RequestInterface $request)
     {
-        return $this->environmentService->isEnvironmentInFrontendMode();
+        return true;
     }
 
-    protected function isActionCacheable(string $controllerClassName, string $actionName): bool
+    public function getPriority(): int
     {
-        $frameworkConfiguration = $this->configurationManager->getConfiguration(
-            ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK
-        );
-
-        $nonCacheableActions = $frameworkConfiguration['controllerConfiguration'][$controllerClassName]['nonCacheableActions'] ?? null;
-
-        if (!is_array($nonCacheableActions)) {
-            return true;
-        }
-
-        return !in_array($actionName, $frameworkConfiguration['controllerConfiguration'][$controllerClassName]['nonCacheableActions'], true);
+        return 100;
     }
 }

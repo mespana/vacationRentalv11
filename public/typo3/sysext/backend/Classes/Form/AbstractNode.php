@@ -41,7 +41,7 @@ abstract class AbstractNode implements NodeInterface, LoggerAwareInterface
      *
      * @var array
      */
-    protected $data = [];
+    protected array $data = [];
 
     /**
      * A list of default field information added to the element / container.
@@ -95,7 +95,10 @@ abstract class AbstractNode implements NodeInterface, LoggerAwareInterface
     protected function initializeResultArray(): array
     {
         return [
+            // @todo deprecate inline JavaScript in TYPO3 v12.0
             'additionalJavaScriptPost' => [],
+            // @todo deprecate additionalHiddenFields in TYPO3 v12.0 - this return key is essentially
+            //       useless. Elements can simply submit their hidden HTML fields in the html key.
             'additionalHiddenFields' => [],
             'additionalInlineLanguageLabelFiles' => [],
             'stylesheetFiles' => [],
@@ -123,6 +126,7 @@ abstract class AbstractNode implements NodeInterface, LoggerAwareInterface
         if ($mergeHtml && !empty($childReturn['html'])) {
             $existing['html'] .= LF . $childReturn['html'];
         }
+        // @todo deprecate inline JavaScript in TYPO3 v12.0
         foreach ($childReturn['additionalJavaScriptPost'] ?? [] as $value) {
             $existing['additionalJavaScriptPost'][] = $value;
         }
@@ -157,7 +161,7 @@ abstract class AbstractNode implements NodeInterface, LoggerAwareInterface
     {
         $validationRules = [];
         if (!empty($config['eval'])) {
-            $evalList = GeneralUtility::trimExplode(',', $config['eval'], true);
+            $evalList = GeneralUtility::trimExplode(',', $config['eval'] ?? '', true);
             foreach ($evalList as $evalType) {
                 $validationRules[] = [
                     'type' => $evalType,
@@ -183,7 +187,7 @@ abstract class AbstractNode implements NodeInterface, LoggerAwareInterface
             $validationRules[] = [
                 'type' => $type,
                 'minItems' => $minItems,
-                'maxItems' => $maxItems
+                'maxItems' => $maxItems,
             ];
         }
         if (!empty($config['required'])) {

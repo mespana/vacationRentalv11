@@ -15,13 +15,14 @@
 
 namespace TYPO3\CMS\Frontend\Plugin;
 
-use Doctrine\DBAL\Driver\Statement;
+use Doctrine\DBAL\Result;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
 use TYPO3\CMS\Core\Database\Query\Restriction\FrontendRestrictionContainer;
 use TYPO3\CMS\Core\Localization\Locales;
 use TYPO3\CMS\Core\Localization\LocalizationFactory;
+use TYPO3\CMS\Core\Page\DefaultJavaScriptAssetTrait;
 use TYPO3\CMS\Core\Service\MarkerBasedTemplateService;
 use TYPO3\CMS\Core\TypoScript\TypoScriptService;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
@@ -40,10 +41,14 @@ use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
  */
 class AbstractPlugin
 {
+    use DefaultJavaScriptAssetTrait;
+
     /**
      * The back-reference to the mother cObj object set at call time
      *
      * @var ContentObjectRenderer|null
+     * @deprecated Set to protected in v12.
+     * @todo: Signature in v12: protected ?ContentObjectRenderer $cObj = null;
      */
     public $cObj;
 
@@ -82,7 +87,7 @@ class AbstractPlugin
         // List mode
         'sword' => '',
         // Search word
-        'sort' => ''
+        'sort' => '',
     ];
 
     /**
@@ -198,6 +203,7 @@ class AbstractPlugin
      * internal, don't mess with...
      *
      * @var ContentObjectRenderer
+     * @deprecated since v11, will be removed with 12. Drop together with EDITPANEL cObj removal.
      */
     public $pi_EPtemp_cObj;
 
@@ -226,7 +232,7 @@ class AbstractPlugin
      * @param null $_ unused,
      * @param TypoScriptFrontendController $frontendController
      */
-    public function __construct($_ = null, TypoScriptFrontendController $frontendController = null)
+    public function __construct($_ = null, ?TypoScriptFrontendController $frontendController = null)
     {
         $this->frontendController = $frontendController ?: $GLOBALS['TSFE'];
         $this->templateService = GeneralUtility::makeInstance(MarkerBasedTemplateService::class);
@@ -236,7 +242,6 @@ class AbstractPlugin
         }
         $this->LLkey = $this->frontendController->getLanguage()->getTypo3Language();
 
-        /** @var Locales $locales */
         $locales = GeneralUtility::makeInstance(Locales::class);
         if (in_array($this->LLkey, $locales->getLocales())) {
             foreach ($locales->getLocaleDependencies($this->LLkey) as $language) {
@@ -244,6 +249,17 @@ class AbstractPlugin
             }
             $this->altLLkey = rtrim($this->altLLkey, ',');
         }
+    }
+
+    /**
+     * This setter is called when the plugin is called from UserContentObject (USER)
+     * via ContentObjectRenderer->callUserFunction().
+     *
+     * @param ContentObjectRenderer $cObj
+     */
+    public function setContentObjectRenderer(ContentObjectRenderer $cObj): void
+    {
+        $this->cObj = $cObj;
     }
 
     /**
@@ -256,12 +272,12 @@ class AbstractPlugin
     protected function applyStdWrapRecursive(array $conf, $level = 0)
     {
         foreach ($conf as $key => $confNextLevel) {
-            if (strpos($key, '.') !== false) {
+            if (str_contains($key, '.')) {
                 $key = substr($key, 0, -1);
 
                 // descend into all non-stdWrap-subelements first
                 foreach ($confNextLevel as $subKey => $subConfNextLevel) {
-                    if (is_array($subConfNextLevel) && strpos($subKey, '.') !== false && $subKey !== 'stdWrap.') {
+                    if (is_array($subConfNextLevel) && str_contains($subKey, '.') && $subKey !== 'stdWrap.') {
                         $conf[$key . '.'] = $this->applyStdWrapRecursive($confNextLevel, $level + 1);
                     }
                 }
@@ -377,7 +393,7 @@ class AbstractPlugin
             $conf['no_cache'] = true;
         }
         $conf['parameter'] = $altPageId ?: ($this->pi_tmpPageId ?: 'current');
-        $conf['additionalParams'] = $this->conf['parent.']['addParams'] . HttpUtility::buildQueryString($urlParameters, '&', true) . $this->pi_moreParams;
+        $conf['additionalParams'] = ($this->conf['parent.']['addParams'] ?? '') . HttpUtility::buildQueryString($urlParameters, '&', true) . $this->pi_moreParams;
         return $this->cObj->typoLink($str, $conf);
     }
 
@@ -460,26 +476,35 @@ class AbstractPlugin
     }
 
     /**
-     * Will change the href value from <a> in the input string and turn it into an onclick event that will open a new window with the URL
+     * Will change the href value from <a> in the input string and turn it into markup that will open a new window with the URL
      *
-     * @param string $str The string to process. This should be a string already wrapped/including a <a> tag which will be modified to contain an onclick handler. Only the attributes "href" and "onclick" will be left.
+     * @param string $str The string to process. This should be a string already wrapped/including a <a> tag, only the `href` attribute will be used
      * @param string $winName Window name for the pop-up window
      * @param string $winParams Window parameters, see the default list for inspiration
      * @return string The processed input string, modified IF a <a> tag was found
      */
     public function pi_openAtagHrefInJSwindow($str, $winName = '', $winParams = 'width=670,height=500,status=0,menubar=0,scrollbars=1,resizable=1')
     {
-        if (preg_match('/(.*)(<a[^>]*>)(.*)/i', $str, $match)) {
-            // decode HTML entities, `href` is used in escaped JavaScript context
-            $aTagContent = GeneralUtility::get_tag_attributes($match[2], true);
-            $onClick = 'vHWin=window.open('
-                . GeneralUtility::quoteJSvalue($this->frontendController->baseUrlWrap($aTagContent['href'])) . ','
-                . GeneralUtility::quoteJSvalue($winName ?: md5($aTagContent['href'])) . ','
-                . GeneralUtility::quoteJSvalue($winParams) . ');vHWin.focus();return false;';
-            $match[2] = '<a href="#" onclick="' . htmlspecialchars($onClick) . '">';
-            $str = $match[1] . $match[2] . $match[3];
+        if (!preg_match('/(.*)(<a[^>]*>)(.*)/i', $str, $matches)) {
+            return $str;
         }
-        return $str;
+        // decode HTML entities, `href` is used as URL for the window to be opened
+        $href = GeneralUtility::get_tag_attributes($matches[2], true)['href'] ?? '';
+        if (empty($href)) {
+            return $str;
+        }
+
+        $this->addDefaultFrontendJavaScript();
+        return sprintf(
+            '%s<a href="#" %s>%s',
+            $matches[1],
+            GeneralUtility::implodeAttributes([
+                'data-window-url' => $this->frontendController->baseUrlWrap($href),
+                'data-window-target' => $winName ?: md5($href),
+                'data-window-features' => $winParams,
+            ], true),
+            $matches[3]
+        );
     }
 
     /***************************
@@ -535,9 +560,9 @@ class AbstractPlugin
         'activeLinkWrap' => '<span class="activeLinkWrap">|</span>'
         );*/
         // Initializing variables:
-        $pointer = (int)$this->piVars[$pointerName];
-        $count = (int)$this->internal['res_count'];
-        $results_at_a_time = MathUtility::forceIntegerInRange($this->internal['results_at_a_time'], 1, 1000);
+        $pointer = (int)($this->piVars[$pointerName] ?? 0);
+        $count = (int)($this->internal['res_count'] ?? 0);
+        $results_at_a_time = MathUtility::forceIntegerInRange(($this->internal['results_at_a_time'] ?? 1), 1, 1000);
         $totalPages = (int)ceil($count / $results_at_a_time);
         $maxPages = MathUtility::forceIntegerInRange($this->internal['maxPages'], 1, 100);
         $pi_isOnlyFields = (bool)$this->pi_isOnlyFields($this->pi_isOnlyFields);
@@ -612,7 +637,7 @@ class AbstractPlugin
             }
             // Links to pages
             for ($a = $firstPage; $a < $lastPage; $a++) {
-                if ($this->internal['showRange']) {
+                if ($this->internal['showRange'] ?? false) {
                     $pageText = ($a * $results_at_a_time + 1) . '-' . min($count, ($a + 1) * $results_at_a_time);
                 } else {
                     $label = $this->pi_getLL('pi_list_browseresults_page', 'Page');
@@ -620,7 +645,7 @@ class AbstractPlugin
                 }
                 // Current page
                 if ($pointer == $a) {
-                    if ($this->internal['dontLinkActivePage']) {
+                    if ($this->internal['dontLinkActivePage'] ?? false) {
                         $links[] = $this->cObj->wrap($pageText, $wrapper['activeLinkWrap']);
                     } else {
                         $links[] = $this->cObj->wrap($this->pi_linkTP_keepPIvars($pageText, [$pointerName => $a ?: ''], $pi_isOnlyFields), $wrapper['activeLinkWrap']);
@@ -656,13 +681,13 @@ class AbstractPlugin
         $pR1 = $pointer * $results_at_a_time + 1;
         $pR2 = $pointer * $results_at_a_time + $results_at_a_time;
         if ($showResultCount) {
-            if ($wrapper['showResultsNumbersWrap']) {
+            if ($wrapper['showResultsNumbersWrap'] ?? false) {
                 // This will render the resultcount in a more flexible way using markers (new in TYPO3 3.8.0).
                 // The formatting string is expected to hold template markers (see function header). Example: 'Displaying results ###FROM### to ###TO### out of ###OUT_OF###'
-                $markerArray['###FROM###'] = $this->cObj->wrap($this->internal['res_count'] > 0 ? $pR1 : 0, $wrapper['showResultsNumbersWrap']);
-                $markerArray['###TO###'] = $this->cObj->wrap(min($this->internal['res_count'], $pR2), $wrapper['showResultsNumbersWrap']);
-                $markerArray['###OUT_OF###'] = $this->cObj->wrap($this->internal['res_count'], $wrapper['showResultsNumbersWrap']);
-                $markerArray['###FROM_TO###'] = $this->cObj->wrap(($this->internal['res_count'] > 0 ? $pR1 : 0) . ' ' . $this->pi_getLL('pi_list_browseresults_to', 'to') . ' ' . min($this->internal['res_count'], $pR2), $wrapper['showResultsNumbersWrap']);
+                $markerArray['###FROM###'] = $this->cObj->wrap(($this->internal['res_count']  ?? 0) > 0 ? $pR1 : 0, $wrapper['showResultsNumbersWrap']);
+                $markerArray['###TO###'] = $this->cObj->wrap(min(($this->internal['res_count'] ?? 0), $pR2), $wrapper['showResultsNumbersWrap']);
+                $markerArray['###OUT_OF###'] = $this->cObj->wrap(($this->internal['res_count'] ?? 0), $wrapper['showResultsNumbersWrap']);
+                $markerArray['###FROM_TO###'] = $this->cObj->wrap((($this->internal['res_count']  ?? 0) > 0 ? $pR1 : 0) . ' ' . $this->pi_getLL('pi_list_browseresults_to', 'to') . ' ' . min($this->internal['res_count'] ?? 0, $pR2), $wrapper['showResultsNumbersWrap']);
                 $markerArray['###CURRENT_PAGE###'] = $this->cObj->wrap($pointer + 1, $wrapper['showResultsNumbersWrap']);
                 $markerArray['###TOTAL_PAGES###'] = $this->cObj->wrap($totalPages, $wrapper['showResultsNumbersWrap']);
                 // Substitute markers
@@ -715,7 +740,7 @@ class AbstractPlugin
      * $this->pi_list_row() is used for rendering each row
      * Notice that these two functions are typically ALWAYS defined in the extension class of the plugin since they are directly concerned with the specific layout for that plugins purpose.
      *
-     * @param Statement $statement Result pointer to a SQL result which can be traversed.
+     * @param Result $statement Result pointer to a SQL result which can be traversed.
      * @param string $tableParams Attributes for the table tag which is wrapped around the table rows containing the list
      * @return string Output HTML, wrapped in <div>-tags with a class attribute
      * @see pi_list_row()
@@ -729,7 +754,7 @@ class AbstractPlugin
         $tRows[] = $this->pi_list_header();
         // Make list table rows
         $c = 0;
-        while ($this->internal['currentRow'] = $statement->fetch()) {
+        while ($this->internal['currentRow'] = $statement->fetchAssociative()) {
             $tRows[] = $this->pi_list_row($c);
             $c++;
         }
@@ -824,7 +849,7 @@ class AbstractPlugin
 		' . $str . '
 	</div>
 	';
-        if (!$this->frontendController->config['config']['disablePrefixComment']) {
+        if (!($this->frontendController->config['config']['disablePrefixComment'] ?? false)) {
             $content = '
 
 
@@ -855,9 +880,11 @@ class AbstractPlugin
      * @param array $conf TypoScript parameters to pass along to the EDITPANEL content Object that gets rendered. The property "allow" WILL get overridden/set though.
      * @return string Returns FALSE/blank if no BE User login and of course if the panel is not shown for other reasons. Otherwise the HTML for the panel (a table).
      * @see ContentObjectRenderer::EDITPANEL()
+     * @deprecated since v11, will be removed with v12. Drop together with EDITPANEL cObj removal.
      */
     public function pi_getEditPanel($row = [], $tablename = '', $label = '', $conf = [])
     {
+        trigger_error('Method ' . __METHOD__ . ' is deprecated and will be removed in TYPO3 12.0.', E_USER_DEPRECATED);
         $panel = '';
         if (!$row || !$tablename) {
             $row = $this->internal['currentRow'];
@@ -896,9 +923,11 @@ class AbstractPlugin
      * @param array $oConf Conf array
      * @return string The processed content
      * @see ContentObjectRenderer::editIcons()
+     * @deprecated since v11, will be removed with v12. Drop together with other editIcon removals.
      */
     public function pi_getEditIcon($content, $fields, $title = '', $row = [], $tablename = '', $oConf = [])
     {
+        trigger_error('Method ' . __METHOD__ . ' is deprecated and will be removed in TYPO3 12.0.', E_USER_DEPRECATED);
         if ($this->frontendController->isBackendUserLoggedIn()) {
             if (!$row || !$tablename) {
                 $row = $this->internal['currentRow'];
@@ -906,9 +935,9 @@ class AbstractPlugin
             }
             $conf = array_merge([
                 'beforeLastTag' => 1,
-                'iconTitle' => $title
+                'iconTitle' => $title,
             ], $oConf);
-            $content = $this->cObj->editIcons($content, $tablename . ':' . $fields, $conf, $tablename . ':' . $row['uid'], $row, '&viewUrl=' . rawurlencode(GeneralUtility::getIndpEnv('REQUEST_URI')));
+            $content = $this->cObj->editIcons($content, $tablename . ':' . $fields, $conf, $tablename . ':' . $row['uid'], $row, '&viewUrl=' . rawurlencode($this->cObj->getRequest()->getAttribute('normalizedParams')->getRequestUri()));
         }
         return $content;
     }
@@ -966,7 +995,7 @@ class AbstractPlugin
      * plugin class directory ($this->scriptRelPath).
      * Also locallang values set in the TypoScript property "_LOCAL_LANG" are
      * merged onto the values found in the "locallang" file.
-     * Supported file extensions xlf, xml
+     * Supported file extensions xlf
      *
      * @param string $languageFilePath path to the plugin language file in format EXT:....
      */
@@ -980,7 +1009,6 @@ class AbstractPlugin
             $languageFilePath = 'EXT:' . $this->extKey . '/' . PathUtility::dirname($this->scriptRelPath) . '/locallang.xlf';
         }
         if ($languageFilePath !== '') {
-            /** @var LocalizationFactory $languageFactory */
             $languageFactory = GeneralUtility::makeInstance(LocalizationFactory::class);
             $this->LOCAL_LANG = $languageFactory->getParsedData($languageFilePath, $this->LLkey);
             $alternativeLanguageKeys = GeneralUtility::trimExplode(',', $this->altLLkey, true);
@@ -1031,7 +1059,7 @@ class AbstractPlugin
      * @param string $groupBy If set, this is added as a " GROUP BY ...." part of the query.
      * @param string $orderBy If set, this is added as a " ORDER BY ...." part of the query. The default is that an ORDER BY clause is made based on $this->internal['orderBy'] and $this->internal['descFlag'] where the orderBy field must be found in $this->internal['orderByList']
      * @param string $query If set, this is taken as the first part of the query instead of what is created internally. Basically this should be a query starting with "FROM [table] WHERE ... AND ...". The $addWhere clauses and all the other stuff is still added. Only the tables and PID selecting clauses are bypassed. May be deprecated in the future!
-     * @return Statement
+     * @return Result
      */
     public function pi_exec_query($table, $count = false, $addWhere = '', $mm_cat = '', $groupBy = '', $orderBy = '', $query = '')
     {
@@ -1047,7 +1075,7 @@ class AbstractPlugin
             // Fetches the list of PIDs to select from.
             // TypoScript property .pidList is a comma list of pids. If blank, current page id is used.
             // TypoScript property .recursive is an int+ which determines how many levels down from the pids in the pid-list subpages should be included in the select.
-            $pidList = GeneralUtility::intExplode(',', $this->pi_getPidList($this->conf['pidList'], $this->conf['recursive']), true);
+            $pidList = GeneralUtility::intExplode(',', $this->pi_getPidList($this->conf['pidList'] ?? '', (int)($this->conf['recursive'] ?? 0)), true);
             if (is_array($mm_cat)) {
                 $queryBuilder->from($mm_cat['table'])
                     ->from($mm_cat['mmtable'])
@@ -1059,12 +1087,13 @@ class AbstractPlugin
                             $queryBuilder->createNamedParameter($pidList, Connection::PARAM_INT_ARRAY)
                         )
                     );
-                if (strcmp($mm_cat['catUidList'], '')) {
+                $catUidList = (string)($mm_cat['catUidList'] ?? '');
+                if ($catUidList !== '') {
                     $queryBuilder->andWhere(
                         $queryBuilder->expr()->in(
                             $mm_cat['table'] . '.uid',
                             $queryBuilder->createNamedParameter(
-                                GeneralUtility::intExplode(',', $mm_cat['catUidList'], true),
+                                GeneralUtility::intExplode(',', $catUidList, true),
                                 Connection::PARAM_INT_ARRAY
                             )
                         )
@@ -1096,7 +1125,7 @@ class AbstractPlugin
             $queryBuilder->andWhere(QueryHelper::stripLogicalOperatorPrefix($addWhere));
         }
         // Search word:
-        if ($this->piVars['sword'] && $this->internal['searchFieldList']) {
+        if ($this->piVars['sword'] && ($this->internal['searchFieldList'] ?? false)) {
             $searchWhere = QueryHelper::stripLogicalOperatorPrefix(
                 $this->cObj->searchWhere($this->piVars['sword'], $this->internal['searchFieldList'], $table)
             );
@@ -1113,9 +1142,9 @@ class AbstractPlugin
             $queryBuilder->select(...GeneralUtility::trimExplode(',', $fields, true));
 
             // Order by data:
-            if (!$orderBy && $this->internal['orderBy']) {
+            if (!$orderBy && ($this->internal['orderBy'] ?? false)) {
                 if (GeneralUtility::inList($this->internal['orderByList'], $this->internal['orderBy'])) {
-                    $sorting = $this->internal['descFlag'] ? ' DESC' : 'ASC';
+                    $sorting = ($this->internal['descFlag'] ?? false) ? ' DESC' : 'ASC';
                     $queryBuilder->orderBy($table . '.' . $this->internal['orderBy'], $sorting);
                 }
             } elseif ($orderBy) {
@@ -1127,7 +1156,7 @@ class AbstractPlugin
 
             // Limit data:
             $pointer = (int)$this->piVars['pointer'];
-            $results_at_a_time = MathUtility::forceIntegerInRange($this->internal['results_at_a_time'], 1, 1000);
+            $results_at_a_time = MathUtility::forceIntegerInRange(($this->internal['results_at_a_time'] ?? 1), 1, 1000);
             $queryBuilder->setFirstResult($pointer * $results_at_a_time)
                 ->setMaxResults($results_at_a_time);
 
@@ -1137,7 +1166,7 @@ class AbstractPlugin
             }
         }
 
-        return $queryBuilder->execute();
+        return $queryBuilder->executeQuery();
     }
 
     /**
@@ -1164,7 +1193,7 @@ class AbstractPlugin
     public function pi_getPidList($pid_list, $recursive = 0)
     {
         if (!strcmp($pid_list, '')) {
-            $pid_list = $this->frontendController->id;
+            $pid_list = (string)$this->frontendController->id;
         }
         $recursive = MathUtility::forceIntegerInRange($recursive, 0);
         $pid_list_arr = array_unique(GeneralUtility::intExplode(',', $pid_list, true));
@@ -1218,7 +1247,7 @@ class AbstractPlugin
             ->where(
                 $queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)
                 ),
                 QueryHelper::stripLogicalOperatorPrefix($whereClause)
             );
@@ -1235,7 +1264,7 @@ class AbstractPlugin
         }
 
         if (!empty($limit)) {
-            $limitValues = GeneralUtility::intExplode(',', $limit, true);
+            $limitValues = GeneralUtility::intExplode(',', (string)$limit, true);
             if (count($limitValues) === 1) {
                 $queryBuilder->setMaxResults($limitValues[0]);
             } else {
@@ -1244,9 +1273,9 @@ class AbstractPlugin
             }
         }
 
-        $result = $queryBuilder->execute();
+        $result = $queryBuilder->executeQuery();
         $outArr = [];
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             $outArr[$row['uid']] = $row;
         }
         return $outArr;
@@ -1271,7 +1300,7 @@ class AbstractPlugin
         $fList = GeneralUtility::trimExplode(',', $fList, true);
         $tempPiVars = $this->piVars;
         foreach ($fList as $k) {
-            if (!MathUtility::canBeInterpretedAsInteger($tempPiVars[$k]) || $tempPiVars[$k] < $lowerThan) {
+            if (isset($tempPiVars[$k]) && (!MathUtility::canBeInterpretedAsInteger($tempPiVars[$k]) || $tempPiVars[$k] < $lowerThan)) {
                 unset($tempPiVars[$k]);
             }
         }
@@ -1340,9 +1369,10 @@ class AbstractPlugin
      */
     public function pi_initPIflexForm($field = 'pi_flexform')
     {
-        // Converting flexform data into array:
-        if (!is_array($this->cObj->data[$field]) && $this->cObj->data[$field]) {
-            $this->cObj->data[$field] = GeneralUtility::xml2array($this->cObj->data[$field]);
+        // Converting flexform data into array
+        $fieldData = $this->cObj->data[$field] ?? null;
+        if (!is_array($fieldData) && $fieldData) {
+            $this->cObj->data[$field] = GeneralUtility::xml2array((string)$fieldData);
             if (!is_array($this->cObj->data[$field])) {
                 $this->cObj->data[$field] = [];
             }
@@ -1361,7 +1391,7 @@ class AbstractPlugin
      */
     public function pi_getFFvalue($T3FlexForm_array, $fieldName, $sheet = 'sDEF', $lang = 'lDEF', $value = 'vDEF')
     {
-        $sheetArray = is_array($T3FlexForm_array) ? $T3FlexForm_array['data'][$sheet][$lang] : '';
+        $sheetArray = $T3FlexForm_array['data'][$sheet][$lang] ?? '';
         if (is_array($sheetArray)) {
             return $this->pi_getFFvalueFromSheetArray($sheetArray, explode('/', $fieldName), $value);
         }
@@ -1393,10 +1423,10 @@ class AbstractPlugin
                         $c++;
                     }
                 }
-            } else {
+            } elseif (isset($tempArr[$v])) {
                 $tempArr = $tempArr[$v];
             }
         }
-        return $tempArr[$value];
+        return $tempArr[$value] ?? '';
     }
 }

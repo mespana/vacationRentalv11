@@ -28,6 +28,7 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
+use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
 use TYPO3\CMS\Frontend\Resource\FilePathSanitizer;
 
 /**
@@ -97,6 +98,8 @@ class GifBuilder extends GraphicalFunctions
 
     /**
      * @var ContentObjectRenderer
+     * @deprecated Set to protected in v12.
+     * @todo: Signature in v12: protected ?ContentObjectRenderer $cObj = null;
      */
     public $cObj;
 
@@ -124,7 +127,7 @@ class GifBuilder extends GraphicalFunctions
             // Hook preprocess gifbuilder conf
             // Added by Julle for 3.8.0
             //
-            // Let's you pre-process the gifbuilder configuration. for
+            // Lets you pre-process the gifbuilder configuration. for
             // example you can split a string up into lines and render each
             // line as TEXT obj, see extension julle_gifbconf
             foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_gifbuilder.php']['gifbuilder-ConfPreProcess'] ?? [] as $_funcRef) {
@@ -134,15 +137,15 @@ class GifBuilder extends GraphicalFunctions
             }
             // Initializing global Char Range Map
             $this->charRangeMap = [];
-            if (is_array($GLOBALS['TSFE']->tmpl->setup['_GIFBUILDER.']['charRangeMap.'])) {
+            if (($GLOBALS['TSFE'] ?? null) instanceof TypoScriptFrontendController && is_array($GLOBALS['TSFE']->tmpl->setup['_GIFBUILDER.']['charRangeMap.'] ?? null)) {
                 foreach ($GLOBALS['TSFE']->tmpl->setup['_GIFBUILDER.']['charRangeMap.'] as $cRMcfgkey => $cRMcfg) {
                     if (is_array($cRMcfg)) {
                         // Initializing:
                         $cRMkey = $GLOBALS['TSFE']->tmpl->setup['_GIFBUILDER.']['charRangeMap.'][substr($cRMcfgkey, 0, -1)];
                         $this->charRangeMap[$cRMkey] = [];
-                        $this->charRangeMap[$cRMkey]['charMapConfig'] = $cRMcfg['charMapConfig.'];
+                        $this->charRangeMap[$cRMkey]['charMapConfig'] = $cRMcfg['charMapConfig.'] ?? [];
                         $this->charRangeMap[$cRMkey]['cfgKey'] = substr($cRMcfgkey, 0, -1);
-                        $this->charRangeMap[$cRMkey]['multiplicator'] = (double)$cRMcfg['fontSizeMultiplicator'];
+                        $this->charRangeMap[$cRMkey]['multiplicator'] = (float)$cRMcfg['fontSizeMultiplicator'];
                         $this->charRangeMap[$cRMkey]['pixelSpace'] = (int)$cRMcfg['pixelSpaceFontSizeRef'];
                     }
                 }
@@ -150,25 +153,15 @@ class GifBuilder extends GraphicalFunctions
             // Getting sorted list of TypoScript keys from setup.
             $sKeyArray = ArrayUtility::filterAndSortByNumericKeys($this->setup);
             // Setting the background color, passing it through stdWrap
-            if ($conf['backColor.'] || $conf['backColor']) {
-                $this->setup['backColor'] = isset($this->setup['backColor.']) ? trim($this->cObj->stdWrap($this->setup['backColor'], $this->setup['backColor.'])) : $this->setup['backColor'];
-            }
+            $this->setup['backColor'] = $this->cObj->stdWrapValue('backColor', $this->setup ?? []);
             if (!$this->setup['backColor']) {
                 $this->setup['backColor'] = 'white';
             }
-            if ($conf['transparentColor.'] || $conf['transparentColor']) {
-                $this->setup['transparentColor_array'] = isset($this->setup['transparentColor.']) ? explode('|', trim($this->cObj->stdWrap($this->setup['transparentColor'], $this->setup['transparentColor.']))) : explode('|', trim($this->setup['transparentColor']));
-            }
-            if (isset($this->setup['transparentBackground.'])) {
-                $this->setup['transparentBackground'] = $this->cObj->stdWrap($this->setup['transparentBackground'], $this->setup['transparentBackground.']);
-            }
-            if (isset($this->setup['reduceColors.'])) {
-                $this->setup['reduceColors'] = $this->cObj->stdWrap($this->setup['reduceColors'], $this->setup['reduceColors.']);
-            }
+            $this->setup['transparentColor_array'] = explode('|', trim((string)$this->cObj->stdWrapValue('transparentColor', $this->setup ?? [])));
+            $this->setup['transparentBackground'] = $this->cObj->stdWrapValue('transparentBackground', $this->setup ?? []);
+            $this->setup['reduceColors'] = $this->cObj->stdWrapValue('reduceColors', $this->setup ?? []);
             // Set default dimensions
-            if (isset($this->setup['XY.'])) {
-                $this->setup['XY'] = $this->cObj->stdWrap($this->setup['XY'], $this->setup['XY.']);
-            }
+            $this->setup['XY'] = $this->cObj->stdWrapValue('XY', $this->setup ?? []);
             if (!$this->setup['XY']) {
                 $this->setup['XY'] = '120,50';
             }
@@ -176,13 +169,13 @@ class GifBuilder extends GraphicalFunctions
             // The Bounding Box for the objects is stored in an array
             foreach ($sKeyArray as $theKey) {
                 $theValue = $this->setup[$theKey];
-                if ((int)$theKey && ($conf = $this->setup[$theKey . '.'])) {
+                if ((int)$theKey && ($conf = $this->setup[$theKey . '.'] ?? [])) {
                     // Swipes through TEXT and IMAGE-objects
                     switch ($theValue) {
                         case 'TEXT':
                             if ($this->setup[$theKey . '.'] = $this->checkTextObj($conf)) {
                                 // Adjust font width if max size is set:
-                                $maxWidth = isset($this->setup[$theKey . '.']['maxWidth.']) ? $this->cObj->stdWrap($this->setup[$theKey . '.']['maxWidth'], $this->setup[$theKey . '.']['maxWidth.']) : $this->setup[$theKey . '.']['maxWidth'];
+                                $maxWidth = $this->cObj->stdWrapValue('maxWidth', $this->setup[$theKey . '.'] ?? []);
                                 if ($maxWidth) {
                                     $this->setup[$theKey . '.']['fontSize'] = $this->fontResize($this->setup[$theKey . '.']);
                                 }
@@ -194,13 +187,13 @@ class GifBuilder extends GraphicalFunctions
                             }
                             break;
                         case 'IMAGE':
-                            $fileInfo = $this->getResource($conf['file'], $conf['file.']);
+                            $fileInfo = $this->getResource($conf['file'] ?? '', $conf['file.'] ?? []);
                             if ($fileInfo) {
                                 $this->combinedFileNames[] = preg_replace('/\\.[[:alnum:]]+$/', '', PathUtility::basename($fileInfo[3]));
-                                if ($fileInfo['processedFile'] instanceof ProcessedFile) {
+                                if (($fileInfo['processedFile'] ?? null) instanceof ProcessedFile) {
                                     // Use processed file, if a FAL file has been processed by GIFBUILDER (e.g. scaled/cropped)
                                     $this->setup[$theKey . '.']['file'] = $fileInfo['processedFile']->getForLocalProcessing(false);
-                                } elseif (!isset($fileInfo['origFile']) && $fileInfo['originalFile'] instanceof File) {
+                                } elseif (!isset($fileInfo['origFile']) && ($fileInfo['originalFile'] ?? null) instanceof File) {
                                     // Use FAL file with getForLocalProcessing to circumvent problems with umlauts, if it is a FAL file (origFile not set)
                                     /** @var File $originalFile */
                                     $originalFile = $fileInfo['originalFile'];
@@ -218,14 +211,13 @@ class GifBuilder extends GraphicalFunctions
 
                                 $this->setup[$theKey . '.']['BBOX'] = $essentialFileInfo;
                                 $this->objBB[$theKey] = $essentialFileInfo;
-                                if ($conf['mask']) {
-                                    $maskInfo = $this->getResource($conf['mask'], $conf['mask.']);
+                                if ($conf['mask'] ?? false) {
+                                    $maskInfo = $this->getResource($conf['mask'], $conf['mask.'] ?? []);
                                     if ($maskInfo) {
                                         // the same selection criteria as regarding fileInfo above apply here
-                                        if ($maskInfo['processedFile'] instanceof ProcessedFile) {
+                                        if (($maskInfo['processedFile'] ?? null) instanceof ProcessedFile) {
                                             $this->setup[$theKey . '.']['mask'] = $maskInfo['processedFile']->getForLocalProcessing(false);
                                         } elseif (!isset($maskInfo['origFile']) && $maskInfo['originalFile'] instanceof File) {
-                                            /** @var File $originalFile */
                                             $originalFile = $maskInfo['originalFile'];
                                             $this->setup[$theKey . '.']['mask'] = $originalFile->getForLocalProcessing(false);
                                         } else {
@@ -241,7 +233,7 @@ class GifBuilder extends GraphicalFunctions
                             break;
                     }
                     // Checks if disabled is set... (this is also done in menu.php / imgmenu!!)
-                    if ($conf['if.']) {
+                    if ($conf['if.'] ?? false) {
                         $cObj = GeneralUtility::makeInstance(ContentObjectRenderer::class);
                         $cObj->start($this->data);
                         if (!$cObj->checkIf($conf['if.'])) {
@@ -254,26 +246,22 @@ class GifBuilder extends GraphicalFunctions
             }
             // Calculate offsets on elements
             $this->setup['XY'] = $this->calcOffset($this->setup['XY']);
-            if (isset($this->setup['offset.'])) {
-                $this->setup['offset'] = $this->cObj->stdWrap($this->setup['offset'], $this->setup['offset.']);
-            }
+            $this->setup['offset'] = (string)$this->cObj->stdWrapValue('offset', $this->setup ?? []);
             $this->setup['offset'] = $this->calcOffset($this->setup['offset']);
-            if (isset($this->setup['workArea.'])) {
-                $this->setup['workArea'] = $this->cObj->stdWrap($this->setup['workArea'], $this->setup['workArea.']);
-            }
+            $this->setup['workArea'] = (string)$this->cObj->stdWrapValue('workArea', $this->setup ?? []);
             $this->setup['workArea'] = $this->calcOffset($this->setup['workArea']);
             foreach ($sKeyArray as $theKey) {
                 $theValue = $this->setup[$theKey];
-                if ((int)$theKey && $this->setup[$theKey . '.']) {
+                if ((int)$theKey && ($this->setup[$theKey . '.'] ?? false)) {
                     switch ($theValue) {
                         case 'TEXT':
 
                         case 'IMAGE':
                             if (isset($this->setup[$theKey . '.']['offset.'])) {
-                                $this->setup[$theKey . '.']['offset'] = $this->cObj->stdWrap($this->setup[$theKey . '.']['offset'], $this->setup[$theKey . '.']['offset.']);
+                                $this->setup[$theKey . '.']['offset'] = $this->cObj->stdWrapValue('offset', $this->setup[$theKey . '.']);
                                 unset($this->setup[$theKey . '.']['offset.']);
                             }
-                            if ($this->setup[$theKey . '.']['offset']) {
+                            if ($this->setup[$theKey . '.']['offset'] ?? false) {
                                 $this->setup[$theKey . '.']['offset'] = $this->calcOffset($this->setup[$theKey . '.']['offset']);
                             }
                             break;
@@ -281,44 +269,44 @@ class GifBuilder extends GraphicalFunctions
 
                         case 'ELLIPSE':
                             if (isset($this->setup[$theKey . '.']['dimensions.'])) {
-                                $this->setup[$theKey . '.']['dimensions'] = $this->cObj->stdWrap($this->setup[$theKey . '.']['dimensions'], $this->setup[$theKey . '.']['dimensions.']);
+                                $this->setup[$theKey . '.']['dimensions'] = $this->cObj->stdWrapValue('dimensions', $this->setup[$theKey . '.']);
                                 unset($this->setup[$theKey . '.']['dimensions.']);
                             }
-                            if ($this->setup[$theKey . '.']['dimensions']) {
+                            if ($this->setup[$theKey . '.']['dimensions'] ?? false) {
                                 $this->setup[$theKey . '.']['dimensions'] = $this->calcOffset($this->setup[$theKey . '.']['dimensions']);
                             }
                             break;
                         case 'WORKAREA':
                             if (isset($this->setup[$theKey . '.']['set.'])) {
-                                $this->setup[$theKey . '.']['set'] = $this->cObj->stdWrap($this->setup[$theKey . '.']['set'], $this->setup[$theKey . '.']['set.']);
+                                $this->setup[$theKey . '.']['set'] = $this->cObj->stdWrapValue('set', $this->setup[$theKey . '.']);
                                 unset($this->setup[$theKey . '.']['set.']);
                             }
-                            if ($this->setup[$theKey . '.']['set']) {
+                            if ($this->setup[$theKey . '.']['set'] ?? false) {
                                 $this->setup[$theKey . '.']['set'] = $this->calcOffset($this->setup[$theKey . '.']['set']);
                             }
                             break;
                         case 'CROP':
                             if (isset($this->setup[$theKey . '.']['crop.'])) {
-                                $this->setup[$theKey . '.']['crop'] = $this->cObj->stdWrap($this->setup[$theKey . '.']['crop'], $this->setup[$theKey . '.']['crop.']);
+                                $this->setup[$theKey . '.']['crop'] = $this->cObj->stdWrapValue('crop', $this->setup[$theKey . '.']);
                                 unset($this->setup[$theKey . '.']['crop.']);
                             }
-                            if ($this->setup[$theKey . '.']['crop']) {
+                            if ($this->setup[$theKey . '.']['crop'] ?? false) {
                                 $this->setup[$theKey . '.']['crop'] = $this->calcOffset($this->setup[$theKey . '.']['crop']);
                             }
                             break;
                         case 'SCALE':
                             if (isset($this->setup[$theKey . '.']['width.'])) {
-                                $this->setup[$theKey . '.']['width'] = $this->cObj->stdWrap($this->setup[$theKey . '.']['width'], $this->setup[$theKey . '.']['width.']);
+                                $this->setup[$theKey . '.']['width'] = $this->cObj->stdWrapValue('width', $this->setup[$theKey . '.']);
                                 unset($this->setup[$theKey . '.']['width.']);
                             }
-                            if ($this->setup[$theKey . '.']['width']) {
+                            if ($this->setup[$theKey . '.']['width'] ?? false) {
                                 $this->setup[$theKey . '.']['width'] = $this->calcOffset($this->setup[$theKey . '.']['width']);
                             }
                             if (isset($this->setup[$theKey . '.']['height.'])) {
-                                $this->setup[$theKey . '.']['height'] = $this->cObj->stdWrap($this->setup[$theKey . '.']['height'], $this->setup[$theKey . '.']['height.']);
+                                $this->setup[$theKey . '.']['height'] = $this->cObj->stdWrapValue('height', $this->setup[$theKey . '.']);
                                 unset($this->setup[$theKey . '.']['height.']);
                             }
-                            if ($this->setup[$theKey . '.']['height']) {
+                            if ($this->setup[$theKey . '.']['height'] ?? false) {
                                 $this->setup[$theKey . '.']['height'] = $this->calcOffset($this->setup[$theKey . '.']['height']);
                             }
                             break;
@@ -327,8 +315,8 @@ class GifBuilder extends GraphicalFunctions
             }
             // Get trivial data
             $XY = GeneralUtility::intExplode(',', $this->setup['XY']);
-            $maxWidth = isset($this->setup['maxWidth.']) ? (int)$this->cObj->stdWrap($this->setup['maxWidth'], $this->setup['maxWidth.']) : (int)$this->setup['maxWidth'];
-            $maxHeight = isset($this->setup['maxHeight.']) ? (int)$this->cObj->stdWrap($this->setup['maxHeight'], $this->setup['maxHeight.']) : (int)$this->setup['maxHeight'];
+            $maxWidth = (int)$this->cObj->stdWrapValue('maxWidth', $this->setup ?? []);
+            $maxHeight = (int)$this->cObj->stdWrapValue('maxHeight', $this->setup ?? []);
             $XY[0] = MathUtility::forceIntegerInRange($XY[0], 1, $maxWidth ?: 2000);
             $XY[1] = MathUtility::forceIntegerInRange($XY[1], 1, $maxHeight ?: 2000);
             $this->XY = $XY;
@@ -416,7 +404,7 @@ class GifBuilder extends GraphicalFunctions
             $sKeyArray = ArrayUtility::filterAndSortByNumericKeys($this->setup);
             foreach ($sKeyArray as $theKey) {
                 $theValue = $this->setup[$theKey];
-                if ((int)$theKey && ($conf = $this->setup[$theKey . '.'])) {
+                if ((int)$theKey && ($conf = $this->setup[$theKey . '.'] ?? [])) {
                     // apply stdWrap to all properties, except for TEXT objects
                     // all properties of the TEXT sub-object have already been stdWrap-ped
                     // before in ->checkTextObj()
@@ -424,8 +412,8 @@ class GifBuilder extends GraphicalFunctions
                         $isStdWrapped = [];
                         foreach ($conf as $key => $value) {
                             $parameter = rtrim($key, '.');
-                            if (!$isStdWrapped[$parameter] && isset($conf[$parameter . '.'])) {
-                                $conf[$parameter] = $this->cObj->stdWrap($conf[$parameter], $conf[$parameter . '.']);
+                            if (!($isStdWrapped[$parameter] ?? false) && isset($conf[$parameter . '.'])) {
+                                $conf[$parameter] = $this->cObj->stdWrapValue($parameter, $conf);
                                 $isStdWrapped[$parameter] = 1;
                             }
                         }
@@ -433,42 +421,42 @@ class GifBuilder extends GraphicalFunctions
 
                     switch ($theValue) {
                         case 'IMAGE':
-                            if ($conf['mask']) {
+                            if ($conf['mask'] ?? false) {
                                 $this->maskImageOntoImage($this->im, $conf, $this->workArea);
                             } else {
                                 $this->copyImageOntoImage($this->im, $conf, $this->workArea);
                             }
                             break;
                         case 'TEXT':
-                            if (!$conf['hide']) {
-                                if (is_array($conf['shadow.'])) {
+                            if (!($conf['hide'] ?? false)) {
+                                if (is_array($conf['shadow.'] ?? null)) {
                                     $isStdWrapped = [];
                                     foreach ($conf['shadow.'] as $key => $value) {
                                         $parameter = rtrim($key, '.');
-                                        if (!$isStdWrapped[$parameter] && isset($conf[$parameter . '.'])) {
-                                            $conf['shadow.'][$parameter] = $this->cObj->stdWrap($conf[$parameter], $conf[$parameter . '.']);
+                                        if (!($isStdWrapped[$parameter] ?? false) && isset($conf[$parameter . '.'])) {
+                                            $conf['shadow.'][$parameter] = $this->cObj->stdWrapValue($parameter, $conf);
                                             $isStdWrapped[$parameter] = 1;
                                         }
                                     }
                                     $this->makeShadow($this->im, $conf['shadow.'], $this->workArea, $conf);
                                 }
-                                if (is_array($conf['emboss.'])) {
+                                if (is_array($conf['emboss.'] ?? null)) {
                                     $isStdWrapped = [];
                                     foreach ($conf['emboss.'] as $key => $value) {
                                         $parameter = rtrim($key, '.');
-                                        if (!$isStdWrapped[$parameter] && isset($conf[$parameter . '.'])) {
-                                            $conf['emboss.'][$parameter] = $this->cObj->stdWrap($conf[$parameter], $conf[$parameter . '.']);
+                                        if (!($isStdWrapped[$parameter] ?? false) && isset($conf[$parameter . '.'])) {
+                                            $conf['emboss.'][$parameter] = $this->cObj->stdWrapValue($parameter, $conf);
                                             $isStdWrapped[$parameter] = 1;
                                         }
                                     }
                                     $this->makeEmboss($this->im, $conf['emboss.'], $this->workArea, $conf);
                                 }
-                                if (is_array($conf['outline.'])) {
+                                if (is_array($conf['outline.'] ?? null)) {
                                     $isStdWrapped = [];
                                     foreach ($conf['outline.'] as $key => $value) {
                                         $parameter = rtrim($key, '.');
-                                        if (!$isStdWrapped[$parameter] && isset($conf[$parameter . '.'])) {
-                                            $conf['outline.'][$parameter] = $this->cObj->stdWrap($conf[$parameter], $conf[$parameter . '.']);
+                                        if (!($isStdWrapped[$parameter] ?? false) && isset($conf[$parameter . '.'])) {
+                                            $conf['outline.'][$parameter] = $this->cObj->stdWrapValue($parameter, $conf);
                                             $isStdWrapped[$parameter] = 1;
                                         }
                                     }
@@ -535,7 +523,7 @@ class GifBuilder extends GraphicalFunctions
                 // Multiple transparent colors are set. This is done via the trick that all transparent colors get
                 // converted to one color and then this one gets set as transparent as png/gif can just have one
                 // transparent color.
-                $Tcolor = $this->unifyColors($this->im, $this->setup['transparentColor_array'], (bool)$this->setup['transparentColor.']['closest']);
+                $Tcolor = $this->unifyColors($this->im, $this->setup['transparentColor_array'], (bool)($this->setup['transparentColor.']['closest'] ?? false));
                 if ($Tcolor >= 0) {
                     imagecolortransparent($this->im, $Tcolor);
                 }
@@ -556,7 +544,7 @@ class GifBuilder extends GraphicalFunctions
      * Performs caseshift if any.
      *
      * @param array $conf GIFBUILDER object TypoScript properties
-     * @return array Modified $conf array IF the "text" property is not blank
+     * @return array|null Modified $conf array IF the "text" property is not blank
      * @internal
      */
     public function checkTextObj($conf)
@@ -566,46 +554,46 @@ class GifBuilder extends GraphicalFunctions
         $isStdWrapped = [];
         foreach ($conf as $key => $value) {
             $parameter = rtrim($key, '.');
-            if (!$isStdWrapped[$parameter] && isset($conf[$parameter . '.'])) {
-                $conf[$parameter] = $cObj->stdWrap($conf[$parameter], $conf[$parameter . '.']);
+            if (!($isStdWrapped[$parameter] ?? false) && isset($conf[$parameter . '.'])) {
+                $conf[$parameter] = $cObj->stdWrapValue($parameter, $conf);
                 $isStdWrapped[$parameter] = 1;
             }
         }
 
-        if (!is_null($conf['fontFile'])) {
+        if (!is_null($conf['fontFile'] ?? null)) {
             $conf['fontFile'] = $this->checkFile($conf['fontFile']);
         }
-        if (!$conf['fontFile']) {
+        if (!($conf['fontFile'] ?? false)) {
             $conf['fontFile'] = $this->checkFile('EXT:core/Resources/Private/Font/nimbus.ttf');
         }
-        if (!$conf['iterations']) {
+        if (!($conf['iterations'] ?? false)) {
             $conf['iterations'] = 1;
         }
-        if (!$conf['fontSize']) {
+        if (!($conf['fontSize'] ?? false)) {
             $conf['fontSize'] = 12;
         }
         // If any kind of spacing applies, we cannot use angles!!
-        if ($conf['spacing'] || $conf['wordSpacing']) {
+        if (($conf['spacing'] ?? false) || ($conf['wordSpacing'] ?? false)) {
             $conf['angle'] = 0;
         }
         if (!isset($conf['antiAlias'])) {
             $conf['antiAlias'] = 1;
         }
-        $conf['fontColor'] = trim($conf['fontColor']);
+        $conf['fontColor'] = trim($conf['fontColor'] ?? '');
         // Strip HTML
-        if (!$conf['doNotStripHTML']) {
-            $conf['text'] = strip_tags($conf['text']);
+        if (!($conf['doNotStripHTML'] ?? false)) {
+            $conf['text'] = strip_tags($conf['text'] ?? '');
         }
-        $this->combinedTextStrings[] = strip_tags($conf['text']);
-        // Max length = 100 if automatic line braks are not defined:
+        $this->combinedTextStrings[] = strip_tags($conf['text'] ?? '');
+        // Max length = 100 if automatic line breaks are not defined:
         if (!isset($conf['breakWidth']) || !$conf['breakWidth']) {
-            $tlen = (int)$conf['textMaxLength'] ?: 100;
+            $tlen = (int)($conf['textMaxLength'] ?? 0) ?: 100;
             $conf['text'] = mb_substr($conf['text'], 0, $tlen, 'utf-8');
         }
         if ((string)$conf['text'] != '') {
             // Char range map thingie:
             $fontBaseName = PathUtility::basename($conf['fontFile']);
-            if (is_array($this->charRangeMap[$fontBaseName])) {
+            if (is_array($this->charRangeMap[$fontBaseName] ?? null)) {
                 // Initialize splitRendering array:
                 if (!is_array($conf['splitRendering.'])) {
                     $conf['splitRendering.'] = [];
@@ -631,7 +619,7 @@ class GifBuilder extends GraphicalFunctions
                     }
                 }
             }
-            if (is_array($conf['splitRendering.'])) {
+            if (is_array($conf['splitRendering.'] ?? null)) {
                 foreach ($conf['splitRendering.'] as $key => $value) {
                     if (is_array($conf['splitRendering.'][$key])) {
                         if (isset($conf['splitRendering.'][$key]['fontFile'])) {
@@ -686,10 +674,9 @@ class GifBuilder extends GraphicalFunctions
         $deferProcessing = !$context->hasAspect('fileProcessing') || $context->getPropertyFromAspect('fileProcessing', 'deferProcessing');
         $context->setAspect('fileProcessing', new FileProcessingAspect(false));
         try {
-            if (!in_array($fileArray['ext'], $this->imageFileExt, true)) {
+            if (!in_array($fileArray['ext'] ?? '', $this->imageFileExt, true)) {
                 $fileArray['ext'] = $this->gifExtension;
             }
-            /** @var ContentObjectRenderer $cObj */
             $cObj = GeneralUtility::makeInstance(ContentObjectRenderer::class);
             $cObj->start($this->data);
             return $cObj->getImgResource($file, $fileArray);
@@ -704,12 +691,11 @@ class GifBuilder extends GraphicalFunctions
      * @param string $file The resource value.
      * @return string|null Returns the relative filepath or null if it's invalid
      * @internal
-     * @see TemplateService::getFileName()
      */
     public function checkFile($file)
     {
         try {
-            return GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($file);
+            return GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($file, true);
         } catch (Exception $e) {
             return null;
         }
@@ -746,9 +732,9 @@ class GifBuilder extends GraphicalFunctions
             $this->workArea,
             $this->combinedTextStrings,
             $this->combinedFileNames,
-            $this->data
+            $this->data,
         ];
-        return 'typo3temp/' . $pre . $filePrefix . '_' . GeneralUtility::shortMD5((string)json_encode($hashInputForFileName)) . '.' . $this->extension();
+        return 'typo3temp/' . $pre . $filePrefix . '_' . md5((string)json_encode($hashInputForFileName)) . '.' . $this->extension();
     }
 
     /**
@@ -759,7 +745,7 @@ class GifBuilder extends GraphicalFunctions
      */
     public function extension()
     {
-        switch (strtolower($this->setup['format'])) {
+        switch (strtolower($this->setup['format'] ?? '')) {
             case 'jpg':
             case 'jpeg':
                 return 'jpg';
@@ -791,12 +777,12 @@ class GifBuilder extends GraphicalFunctions
             } elseif ('[' . substr($theVal, 1, -1) . ']' == $theVal) {
                 $objParts = explode('.', substr($theVal, 1, -1));
                 $theVal = 0;
-                if (isset($this->objBB[$objParts[0]])) {
-                    if ($objParts[1] === 'w') {
+                if (isset($this->objBB[$objParts[0]], $objParts[1])) {
+                    if ($objParts[1] === 'w' && isset($this->objBB[$objParts[0]][0])) {
                         $theVal = $this->objBB[$objParts[0]][0];
-                    } elseif ($objParts[1] === 'h') {
+                    } elseif ($objParts[1] === 'h' && isset($this->objBB[$objParts[0]][1])) {
                         $theVal = $this->objBB[$objParts[0]][1];
-                    } elseif ($objParts[1] === 'lineHeight') {
+                    } elseif ($objParts[1] === 'lineHeight' && isset($this->objBB[$objParts[0]][2]['lineHeight'])) {
                         $theVal = $this->objBB[$objParts[0]][2]['lineHeight'];
                     }
                     $theVal = (int)$theVal;
@@ -811,14 +797,14 @@ class GifBuilder extends GraphicalFunctions
             } elseif ($sign === '+') {
                 $calculatedValue += $theVal;
             } elseif ($sign === '/' && $theVal) {
-                $calculatedValue = $calculatedValue / $theVal;
+                $calculatedValue /= $theVal;
             } elseif ($sign === '*') {
-                $calculatedValue = $calculatedValue * $theVal;
+                $calculatedValue *= $theVal;
             } elseif ($sign === '%' && $theVal) {
                 $calculatedValue %= $theVal;
             }
         }
-        return round($calculatedValue);
+        return (int)round($calculatedValue);
     }
 
     /**

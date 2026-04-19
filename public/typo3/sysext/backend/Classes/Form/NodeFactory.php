@@ -58,6 +58,7 @@ class NodeFactory
         'flexFormTabsContainer' => Container\FlexFormTabsContainer::class,
         'fullRecordContainer' => Container\FullRecordContainer::class,
         'inline' => Container\InlineControlContainer::class,
+        'siteLanguage' => Container\SiteLanguageContainer::class,
         'inlineRecordContainer' => Container\InlineRecordContainer::class,
         'listOfFieldsContainer' => Container\ListOfFieldsContainer::class,
         'noTabsContainer' => Container\NoTabsContainer::class,
@@ -93,8 +94,12 @@ class NodeFactory
         // special renderType for type="user" on sys_file_storage is_public column
         'userSysFileStorageIsPublic' => Element\UserSysFileStorageIsPublicElement::class,
         'fileInfo' => Element\FileInfoElement::class,
+        'mfaInfo' => Element\MfaInfoElement::class,
         'slug' => Element\InputSlugElement::class,
+        'language' => Element\SelectSingleElement::class,
+        'category' => Element\CategoryElement::class,
         'passthrough' => Element\PassThroughElement::class,
+        'belayoutwizard' => Element\BackendLayoutWizardElement::class,
 
         // Default classes to enrich single elements
         'fieldControl' => NodeExpansion\FieldControl::class,
@@ -104,6 +109,7 @@ class NodeFactory
         // Element information
         'tcaDescription' => FieldInformation\TcaDescription::class,
         'adminIsSystemMaintainer' => FieldInformation\AdminIsSystemMaintainer::class,
+        'backendLayoutFromParentPage' => FieldInformation\BackendLayoutFromParentPage::class,
 
         // Element wizards
         'defaultLanguageDifferences' => FieldWizard\DefaultLanguageDifferences::class,
@@ -122,7 +128,6 @@ class NodeFactory
         'linkPopup' => FieldControl\LinkPopup::class,
         'listModule' => FieldControl\ListModule::class,
         'resetSelection' => FieldControl\ResetSelection::class,
-        'tableWizard' => FieldControl\TableWizard::class,
     ];
 
     /**
@@ -138,7 +143,7 @@ class NodeFactory
      * Create a node depending on type
      *
      * @param array $data All information to decide which class should be instantiated and given down to sub nodes
-     * @return AbstractNode
+     * @return NodeInterface
      * @throws Exception
      */
     public function create(array $data)

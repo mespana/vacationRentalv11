@@ -18,7 +18,9 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Backend\ViewHelpers;
 
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Core\Messaging\FlashMessageService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Extbase\Service\ExtensionService;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
 use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
@@ -43,6 +45,8 @@ use TYPO3Fluid\Fluid\View\Exception;
  * Output::
  *
  *    <!-- HTML of the backend module -->
+ *
+ * @deprecated since TYPO3 v11.3, will be removed in TYPO3 v12.0.
  */
 class ModuleLayoutViewHelper extends AbstractViewHelper
 {
@@ -53,18 +57,46 @@ class ModuleLayoutViewHelper extends AbstractViewHelper
      */
     protected $escapeOutput = false;
 
+    /**
+     * Initialize arguments.
+     *
+     * @throws \TYPO3Fluid\Fluid\Core\ViewHelper\Exception
+     */
+    public function initializeArguments()
+    {
+        parent::initializeArguments();
+        $this->registerArgument('name', 'string', 'Name of the module, defaults to the current plugin name, if available', false);
+        $this->registerArgument('title', 'string', 'Title of the module.', false);
+    }
+
     public static function renderStatic(
         array $arguments,
         \Closure $renderChildrenClosure,
         RenderingContextInterface $renderingContext
     ) {
+        trigger_error(__CLASS__ . ' will be removed in TYPO3 v12.', E_USER_DEPRECATED);
         $viewHelperVariableContainer = $renderingContext->getViewHelperVariableContainer();
         if ($viewHelperVariableContainer->exists(self::class, ModuleTemplate::class)) {
             throw new Exception('ModuleLayoutViewHelper can only be used once per module.', 1483292643);
         }
 
+        $extensionService = GeneralUtility::makeInstance(ExtensionService::class);
+        $pluginNamespace = $extensionService->getPluginNamespace(
+            $renderingContext->getRequest()->getControllerExtensionName(),
+            $renderingContext->getRequest()->getPluginName()
+        );
+
+        $flashMessageQueue = GeneralUtility::makeInstance(FlashMessageService::class)
+            ->getMessageQueueByIdentifier('extbase.flashmessages.' . $pluginNamespace);
+
         $moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
-        $moduleTemplate->setFlashMessageQueue($renderingContext->getControllerContext()->getFlashMessageQueue());
+        $moduleTemplate->setFlashMessageQueue($flashMessageQueue);
+        if (($arguments['name'] ?? null) !== null) {
+            $moduleTemplate->setModuleName($arguments['name']);
+        }
+        if (($arguments['title'] ?? null) !== null) {
+            $moduleTemplate->setTitle($arguments['title']);
+        }
 
         $viewHelperVariableContainer->add(self::class, ModuleTemplate::class, $moduleTemplate);
         $moduleTemplate->setContent($renderChildrenClosure());

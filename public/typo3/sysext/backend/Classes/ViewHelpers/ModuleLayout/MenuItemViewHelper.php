@@ -19,7 +19,6 @@ namespace TYPO3\CMS\Backend\ViewHelpers\ModuleLayout;
 
 use TYPO3\CMS\Backend\Template\Components\Menu\Menu;
 use TYPO3\CMS\Backend\ViewHelpers\ModuleLayoutViewHelper;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
 use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
@@ -40,6 +39,8 @@ use TYPO3Fluid\Fluid\View\Exception;
  *            <be:moduleLayout.menuItem label="Menu item 1" uri="{f:uri.action(action: 'index')}"/>
  *        </be:moduleLayout.menu>
  *    </be:moduleLayout>
+ *
+ * @deprecated since TYPO3 v11.3, will be removed in TYPO3 v12.0.
  */
 class MenuItemViewHelper extends AbstractViewHelper
 {
@@ -69,6 +70,8 @@ class MenuItemViewHelper extends AbstractViewHelper
         \Closure $renderChildrenClosure,
         RenderingContextInterface $renderingContext
     ) {
+        trigger_error(__CLASS__ . ' will be removed in TYPO3 v12.', E_USER_DEPRECATED);
+        $request = $renderingContext->getRequest();
         $viewHelperVariableContainer = $renderingContext->getViewHelperVariableContainer();
         self::ensureProperNesting($viewHelperVariableContainer);
 
@@ -77,7 +80,7 @@ class MenuItemViewHelper extends AbstractViewHelper
         $menuItem = $menu->makeMenuItem();
         $menuItem->setTitle($arguments['label']);
         $menuItem->setHref($arguments['uri']);
-        $menuItem->setActive(self::isCurrentUri($arguments['uri']));
+        $menuItem->setActive($request->getAttribute('normalizedParams')->getRequestUri() === $arguments['uri']);
         $menu->addMenuItem($menuItem);
     }
 
@@ -90,14 +93,5 @@ class MenuItemViewHelper extends AbstractViewHelper
         if (!$viewHelperVariableContainer->exists(ModuleLayoutViewHelper::class, Menu::class)) {
             throw new Exception(sprintf('%s must be nested in <f.be.moduleLayout.menu> ViewHelper', self::class), 1531235592);
         }
-    }
-
-    /**
-     * @param string $uri
-     * @return bool
-     */
-    protected static function isCurrentUri(string $uri): bool
-    {
-        return GeneralUtility::getIndpEnv('REQUEST_URI') === $uri;
     }
 }

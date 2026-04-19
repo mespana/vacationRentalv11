@@ -48,11 +48,11 @@ class SelectIcons extends AbstractNode
             if ($icon) {
                 $fieldValue = $this->data['databaseRow'][$this->data['fieldName']];
                 $selectIcons[] = [
-                        'title' => $item[0],
-                        'active' => ($fieldValue[0] === (string)$item[1]) ? true : false,
-                        'icon' => $icon,
-                        'index' => $selectItemCounter,
-                    ];
+                    'title' => $item[0],
+                    'active' => ($fieldValue[0] ?? false) === (string)($item[1] ?? ''),
+                    'icon' => $icon,
+                    'index' => $selectItemCounter,
+                ];
             }
             $selectItemCounter++;
         }
@@ -62,8 +62,8 @@ class SelectIcons extends AbstractNode
             $html[] = '<div class="t3js-forms-select-single-icons icon-list">';
             $html[] =    '<div class="row">';
             foreach ($selectIcons as $i => $selectIcon) {
-                $active = $selectIcon['active'] ?  ' active' : '';
-                $html[] =   '<div class="item' . $active . '">';
+                $active = $selectIcon['active'] ? ' active' : '';
+                $html[] =   '<div class="col col-auto item' . $active . '">';
                 if (is_array($selectIcon)) {
                     $html[] = '<a href="#" title="' . htmlspecialchars($selectIcon['title'], ENT_COMPAT, 'UTF-8', false) . '" data-select-index="' . htmlspecialchars((string)$selectIcon['index']) . '">';
                     $html[] =   $selectIcon['icon'];

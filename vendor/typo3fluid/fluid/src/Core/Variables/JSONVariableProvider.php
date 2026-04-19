@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Variables;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Variables;
 
 /**
  * Class JSONVariableProvider
@@ -14,9 +15,8 @@ namespace TYPO3Fluid\Fluid\Core\Variables;
  */
 class JSONVariableProvider extends StandardVariableProvider implements VariableProviderInterface
 {
-
     /**
-     * @var integer
+     * @var int
      */
     protected $lastLoaded = 0;
 
@@ -27,7 +27,7 @@ class JSONVariableProvider extends StandardVariableProvider implements VariableP
      * any CLI/infinite running scripts re-fetch JSON after this
      * time has passed.
      *
-     * @var integer
+     * @var int
      */
     protected $ttl = 15;
 
@@ -38,7 +38,7 @@ class JSONVariableProvider extends StandardVariableProvider implements VariableP
      *
      * @var string
      */
-    protected $source = null;
+    protected $source;
 
     /**
      * @return mixed
@@ -50,7 +50,6 @@ class JSONVariableProvider extends StandardVariableProvider implements VariableP
 
     /**
      * @param mixed $source
-     * @return void
      */
     public function setSource($source)
     {
@@ -77,6 +76,16 @@ class JSONVariableProvider extends StandardVariableProvider implements VariableP
     }
 
     /**
+     * @param string $path
+     * @return mixed
+     */
+    public function getByPath($path)
+    {
+        $this->load();
+        return parent::getByPath($path);
+    }
+
+    /**
      * @return array
      */
     public function getAllIdentifiers()
@@ -85,9 +94,6 @@ class JSONVariableProvider extends StandardVariableProvider implements VariableP
         return parent::getAllIdentifiers();
     }
 
-    /**
-     * @return void
-     */
     protected function load()
     {
         if ($this->source !== null && time() > ($this->lastLoaded + $this->ttl)) {
@@ -96,18 +102,18 @@ class JSONVariableProvider extends StandardVariableProvider implements VariableP
             } else {
                 $source = $this->source;
             }
-            $this->variables = json_decode($source, defined('JSON_OBJECT_AS_ARRAY') ? JSON_OBJECT_AS_ARRAY : 1);
+            $this->variables = json_decode($source, true);
             $this->lastLoaded = time();
         }
     }
 
     /**
      * @param string $string
-     * @return boolean
+     * @return bool
      */
     protected function isJSON($string)
     {
         $string = trim($string);
-        return ($string[0] === '{' && substr($string, -1) === '}');
+        return $string[0] === '{' && substr($string, -1) === '}';
     }
 }

@@ -24,9 +24,9 @@ use Symfony\Component\Routing\Exception\ResourceNotFoundException;
 use Symfony\Component\Routing\RequestContext;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\LanguageAspectFactory;
+use TYPO3\CMS\Core\Domain\Page;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
 use TYPO3\CMS\Core\Exception\SiteNotFoundException;
-use TYPO3\CMS\Core\Http\NormalizedParams;
 use TYPO3\CMS\Core\Http\Uri;
 use TYPO3\CMS\Core\Routing\Aspect\AspectFactory;
 use TYPO3\CMS\Core\Routing\Aspect\MappableProcessor;
@@ -100,7 +100,7 @@ class PageRouter implements RouterInterface
      * @param Site $site
      * @param \TYPO3\CMS\Core\Context\Context|null $context
      */
-    public function __construct(Site $site, Context $context = null)
+    public function __construct(Site $site, ?Context $context = null)
     {
         $this->site = $site;
         $this->context = $context ?? GeneralUtility::makeInstance(Context::class);
@@ -114,10 +114,10 @@ class PageRouter implements RouterInterface
      *
      * @param ServerRequestInterface $request
      * @param RouteResultInterface|SiteRouteResult|null $previousResult
-     * @return SiteRouteResult
+     * @return RouteResultInterface|PageArguments
      * @throws RouteNotFoundException
      */
-    public function matchRequest(ServerRequestInterface $request, RouteResultInterface $previousResult = null): RouteResultInterface
+    public function matchRequest(ServerRequestInterface $request, ?RouteResultInterface $previousResult = null): RouteResultInterface
     {
         if (!($previousResult instanceof RouteResultInterface)) {
             throw new RouteNotFoundException('No previous result given. Cannot find a page for an empty route part', 1555303496);
@@ -141,17 +141,6 @@ class PageRouter implements RouterInterface
         }
 
         $urlPath = $previousResult->getTail();
-        // Remove the script name (e.g. index.php), if given
-        if (!empty($urlPath)) {
-            $normalizedParams = $request->getAttribute('normalizedParams');
-            if ($normalizedParams instanceof NormalizedParams) {
-                $scriptName = ltrim($normalizedParams->getScriptName(), '/');
-                if ($scriptName !== '' && strpos($urlPath, $scriptName) !== false) {
-                    $urlPath = str_replace($scriptName, '', $urlPath);
-                }
-            }
-        }
-
         $language = $previousResult->getLanguage();
         // Keep possible existing "/" at the end (no trim, just ltrim), even though the page slug might not
         // contain a "/" at the end. This way we find page candidates where pages MIGHT have a trailing slash
@@ -168,6 +157,7 @@ class PageRouter implements RouterInterface
             throw new RouteNotFoundException('No page candidates found for path "' . $prefixedUrlPath . '"', 1538389999);
         }
 
+        /** @var RouteCollection<string, Route> $fullCollection */
         $fullCollection = new RouteCollection();
         foreach ($pageCandidates ?? [] as $page) {
             $pageIdForDefaultLanguage = (int)($page['l10n_parent'] ?: $page['uid']);
@@ -209,16 +199,38 @@ class PageRouter implements RouterInterface
             $result = $matcher->match($prefixedUrlPath);
             /** @var Route $matchedRoute */
             $matchedRoute = $fullCollection->get($result['_route']);
-            return $this->buildPageArguments($matchedRoute, $result, $request->getQueryParams());
+            // Only use route if page language variant matches current language, otherwise handle it as route not found.
+            if ($this->isRouteReallyValidForLanguage($matchedRoute, $language)) {
+                return $this->buildPageArguments($matchedRoute, $result, $request->getQueryParams());
+            }
         } catch (ResourceNotFoundException $e) {
-            // Second try, look for /my-page even though the request was called via /my-page/ and the slash
-            // was not part of the slug, but let's then check again
-            if (substr($prefixedUrlPath, -1) === '/') {
+            if (str_ends_with($prefixedUrlPath, '/')) {
+                // Second try, look for /my-page even though the request was called via /my-page/ and the slash
+                // was not part of the slug, but let's then check again
                 try {
                     $result = $matcher->match(rtrim($prefixedUrlPath, '/'));
                     /** @var Route $matchedRoute */
                     $matchedRoute = $fullCollection->get($result['_route']);
-                    return $this->buildPageArguments($matchedRoute, $result, $request->getQueryParams());
+                    // Only use route if page language variant matches current language, otherwise
+                    // handle it as route not found.
+                    if ($this->isRouteReallyValidForLanguage($matchedRoute, $language)) {
+                        return $this->buildPageArguments($matchedRoute, $result, $request->getQueryParams());
+                    }
+                } catch (ResourceNotFoundException $e) {
+                    // Do nothing
+                }
+            } else {
+                // Second try, look for /my-page/ even though the request was called via /my-page and the slash
+                // was part of the slug, but let's then check again
+                try {
+                    $result = $matcher->match($prefixedUrlPath . '/');
+                    /** @var Route $matchedRoute */
+                    $matchedRoute = $fullCollection->get($result['_route']);
+                    // Only use route if page language variant matches current language, otherwise
+                    // handle it as route not found.
+                    if ($this->isRouteReallyValidForLanguage($matchedRoute, $language)) {
+                        return $this->buildPageArguments($matchedRoute, $result, $request->getQueryParams());
+                    }
                 } catch (ResourceNotFoundException $e) {
                     // Do nothing
                 }
@@ -228,9 +240,9 @@ class PageRouter implements RouterInterface
     }
 
     /**
-     * API for generating a page where the $route parameter is typically an array (page record) or the page ID
+     * API for generating a page uri where the $route parameter is typically an array (a page record) or the page ID
      *
-     * @param array|string $route
+     * @param array|string|int|Page $route
      * @param array $parameters an array of query parameters which can be built into the URI path, also consider the special handling of "_language"
      * @param string $fragment additional #my-fragment part
      * @param string $type see the RouterInterface for possible types
@@ -252,8 +264,14 @@ class PageRouter implements RouterInterface
             $language = $this->site->getDefaultLanguage();
         }
 
+        // Whether scheduled records should be considered
+        $includeScheduledRecords = (bool)($parameters['_includeScheduledRecords'] ?? false);
+        unset($parameters['_includeScheduledRecords']);
+
         $pageId = 0;
-        if (is_array($route)) {
+        if ($route instanceof Page) {
+            $pageId = $route->getPageId();
+        } elseif (is_array($route)) {
             $pageId = (int)$route['uid'];
         } elseif (is_scalar($route)) {
             $pageId = (int)$route;
@@ -262,7 +280,20 @@ class PageRouter implements RouterInterface
         $context = clone $this->context;
         $context->setAspect('language', LanguageAspectFactory::createFromSiteLanguage($language));
         $pageRepository = GeneralUtility::makeInstance(PageRepository::class, $context);
-        $page = $pageRepository->getPage($pageId, true);
+        $pageRepository->includeScheduledRecords = $includeScheduledRecords;
+
+        if ($route instanceof Page) {
+            $page = $route->toArray();
+        } elseif (is_array($route)
+            // Check 3rd party input $route for basic requirements
+            && isset($route['uid'], $route['sys_language_uid'], $route['l10n_parent'], $route['slug'])
+            && (int)$route['sys_language_uid'] === $language->getLanguageId()
+            && ((int)$route['l10n_parent'] === 0 || ($route['_PAGES_OVERLAY'] ?? false))
+        ) {
+            $page = $route;
+        } else {
+            $page = $pageRepository->getPage($pageId, true);
+        }
         $pagePath = $page['slug'] ?? '';
 
         if ($parameters['MP'] ?? '') {
@@ -348,7 +379,10 @@ class PageRouter implements RouterInterface
                 if ($route->hasOption('deflatedParameters')) {
                     $parameters = $route->getOption('deflatedParameters');
                 }
-                $mappableProcessor->generate($route, $parameters);
+                // skip the route, in case any aspect of it could not be mapped to a value
+                if ($mappableProcessor->generate($route, $parameters) === false) {
+                    continue;
+                }
                 // ABSOLUTE_URL is used as default fallback
                 $urlAsString = $generator->generate($routeName, $parameters, $referenceType);
                 $uri = new Uri($urlAsString);
@@ -357,7 +391,7 @@ class PageRouter implements RouterInterface
                 // fetch potential applied defaults for later cHash generation
                 // (even if not applied in route, it will be exposed during resolving)
                 $appliedDefaults = $matchedRoute->getOption('_appliedDefaults') ?? [];
-                parse_str($uri->getQuery() ?? '', $remainingQueryParameters);
+                parse_str($uri->getQuery(), $remainingQueryParameters);
                 $enhancer = $route->getEnhancer();
                 if ($enhancer instanceof InflatableEnhancerInterface) {
                     $remainingQueryParameters = $enhancer->inflateParameters($remainingQueryParameters);
@@ -540,8 +574,13 @@ class PageRouter implements RouterInterface
             return $enhancer->buildResult($route, $results, $remainingQueryParameters);
         }
         $page = $route->getOption('_page');
-        $pageId = (int)(isset($page['t3ver_oid']) && $page['t3ver_oid'] > 0 ? $page['t3ver_oid'] : $page['uid']);
-        $pageId = (int)($page['l10n_parent'] > 0 ? $page['l10n_parent'] : $pageId);
+        if ((int)($page['l10n_parent'] ?? 0) > 0) {
+            $pageId = (int)$page['l10n_parent'];
+        } elseif ((int)($page['t3ver_oid'] ?? 0) > 0) {
+            $pageId = (int)$page['t3ver_oid'];
+        } else {
+            $pageId = (int)($page['uid'] ?? 0);
+        }
         $type = $this->resolveType($route, $remainingQueryParameters);
         // See PageSlugCandidateProvider where this is added.
         if ($page['MPvar'] ?? '') {
@@ -628,5 +667,40 @@ class PageRouter implements RouterInterface
             $this->site,
             $this->enhancerFactory
         );
+    }
+
+    /**
+     * Request may have been made with default page slug, also we are dealing with a site language variant. To avoid
+     * duplicate content, we need to revalidate that the eventually matched language route is really the available
+     * page language variant for the current lange. We do this at this late point to minimize the needed database
+     * queries instead of checking it for all build page candidates.
+     *
+     * This is safe, as we can simply drop the route and having a correct page not found action delivered.
+     */
+    protected function isRouteReallyValidForLanguage(Route $route, SiteLanguage $siteLanguage): bool
+    {
+        $page = $route->getOption('_page');
+        $languageIdField = $GLOBALS['TCA']['pages']['ctrl']['languageField'] ?? '';
+        if ($languageIdField === '') {
+            return true;
+        }
+        $languageId = (int)($page[$languageIdField] ?? 0);
+        if ($siteLanguage->getLanguageId() === 0 || $siteLanguage->getLanguageId() === $languageId) {
+            // default language site request or if page record is same language then siteLanguage, page record
+            // is valid to use as page resolving candidate and need no further overlay checks.
+            return true;
+        }
+        $pageIdInDefaultLanguage = (int)($languageId > 0 ? $page['l10n_parent'] : $page['uid']);
+        $pageRepository = GeneralUtility::makeInstance(PageRepository::class, $this->context);
+        $localizedPage = $pageRepository->getPageOverlay($pageIdInDefaultLanguage, $siteLanguage->getLanguageId());
+        if (!$localizedPage) {
+            // no page language overlay found, which means that either language page is not published and no logged
+            // in backend user OR there is no language overlay for that page at all. Thus using page record to build
+            // as page resolving candidate is valid.
+            return true;
+        }
+        // we found a valid page overlay, which means that current record is not the valid page for the current
+        // siteLanguage. To avoid resolving page with multiple slugs for a siteLanguage path, we flag this invalid.
+        return false;
     }
 }

@@ -17,10 +17,7 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Frontend\DataProcessing;
 
-use TYPO3\CMS\Core\Exception\SiteNotFoundException;
-use TYPO3\CMS\Core\Site\Entity\NullSite;
-use TYPO3\CMS\Core\Site\Entity\SiteInterface;
-use TYPO3\CMS\Core\Site\SiteFinder;
+use TYPO3\CMS\Core\Site\Entity\Site;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Frontend\ContentObject\ContentDataProcessor;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
@@ -53,7 +50,7 @@ class LanguageMenuProcessor implements DataProcessorInterface
      *
      * @var ContentObjectRenderer
      */
-    public $cObj;
+    protected ?ContentObjectRenderer $cObj = null;
 
     /**
      * The processor configuration
@@ -75,7 +72,7 @@ class LanguageMenuProcessor implements DataProcessorInterface
         'languages.',
         'as',
         'addQueryString',
-        'addQueryString.'
+        'addQueryString.',
     ];
 
     /**
@@ -87,7 +84,7 @@ class LanguageMenuProcessor implements DataProcessorInterface
     protected $removeConfigurationKeysForHmenu = [
         'languages',
         'languages.',
-        'as'
+        'as',
     ];
 
     /**
@@ -96,10 +93,7 @@ class LanguageMenuProcessor implements DataProcessorInterface
     protected $menuConfig = [
         'special' => 'language',
         'addQueryString' => 1,
-        'addQueryString.' => [
-            'method' => 'GET'
-        ],
-        'wrap' => '[|]'
+        'wrap' => '[|]',
     ];
 
     /**
@@ -117,101 +111,101 @@ class LanguageMenuProcessor implements DataProcessorInterface
                         'cObject' => 'TEXT',
                         'cObject.' => [
                             'value.' => [
-                                'data' => 'register:languages_HMENU'
+                                'data' => 'register:languages_HMENU',
                             ],
                             'listNum.' => [
                                 'stdWrap.' => [
                                     'data' => 'register:count_HMENU_MENUOBJ',
-                                    'wrap' => '|-1'
+                                    'wrap' => '|-1',
                                 ],
-                                'splitChar' => ','
-                            ]
-                        ]
-                    ]
+                                'splitChar' => ',',
+                            ],
+                        ],
+                    ],
                 ],
                 '10' => 'TEXT',
                 '10.' => [
                     'stdWrap.' => [
-                        'data' => 'register:languageId'
+                        'data' => 'register:languageId',
                     ],
-                    'wrap' => '"languageId":|'
+                    'wrap' => '"languageId":|',
                 ],
                 '11' => 'USER',
                 '11.' => [
                     'userFunc' => 'TYPO3\CMS\Frontend\DataProcessing\LanguageMenuProcessor->getFieldAsJson',
                     'language.' => [
-                        'data' => 'register:languageId'
+                        'data' => 'register:languageId',
                     ],
                     'field' => 'locale',
                     'stdWrap.' => [
-                        'wrap' => ',"locale":|'
-                    ]
+                        'wrap' => ',"locale":|',
+                    ],
                 ],
                 '20' => 'USER',
                 '20.' => [
                     'userFunc' => 'TYPO3\CMS\Frontend\DataProcessing\LanguageMenuProcessor->getFieldAsJson',
                     'language.' => [
-                        'data' => 'register:languageId'
+                        'data' => 'register:languageId',
                     ],
                     'field' => 'title',
                     'stdWrap.' => [
-                        'wrap' => ',"title":|'
-                    ]
+                        'wrap' => ',"title":|',
+                    ],
                 ],
                 '21' => 'USER',
                 '21.' => [
                     'userFunc' => 'TYPO3\CMS\Frontend\DataProcessing\LanguageMenuProcessor->getFieldAsJson',
                     'language.' => [
-                        'data' => 'register:languageId'
+                        'data' => 'register:languageId',
                     ],
                     'field' => 'navigationTitle',
                     'stdWrap.' => [
-                        'wrap' => ',"navigationTitle":|'
-                    ]
+                        'wrap' => ',"navigationTitle":|',
+                    ],
                 ],
                 '22' => 'USER',
                 '22.' => [
                     'userFunc' => 'TYPO3\CMS\Frontend\DataProcessing\LanguageMenuProcessor->getFieldAsJson',
                     'language.' => [
-                        'data' => 'register:languageId'
+                        'data' => 'register:languageId',
                     ],
                     'field' => 'twoLetterIsoCode',
                     'stdWrap.' => [
-                        'wrap' => ',"twoLetterIsoCode":|'
-                    ]
+                        'wrap' => ',"twoLetterIsoCode":|',
+                    ],
                 ],
                 '23' => 'USER',
                 '23.' => [
                     'userFunc' => 'TYPO3\CMS\Frontend\DataProcessing\LanguageMenuProcessor->getFieldAsJson',
                     'language.' => [
-                        'data' => 'register:languageId'
+                        'data' => 'register:languageId',
                     ],
                     'field' => 'hreflang',
                     'stdWrap.' => [
-                        'wrap' => ',"hreflang":|'
-                    ]
+                        'wrap' => ',"hreflang":|',
+                    ],
                 ],
                 '24' => 'USER',
                 '24.' => [
                     'userFunc' => 'TYPO3\CMS\Frontend\DataProcessing\LanguageMenuProcessor->getFieldAsJson',
                     'language.' => [
-                        'data' => 'register:languageId'
+                        'data' => 'register:languageId',
                     ],
                     'field' => 'direction',
                     'stdWrap.' => [
-                        'wrap' => ',"direction":|'
-                    ]
+                        'wrap' => ',"direction":|',
+                    ],
                 ],
                 '25' => 'USER',
                 '25.' => [
                     'userFunc' => 'TYPO3\CMS\Frontend\DataProcessing\LanguageMenuProcessor->getFieldAsJson',
                     'language.' => [
-                        'data' => 'register:languageId'
+                        'data' => 'register:languageId',
                     ],
                     'field' => 'flag',
                     'stdWrap.' => [
-                        'wrap' => ',"flag":|'
-                    ]
+                        'wrap' => ',"flag":|',
+                    ],
                 ],
                 '90' => 'TEXT',
                 '90.' => [
@@ -221,28 +215,28 @@ class LanguageMenuProcessor implements DataProcessorInterface
                 '91' => 'TEXT',
                 '91.' => [
                     'value' => '0',
-                    'wrap' => ',"active":|'
+                    'wrap' => ',"active":|',
                 ],
                 '92' => 'TEXT',
                 '92.' => [
                     'value' => '0',
-                    'wrap' => ',"current":|'
+                    'wrap' => ',"current":|',
                 ],
                 '93' => 'TEXT',
                 '93.' => [
                     'value' => '1',
-                    'wrap' => ',"available":|'
+                    'wrap' => ',"available":|',
                 ],
-                '99' => 'RESTORE_REGISTER'
-            ]
-        ]
+                '99' => 'RESTORE_REGISTER',
+            ],
+        ],
     ];
 
     /**
      * @var array
      */
     protected $menuDefaults = [
-        'as' => 'languagemenu'
+        'as' => 'languagemenu',
     ];
 
     /**
@@ -261,6 +255,17 @@ class LanguageMenuProcessor implements DataProcessorInterface
     public function __construct()
     {
         $this->contentDataProcessor = GeneralUtility::makeInstance(ContentDataProcessor::class);
+    }
+
+    /**
+     * This is called from UserContentObject via ContentObjectRenderer->callUserFunction()
+     * for nested menu items - those use a USER content object for getFieldAsJson().
+     *
+     * @param ContentObjectRenderer $cObj
+     */
+    public function setContentObjectRenderer(ContentObjectRenderer $cObj): void
+    {
+        $this->cObj = $cObj;
     }
 
     /**
@@ -285,16 +290,11 @@ class LanguageMenuProcessor implements DataProcessorInterface
     /**
      * Returns the currently configured "site" if a site is configured (= resolved) in the current request.
      *
-     * @return SiteInterface
+     * @return Site
      */
-    protected function getCurrentSite(): SiteInterface
+    protected function getCurrentSite(): Site
     {
-        try {
-            return GeneralUtility::makeInstance(SiteFinder::class)
-                ->getSiteByPageId((int)$this->getTypoScriptFrontendController()->id);
-        } catch (SiteNotFoundException $e) {
-            return new NullSite();
-        }
+        return $this->getTypoScriptFrontendController()->getSite();
     }
 
     /**
@@ -332,13 +332,7 @@ class LanguageMenuProcessor implements DataProcessorInterface
         $this->menuConfig = array_merge($this->menuConfig, $this->processorConfiguration);
 
         // Process languages
-        if (empty($this->menuConfig['languages']) && empty($this->menuConfig['languages.'])) {
-            $this->menuConfig['special.']['value'] = 'auto';
-        } elseif (!empty($this->menuConfig['languages.'])) {
-            $this->menuConfig['special.']['value'] = $this->cObj->stdWrap($this->menuConfig['languages'], $this->menuConfig['languages.']);
-        } else {
-            $this->menuConfig['special.']['value'] = $this->menuConfig['languages'];
-        }
+        $this->menuConfig['special.']['value'] = $this->cObj->stdWrapValue('languages', $this->menuConfig, 'auto');
 
         // Filter configuration
         foreach ($this->menuConfig as $key => $value) {
@@ -416,20 +410,23 @@ class LanguageMenuProcessor implements DataProcessorInterface
         $this->validateAndBuildConfiguration();
 
         // Process Configuration
-        $menuContentObject = $cObj->getContentObject('HMENU');
-        $renderedMenu = $menuContentObject->render($this->menuConfig);
-        if ($renderedMenu) {
-            // Process menu
-            $menu = json_decode($renderedMenu, true);
-            $processedMenu = [];
+        if (($menuContentObject = $cObj->getContentObject('HMENU')) === null
+            || !($renderedMenu = $menuContentObject->render($this->menuConfig))
+        ) {
+            return $processedData;
+        }
 
+        // Process menu
+        $menu = json_decode($renderedMenu, true);
+        $processedMenu = [];
+        if (is_iterable($menu)) {
             foreach ($menu as $key => $language) {
                 $processedMenu[$key] = $language;
             }
-
-            $processedData[$this->menuTargetVariableName] = $processedMenu;
         }
 
+        // Return processed data
+        $processedData[$this->menuTargetVariableName] = $processedMenu;
         return $processedData;
     }
 
@@ -461,11 +458,11 @@ class LanguageMenuProcessor implements DataProcessorInterface
     {
         // Support of stdWrap for parameters
         if (isset($conf['language.'])) {
-            $conf['language'] = $this->cObj->stdWrap($conf['language'], $conf['language.']);
+            $conf['language'] = $this->cObj->stdWrapValue('language', $conf ?? []);
             unset($conf['language.']);
         }
         if (isset($conf['field.'])) {
-            $conf['field'] = $this->cObj->stdWrap($conf['field'], $conf['field.']);
+            $conf['field'] = $this->cObj->stdWrapValue('field', $conf ?? []);
             unset($conf['field.']);
         }
 
@@ -484,8 +481,10 @@ class LanguageMenuProcessor implements DataProcessorInterface
         $language = $site->getLanguageById((int)$conf['language']);
         if ($language->enabled()) {
             $language = $language->toArray();
+            // Harmonizing the namings from the site configuration value with the TypoScript setting
+            $language['flag'] = $language['flagIdentifier'];
         } else {
-            $language = null;
+            return $this->jsonEncode(null);
         }
 
         // Check field for return exists

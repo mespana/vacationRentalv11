@@ -20,6 +20,7 @@ use TYPO3\CMS\Core\Resource\FileInterface;
 use TYPO3\CMS\Core\Resource\FileReference;
 use TYPO3\CMS\Core\Resource\OnlineMedia\Helpers\OnlineMediaHelperInterface;
 use TYPO3\CMS\Core\Resource\OnlineMedia\Helpers\OnlineMediaHelperRegistry;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
  * Vimeo renderer class
@@ -27,7 +28,7 @@ use TYPO3\CMS\Core\Resource\OnlineMedia\Helpers\OnlineMediaHelperRegistry;
 class VimeoRenderer implements FileRendererInterface
 {
     /**
-     * @var OnlineMediaHelperInterface
+     * @var OnlineMediaHelperInterface|false
      */
     protected $onlineMediaHelper;
 
@@ -60,7 +61,7 @@ class VimeoRenderer implements FileRendererInterface
      * Get online media helper
      *
      * @param FileInterface $file
-     * @return bool|OnlineMediaHelperInterface
+     * @return false|OnlineMediaHelperInterface
      */
     protected function getOnlineMediaHelper(FileInterface $file)
     {
@@ -70,7 +71,7 @@ class VimeoRenderer implements FileRendererInterface
                 $orgFile = $orgFile->getOriginalFile();
             }
             if ($orgFile instanceof File) {
-                $this->onlineMediaHelper = OnlineMediaHelperRegistry::getInstance()->getOnlineMediaHelper($orgFile);
+                $this->onlineMediaHelper = GeneralUtility::makeInstance(OnlineMediaHelperRegistry::class)->getOnlineMediaHelper($orgFile);
             } else {
                 $this->onlineMediaHelper = false;
             }
@@ -137,6 +138,8 @@ class VimeoRenderer implements FileRendererInterface
         $urlParams = [];
         if (!empty($options['autoplay'])) {
             $urlParams[] = 'autoplay=1';
+            // If autoplay is enabled, enforce muted=1, see https://developer.chrome.com/blog/autoplay/
+            $urlParams[] = 'muted=1';
         }
         if (!empty($options['loop'])) {
             $urlParams[] = 'loop=1';
@@ -145,7 +148,7 @@ class VimeoRenderer implements FileRendererInterface
         if (isset($options['api']) && (int)$options['api'] === 1) {
             $urlParams[] = 'api=1';
         }
-        if (!empty($options['no-cookie'])) {
+        if (!isset($options['no-cookie']) || !empty($options['no-cookie'])) {
             $urlParams[] = 'dnt=1';
         }
         $urlParams[] = 'title=' . (int)!empty($options['showinfo']);
@@ -187,7 +190,7 @@ class VimeoRenderer implements FileRendererInterface
         if (isset($options['data']) && is_array($options['data'])) {
             array_walk(
                 $options['data'],
-                function (&$value, $key) use (&$attributes) {
+                static function (&$value, $key) use (&$attributes) {
                     $attributes['data-' . $key] = $value;
                 }
             );

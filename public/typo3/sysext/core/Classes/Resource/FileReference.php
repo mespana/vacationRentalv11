@@ -40,17 +40,9 @@ class FileReference implements FileInterface
     protected $propertiesOfFileReference;
 
     /**
-     * The file name of this file. It's either the fileName of the original underlying file,
-     * or the overlay file name supplied by the user for this particular usage (FileReference) of the file.
-     *
-     * @var string
-     */
-    protected $name;
-
-    /**
      * Reference to the original File object underlying this FileReference.
      *
-     * @var File
+     * @var FileInterface
      */
     protected $originalFile;
 
@@ -80,7 +72,6 @@ class FileReference implements FileInterface
             throw new \InvalidArgumentException('Incorrect reference to original file given for FileReference.', 1300098528);
         }
         $this->originalFile = $this->getFileObject((int)$fileReferenceData['uid_local'], $factory);
-        $this->name = $fileReferenceData['name'] !== '' ? $fileReferenceData['name'] : $this->originalFile->getName();
     }
 
     /**
@@ -90,7 +81,7 @@ class FileReference implements FileInterface
      *
      * @throws Exception\FileDoesNotExistException
      */
-    private function getFileObject(int $uidLocal, ResourceFactory $factory = null): FileInterface
+    private function getFileObject(int $uidLocal, ?ResourceFactory $factory = null): FileInterface
     {
         if ($factory === null) {
             $factory = GeneralUtility::makeInstance(ResourceFactory::class);
@@ -207,7 +198,7 @@ class FileReference implements FileInterface
      */
     public function getTitle()
     {
-        return $this->getProperty('title');
+        return (string)$this->getProperty('title');
     }
 
     /**
@@ -219,7 +210,7 @@ class FileReference implements FileInterface
      */
     public function getAlternative()
     {
-        return $this->getProperty('alternative');
+        return (string)$this->getProperty('alternative');
     }
 
     /**
@@ -231,7 +222,7 @@ class FileReference implements FileInterface
      */
     public function getDescription()
     {
-        return $this->getProperty('description');
+        return (string)$this->getProperty('description');
     }
 
     /**
@@ -440,11 +431,12 @@ class FileReference implements FileInterface
      * WARNING: Access to the file may be restricted by further means, e.g.
      * some web-based authentication. You have to take care of this yourself.
      *
-     * @param bool  $relativeToCurrentScript   Determines whether the URL returned should be relative to the current script, in case it is relative at all (only for the LocalDriver)
+     * @param bool  $relativeToCurrentScript   Determines whether the URL returned should be relative to the current script, in case it is relative at all (only for the LocalDriver). Deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
      * @return string|null NULL if file is missing or deleted, the generated url otherwise
      */
     public function getPublicUrl($relativeToCurrentScript = false)
     {
+        // @deprecated $relativeToCurrentScript since v11, will be removed in TYPO3 v12.0
         return $this->originalFile->getPublicUrl($relativeToCurrentScript);
     }
 

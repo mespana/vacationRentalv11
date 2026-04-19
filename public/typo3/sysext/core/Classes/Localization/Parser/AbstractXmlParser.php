@@ -38,6 +38,22 @@ abstract class AbstractXmlParser implements LocalizationParserInterface
     protected $languageKey;
 
     /**
+     * New method for parsing xml files, not part of an interface as the plan is to replace
+     * the entire API for labels with something different in TYPO3 12
+     *
+     * @param string $sourcePath
+     * @param string $languageKey
+     * @param string $fileNamePattern
+     * @return array
+     */
+    public function parseExtensionResource(string $sourcePath, string $languageKey, string $fileNamePattern): array
+    {
+        $fileName = Environment::getLabelsPath() . sprintf($fileNamePattern, $languageKey);
+
+        return $this->_getParsedData($sourcePath, $languageKey, $fileName);
+    }
+
+    /**
      * Returns parsed representation of XML file.
      *
      * @param string $sourcePath Source file path
@@ -47,10 +63,23 @@ abstract class AbstractXmlParser implements LocalizationParserInterface
      */
     public function getParsedData($sourcePath, $languageKey)
     {
+        return $this->_getParsedData($sourcePath, $languageKey, null);
+    }
+
+    /**
+     * Actually doing all the work of parsing an XML file
+     *
+     * @param string $sourcePath Source file path
+     * @param string $languageKey Language key
+     * @return array
+     * @throws \TYPO3\CMS\Core\Localization\Exception\FileNotFoundException
+     */
+    protected function _getParsedData($sourcePath, $languageKey, ?string $labelsPath)
+    {
         $this->sourcePath = $sourcePath;
         $this->languageKey = $languageKey;
         if ($this->languageKey !== 'default') {
-            $this->sourcePath = $this->getLocalizedFileName($this->sourcePath, $this->languageKey);
+            $this->sourcePath = $labelsPath ?? $this->getLocalizedFileName($this->sourcePath, $this->languageKey);
             if (!@is_file($this->sourcePath)) {
                 // Global localization is not available, try split localization file
                 $this->sourcePath = $this->getLocalizedFileName($sourcePath, $languageKey, true);
@@ -76,7 +105,7 @@ abstract class AbstractXmlParser implements LocalizationParserInterface
         if ($xmlContent === false) {
             throw new InvalidXmlFileException(
                 'The path provided does not point to an existing and accessible file.',
-                1278155986
+                1278155987
             );
         }
         // Disables the functionality to allow external entities to be loaded when parsing the XML, must be kept
@@ -107,11 +136,11 @@ abstract class AbstractXmlParser implements LocalizationParserInterface
      * @param bool $sameLocation If TRUE, then locallang localization file name will be returned with same directory as $fileRef
      * @return string Absolute path to the language file
      */
-    protected function getLocalizedFileName($fileRef, $language, $sameLocation = false)
+    protected function getLocalizedFileName(string $fileRef, string $language, bool $sameLocation = false)
     {
         // If $fileRef is already prefixed with "[language key]" then we should return it as is
         $fileName = PathUtility::basename($fileRef);
-        if (GeneralUtility::isFirstPartOfStr($fileName, $language . '.')) {
+        if (str_starts_with($fileName, $language . '.')) {
             return GeneralUtility::getFileAbsFileName($fileRef);
         }
 
@@ -120,13 +149,13 @@ abstract class AbstractXmlParser implements LocalizationParserInterface
         }
 
         // Analyze file reference
-        if (GeneralUtility::isFirstPartOfStr($fileRef, Environment::getFrameworkBasePath() . '/')) {
+        if (str_starts_with($fileRef, Environment::getFrameworkBasePath() . '/')) {
             // Is system
             $validatedPrefix = Environment::getFrameworkBasePath() . '/';
-        } elseif (GeneralUtility::isFirstPartOfStr($fileRef, Environment::getBackendPath() . '/ext/')) {
+        } elseif (str_starts_with($fileRef, Environment::getBackendPath() . '/ext/')) {
             // Is global
             $validatedPrefix = Environment::getBackendPath() . '/ext/';
-        } elseif (GeneralUtility::isFirstPartOfStr($fileRef, Environment::getExtensionsPath() . '/')) {
+        } elseif (str_starts_with($fileRef, Environment::getExtensionsPath() . '/')) {
             // Is local
             $validatedPrefix = Environment::getExtensionsPath() . '/';
         } else {

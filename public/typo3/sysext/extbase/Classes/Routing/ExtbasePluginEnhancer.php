@@ -200,10 +200,10 @@ class ExtbasePluginEnhancer extends PluginEnhancer
         }
         $controller = $route->getDefault('_controller');
         [$controllerName, $actionName] = explode('::', $controller);
-        if ($controllerName !== $parameters[$this->namespace]['controller']) {
+        if (!isset($parameters[$this->namespace]['controller']) || $controllerName !== $parameters[$this->namespace]['controller']) {
             return false;
         }
-        if ($actionName !== $parameters[$this->namespace]['action']) {
+        if (!isset($parameters[$this->namespace]['action']) || $actionName !== $parameters[$this->namespace]['action']) {
             return false;
         }
         return true;
@@ -228,17 +228,17 @@ class ExtbasePluginEnhancer extends PluginEnhancer
      */
     protected function applyControllerActionValues(string $controllerActionValue, array &$target, bool $tryUpdate = false)
     {
-        if (strpos($controllerActionValue, '::') === false) {
+        if (!str_contains($controllerActionValue, '::')) {
             return;
         }
         [$controllerName, $actionName] = explode('::', $controllerActionValue, 2);
         // use default action name if controller matches
         if ($tryUpdate && empty($target['action']) && $controllerName === ($target['controller'] ?? null)) {
             $target['action'] = $actionName;
-        // use default controller name if action is defined (implies: non-default-controllers must be given)
+            // use default controller name if action is defined (implies: non-default-controllers must be given)
         } elseif ($tryUpdate && empty($target['controller']) && !empty($target['action'])) {
             $target['controller'] = $controllerName;
-        // fallback and override
+            // fallback and override
         } else {
             $target['controller'] = $controllerName;
             $target['action'] = $actionName;

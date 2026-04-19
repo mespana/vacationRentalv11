@@ -23,9 +23,9 @@ use TYPO3\CMS\Backend\Form\FormDataCompiler;
 use TYPO3\CMS\Backend\Form\FormDataGroup\TcaDatabaseRecord;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
-use TYPO3\CMS\Core\Configuration\FlexForm\FlexFormTools;
 use TYPO3\CMS\Core\DataHandling\DataHandler;
 use TYPO3\CMS\Core\Http\RedirectResponse;
+use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 
@@ -99,9 +99,7 @@ class AddController extends AbstractWizardController
             if ($this->processDataFlag) {
                 // Because OnTheFly can't handle MM relations with intermediate tables we use TcaDatabaseRecord here
                 // Otherwise already stored relations are overwritten with the new entry
-                /** @var TcaDatabaseRecord $formDataGroup */
                 $formDataGroup = GeneralUtility::makeInstance(TcaDatabaseRecord::class);
-                /** @var FormDataCompiler $formDataCompiler */
                 $formDataCompiler = GeneralUtility::makeInstance(FormDataCompiler::class, $formDataGroup);
                 $input = [
                     'tableName' => $this->P['table'],
@@ -114,7 +112,6 @@ class AddController extends AbstractWizardController
                 // If that record was found (should absolutely be...), then init DataHandler and set, prepend or append
                 // the record
                 if (is_array($currentParentRow)) {
-                    /** @var DataHandler $dataHandler */
                     $dataHandler = GeneralUtility::makeInstance(DataHandler::class);
                     $data = [];
                     $recordId = $this->table . '_' . $this->id;
@@ -123,12 +120,7 @@ class AddController extends AbstractWizardController
                     if ($this->P['flexFormPath']) {
                         // Current value of flexForm path:
                         $currentFlexFormData = $currentParentRow[$this->P['field']];
-                        /** @var FlexFormTools $flexFormTools */
-                        $flexFormTools = GeneralUtility::makeInstance(FlexFormTools::class);
-                        $currentFlexFormValueByPath = $flexFormTools->getArrayValueByPath(
-                            $this->P['flexFormPath'],
-                            $currentFlexFormData
-                        );
+                        $currentFlexFormValueByPath = ArrayUtility::getValueByPath($currentFlexFormData, $this->P['flexFormPath']);
 
                         // Compile currentFlexFormData to functional string
                         $currentFlexFormValues = [];
@@ -156,12 +148,7 @@ class AddController extends AbstractWizardController
                                 break;
                         }
                         $insertValue = implode(',', GeneralUtility::trimExplode(',', $insertValue, true));
-                        $data[$this->P['table']][$this->P['uid']][$this->P['field']] = [];
-                        $flexFormTools->setArrayValueByPath(
-                            $this->P['flexFormPath'],
-                            $data[$this->P['table']][$this->P['uid']][$this->P['field']],
-                            $insertValue
-                        );
+                        $data[$this->P['table']][$this->P['uid']][$this->P['field']] = ArrayUtility::setValueByPath([], $this->P['flexFormPath'], $insertValue);
                     } else {
                         $currentValue = $currentParentRow[$this->P['field']];
 
@@ -207,9 +194,7 @@ class AddController extends AbstractWizardController
 
         // Redirecting to FormEngine with instructions to create a new record
         // AND when closing to return back with information about that records ID etc.
-        /** @var \TYPO3\CMS\Core\Http\NormalizedParams */
         $normalizedParams = $request->getAttribute('normalizedParams');
-        /** @var \TYPO3\CMS\Backend\Routing\UriBuilder $uriBuilder */
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         $redirectUrl = (string)$uriBuilder->buildUriFromRoute('record_edit', [
             'returnEditConf' => 1,
@@ -230,7 +215,7 @@ class AddController extends AbstractWizardController
         $queryParams = $request->getQueryParams();
         // Init GPvars:
         $this->P = $parsedBody['P'] ?? $queryParams['P'] ?? [];
-        $this->returnEditConf = $parsedBody['returnEditConf'] ?? $queryParams['returnEditConf'] ?? null;
+        $this->returnEditConf = $parsedBody['returnEditConf'] ?? $queryParams['returnEditConf'] ?? '';
         // Get this record
         $record = BackendUtility::getRecord($this->P['table'], $this->P['uid']);
         // Set table:
@@ -238,7 +223,7 @@ class AddController extends AbstractWizardController
         // Get TSconfig for it.
         $TSconfig = BackendUtility::getTCEFORM_TSconfig(
             $this->P['table'],
-            is_array($record) ? $record : ['pid' => $this->P['pid']]
+            is_array($record) ? $record : ['pid' => $this->P['pid'] ?? (int)$this->P['params']['pid']]
         );
         // Set [params][pid]
         if (strpos($this->P['params']['pid'], '###') === 0 && substr($this->P['params']['pid'], -3) === '###') {
@@ -252,6 +237,7 @@ class AddController extends AbstractWizardController
             $this->pid = (int)$this->P['params']['pid'];
         }
         // Return if new record as parent (not possibly/allowed)
+        // @todo how could this happen? pid is cast to int in the if/else above
         if ($this->pid === '') {
             // HTTP Redirect is performed by processRequest()
             return;

@@ -18,6 +18,7 @@ namespace TYPO3\CMS\Backend\Form\FormDataProvider;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
 use TYPO3\CMS\Backend\Form\Exception\DatabaseRecordException;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -41,6 +42,8 @@ abstract class AbstractDatabaseRecordProvider implements LoggerAwareInterface
      */
     protected function getRecordFromDatabase($tableName, $uid)
     {
+        // @todo Remove int cast after making method parameters native typed.
+        $uid = (int)$uid;
         if ($uid <= 0) {
             throw new \InvalidArgumentException(
                 '$uid must be positive integer, ' . $uid . ' given',
@@ -56,7 +59,7 @@ abstract class AbstractDatabaseRecordProvider implements LoggerAwareInterface
                 1437656081,
                 null,
                 $tableName,
-                (int)$uid
+                $uid
             );
         }
         return $row;
@@ -78,9 +81,9 @@ abstract class AbstractDatabaseRecordProvider implements LoggerAwareInterface
 
         $row = $queryBuilder->select('*')
             ->from($tableName)
-            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)))
-            ->execute()
-            ->fetch();
+            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)))
+            ->executeQuery()
+            ->fetchAssociative();
 
         return $row ?: [];
     }

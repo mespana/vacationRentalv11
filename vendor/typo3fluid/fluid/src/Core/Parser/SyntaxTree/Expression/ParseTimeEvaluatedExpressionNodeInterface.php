@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\Expression;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\Expression;
 
 /**
  * Signaling interface used in Expression Node types which
@@ -19,8 +20,6 @@ namespace TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\Expression;
  * which call for evaluation during parse-time, please see
  * the PreProcessor pattern instead.
  *
- * @deprecated To be removed again in Fluid 3.0
+ * @deprecated Unused. Will be removed in v4.
  */
-interface ParseTimeEvaluatedExpressionNodeInterface extends ExpressionNodeInterface
-{
-}
+interface ParseTimeEvaluatedExpressionNodeInterface extends ExpressionNodeInterface {}

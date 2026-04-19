@@ -107,7 +107,7 @@ class ArrayUtility
         // Define a lambda function to be applied to all members of this array dimension
         // Call recursive if current value is of type array
         // Write to $resultArray (by reference!) if types and value match
-        $callback = function (&$value, $key) use ($needle, &$resultArray) {
+        $callback = static function (&$value, $key) use ($needle, &$resultArray) {
             if ($value === $needle) {
                 $resultArray[$key] = $value;
             } elseif (is_array($value)) {
@@ -185,7 +185,7 @@ class ArrayUtility
                 // Programming error has to be sanitized before calling the method -> global exception
                 throw new \RuntimeException('Path must not be empty', 1341397767);
             }
-            $path = str_getcsv($path, $delimiter);
+            $path = str_getcsv($path, $delimiter, '"', '\\');
         } elseif (!is_array($path)) {
             // Programming error has to be sanitized before calling the method -> global exception
             throw new \InvalidArgumentException('getValueByPath() expects $path to be string or array, "' . gettype($path) . '" given.', 1476557628);
@@ -376,7 +376,7 @@ class ArrayUtility
         if (empty($arrays)) {
             return $arrays;
         }
-        $sortResult = uasort($arrays, function (array $a, array $b) use ($key, $ascending) {
+        $sortResult = uasort($arrays, static function (array $a, array $b) use ($key, $ascending) {
             if (!isset($a[$key]) || !isset($b[$key])) {
                 throw new \RuntimeException('The specified sorting key "' . $key . '" is not available in the given array.', 1373727309);
             }
@@ -515,7 +515,7 @@ class ArrayUtility
     public static function flattenPlain(array $array): array
     {
         $flattenRecursive = static function (array $array, string $prefix = '') use (&$flattenRecursive) {
-            $flatArray[] = [];
+            $flatArray = [];
             foreach ($array as $key => $value) {
                 $key = addcslashes((string)$key, '.');
                 if (!is_array($value)) {
@@ -731,7 +731,7 @@ class ArrayUtility
                 $keepItems = array_flip($keepItems);
                 foreach ($array as $key => $value) {
                     // Get the value to compare by using the callback function:
-                    $keepValue = isset($getValueFunc) ? call_user_func($getValueFunc, $value) : $value;
+                    $keepValue = isset($getValueFunc) ? $getValueFunc($value) : $value;
                     if (!isset($keepItems[$keepValue])) {
                         unset($array[$key]);
                     }
@@ -789,12 +789,20 @@ class ArrayUtility
      *
      * @param array $array1 Source array
      * @param array $array2 Reduce source array by this array
-     * @param bool $useArrayDiffAssocBehavior If false, the old array_diff_key() behavior is kept
+     * @param bool $useArrayDiffAssocBehavior If false, the old array_diff_key() behavior is kept and a deprecation warning is triggered. Will be removed in TYPO3 v12.
      * @return array Source array reduced by values also present in second array, indexed by key
      */
     public static function arrayDiffAssocRecursive(array $array1, array $array2, bool $useArrayDiffAssocBehavior = false): array
     {
         if (!$useArrayDiffAssocBehavior) {
+            trigger_error(
+                sprintf(
+                    'Using the array_diff_key() behavior of %1$s is deprecated, use ArrayUtility::arrayDiffKeyRecursive() instead.'
+                    . ' Set the 3rd parameter of %1$s to true to switch to array_diff_assoc(), which will become the default behavior in TYPO3 v12.',
+                    __METHOD__
+                ),
+                E_USER_DEPRECATED
+            );
             return self::arrayDiffKeyRecursive($array1, $array2);
         }
 
@@ -910,28 +918,28 @@ class ArrayUtility
     /**
      * Recursively filter an array
      *
-     * @param array $array
-     * @param callable|null $callback
-     * @return array the filtered array
-     * @see https://secure.php.net/manual/en/function.array-filter.php
+     * Example:
+     * filterRecursive(
+     *   ['a' => ['b' =>  null]],
+     *   static fn ($item) => $item !== null,
+     *   ARRAY_FILTER_USE_BOTH
+     * )
+     *
+     * @param 0|ARRAY_FILTER_USE_KEY|ARRAY_FILTER_USE_BOTH $mode
+     * @see https://www.php.net/manual/en/function.array-filter.php
      */
-    public static function filterRecursive(array $array, callable $callback = null): array
+    public static function filterRecursive(array $array, ?callable $callback = null, int $mode = 0): array
     {
-        $callback = $callback ?: function ($value) {
+        $callback = $callback ?: static function ($value) {
             return (bool)$value;
         };
 
         foreach ($array as $key => $value) {
             if (is_array($value)) {
-                $array[$key] = self::filterRecursive($value, $callback);
-            }
-
-            if (!call_user_func($callback, $value)) {
-                unset($array[$key]);
+                $array[$key] = self::filterRecursive($value, $callback, $mode);
             }
         }
-
-        return $array;
+        return array_filter($array, $callback, $mode);
     }
 
     /**

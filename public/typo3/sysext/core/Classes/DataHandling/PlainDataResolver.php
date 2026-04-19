@@ -43,7 +43,7 @@ class PlainDataResolver
     protected $liveIds;
 
     /**
-     * @var array
+     * @var array|null
      */
     protected $sortingStatement;
 
@@ -72,7 +72,7 @@ class PlainDataResolver
      * @param int[] $liveIds
      * @param array|null $sortingStatement
      */
-    public function __construct($tableName, array $liveIds, array $sortingStatement = null)
+    public function __construct($tableName, array $liveIds, ?array $sortingStatement = null)
     {
         $this->tableName = $tableName;
         $this->liveIds = $this->reindex($this->sanitizeIds($liveIds));
@@ -181,12 +181,12 @@ class PlainDataResolver
                 ),
                 $queryBuilder->expr()->eq(
                     't3ver_wsid',
-                    $queryBuilder->createNamedParameter($this->workspaceId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->workspaceId, Connection::PARAM_INT)
                 )
             )
-            ->execute();
+            ->executeQuery();
 
-        while ($version = $result->fetch()) {
+        while ($version = $result->fetchAssociative()) {
             $liveReferenceId = $version['t3ver_oid'];
             $versionId = $version['uid'];
             if (isset($ids[$liveReferenceId])) {
@@ -225,30 +225,30 @@ class PlainDataResolver
             ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
 
         $result = $queryBuilder
-            ->select('uid', 't3ver_move_id')
+            ->select('uid', 't3ver_oid')
             ->from($this->tableName)
             ->where(
                 $queryBuilder->expr()->eq(
                     't3ver_state',
-                    $queryBuilder->createNamedParameter((string)VersionState::MOVE_PLACEHOLDER, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(VersionState::MOVE_POINTER, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     't3ver_wsid',
-                    $queryBuilder->createNamedParameter($this->workspaceId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->workspaceId, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->in(
-                    't3ver_move_id',
+                    't3ver_oid',
                     $queryBuilder->createNamedParameter($ids, Connection::PARAM_INT_ARRAY)
                 )
             )
-            ->execute();
+            ->executeQuery();
 
-        while ($movePlaceholder = $result->fetch()) {
-            $liveReferenceId = $movePlaceholder['t3ver_move_id'];
-            $movePlaceholderId = $movePlaceholder['uid'];
-            // Substitute MOVE_PLACEHOLDER and purge live reference
-            if (isset($ids[$movePlaceholderId])) {
-                $ids[$movePlaceholderId] = $liveReferenceId;
+        while ($movedRecord = $result->fetchAssociative()) {
+            $liveReferenceId = (int)$movedRecord['t3ver_oid'];
+            $movedVersionId = (int)$movedRecord['uid'];
+            // Substitute moved record and purge live reference
+            if (isset($ids[$movedVersionId])) {
+                $ids[$movedVersionId] = $liveReferenceId;
                 unset($ids[$liveReferenceId]);
             } elseif (!$this->keepMovePlaceholder) {
                 // Just purge live reference
@@ -275,16 +275,8 @@ class PlainDataResolver
             return $ids;
         }
 
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable($this->tableName);
-
-        // @todo: DeletedRestriction should be added here, too. This however currently makes test
-        // workspaces/Tests/Functional/DataHandling/FAL/Publish/ActionTest::modifyContentAndDeleteFileReference
-        // fail with postgres. Suspected reason: On publish, there seems to be a missing RefenenceIndex->updateRefIndexTable()
-        // call, so sys_refindex still has relations to workspace records that don't exist anymore after publish. If that
-        // is solved and old sys_refindex relations are correctly dropped, the DeletedRestriction should be added here.
-        $queryBuilder->getRestrictions()->removeAll();
-
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($this->tableName);
+        $queryBuilder->getRestrictions()->removeAll()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
         $queryBuilder
             ->select('uid')
             ->from($this->tableName)
@@ -301,8 +293,24 @@ class PlainDataResolver
                 $queryBuilder->add('orderBy', $sortingStatement, true);
             }
         }
+        // Always add explicit order by uid to have deterministic rows from dbms like postgres.
+        // Scenario (see workspace FAL/Modify/ActionTest modifyContentAndDeleteFileReference):
+        // A content element with two images - sys_file_reference uid=23 with sorting_foreign=2 (!)
+        // and sys_file_reference uid=42 with sorting_foreign=1. The references have been added
+        // and later changed their sorting that uid 42 is before 23.
+        // Then, in workspaces, image reference 42 is deleted and 23 is changed (eg. title). This
+        // creates two overlays: a 'delete placeholder' t3ver_state=2 with sorting_foreign=1 for 42,
+        // and a 'changed' record t3ver_state=0 with sorting_foreign=1 for 23.
+        // So both overlay records end up with sorting_foreign=1. This is technically ok since the
+        // 'delete placeholder' "does not exist" from a live relation point of view, so the next
+        // "real" record starts with 1 when published.
+        // BUT, this scenario makes the order of returned rows non-deterministic for dbms that
+        // do not implicitly order by uid (mysql does, postgres does not): The usual orderBy
+        // is 'sorting_foreign' but both are 1 now.
+        // We thus add a general explicit order by uid here to force deterministic row returns.
+        $queryBuilder->addOrderBy('uid');
 
-        $sortedIds = $queryBuilder->execute()->fetchAll();
+        $sortedIds = $queryBuilder->executeQuery()->fetchAllAssociative();
 
         return array_map('intval', array_column($sortedIds, 'uid'));
     }
@@ -338,10 +346,10 @@ class PlainDataResolver
                     $queryBuilder->createNamedParameter($ids, Connection::PARAM_INT_ARRAY)
                 )
             )
-            ->execute();
+            ->executeQuery();
 
         $versionIds = [];
-        while ($record = $result->fetch()) {
+        while ($record = $result->fetchAssociative()) {
             $liveId = $record['uid'];
             $versionIds[$liveId] = $record['t3ver_oid'];
         }

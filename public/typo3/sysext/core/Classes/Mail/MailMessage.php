@@ -100,7 +100,7 @@ class MailMessage extends Email
      */
     public function setDate($date): self
     {
-        return $this->date(new \DateTime('@' . $date));
+        return $this->date((new \DateTime())->setTimestamp($date));
     }
 
     /**
@@ -247,7 +247,7 @@ class MailMessage extends Email
     protected function convertNamedAddress(...$args): array
     {
         if (isset($args[1])) {
-            return [new Address($args[0], \trim($args[1], ' \'"'))];
+            return [Address::create(sprintf('%s <%s>', $args[1], $args[0]))];
         }
         if (is_string($args[0]) || is_array($args[0])) {
             return $this->convertAddresses($args[0]);
@@ -271,7 +271,7 @@ class MailMessage extends Email
             if (is_numeric($email) || ctype_digit($email)) {
                 $newAddresses[] = Address::create($name);
             } else {
-                $newAddresses[] = new Address($email, \trim($name, ' \'"'));
+                $newAddresses[] = Address::create(sprintf('%s <%s>', $name, $email));
             }
         }
 
@@ -307,7 +307,7 @@ class MailMessage extends Email
         return parent::addBcc(...$this->convertNamedAddress(...$addresses));
     }
 
-    protected function checkArguments($addresses, string $name = null): void
+    protected function checkArguments($addresses, ?string $name = null): void
     {
         if ($name !== null && !is_string($addresses)) {
             throw new \InvalidArgumentException('The combination of a name and an array of addresses is invalid.', 1570543657);

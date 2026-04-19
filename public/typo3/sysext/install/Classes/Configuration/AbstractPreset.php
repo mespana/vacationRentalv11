@@ -46,6 +46,11 @@ abstract class AbstractPreset implements PresetInterface
     protected $configurationValues = [];
 
     /**
+     * @var array Configuration values that are visible but not editable via presets GUI
+     */
+    protected $readonlyConfigurationValues = [];
+
+    /**
      * @var array List of $POST values
      */
     protected $postValues = [];
@@ -53,7 +58,7 @@ abstract class AbstractPreset implements PresetInterface
     /**
      * @param \TYPO3\CMS\Core\Configuration\ConfigurationManager $configurationManager
      */
-    public function __construct(ConfigurationManager $configurationManager = null)
+    public function __construct(?ConfigurationManager $configurationManager = null)
     {
         $this->configurationManager = $configurationManager ?: GeneralUtility::makeInstance(ConfigurationManager::class);
     }

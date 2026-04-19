@@ -43,24 +43,6 @@ class TcaDisplayConditions
     }
 
     /**
-     * Check if $GLOBALS['TYPO3_CONF_VARS']['BE']['ipLock'] is active
-     *
-     * @param array $parameters
-     * @return bool
-     */
-    public function isIPLockEnabled(array $parameters): bool
-    {
-        $type = $parameters['conditionParameters'][0] ?? 'backend';
-        if ($type === 'backend') {
-            return (int)$GLOBALS['TYPO3_CONF_VARS']['BE']['ipLock'] > 0 || (int)$GLOBALS['TYPO3_CONF_VARS']['BE']['lockIPv6'] > 0;
-        }
-        if ($type === 'frontend') {
-            return (int)$GLOBALS['TYPO3_CONF_VARS']['FE']['ipLock'] > 0 || (int)$GLOBALS['TYPO3_CONF_VARS']['FE']['lockIPv6'] > 0;
-        }
-        return false;
-    }
-
-    /**
      * Check if the current record is the current backend user
      *
      * IMPORTANT: This only works for the be_users table.
@@ -74,6 +56,7 @@ class TcaDisplayConditions
         $isCurrentUser = (int)($parameters['record']['uid'] ?? 0) === (int)$backendUser->user[$backendUser->userid_column];
         return strtolower($parameters['conditionParameters'][0] ?? 'true') !== 'true' ? !$isCurrentUser : $isCurrentUser;
     }
+
     protected function getBackendUser(): BackendUserAuthentication
     {
         return $GLOBALS['BE_USER'];

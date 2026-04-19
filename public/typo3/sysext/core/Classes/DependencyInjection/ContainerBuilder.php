@@ -25,8 +25,7 @@ use Symfony\Component\DependencyInjection\Loader\PhpFileLoader;
 use Symfony\Component\DependencyInjection\Loader\YamlFileLoader;
 use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
 use TYPO3\CMS\Core\Cache\Frontend\PhpFrontend;
-use TYPO3\CMS\Core\Core\Environment;
-use TYPO3\CMS\Core\Information\Typo3Version;
+use TYPO3\CMS\Core\Package\Cache\PackageDependentCacheIdentifier;
 use TYPO3\CMS\Core\Package\PackageManager;
 
 /**
@@ -60,6 +59,19 @@ class ContainerBuilder
     /**
      * @param PackageManager $packageManager
      * @param FrontendInterface $cache
+     * @internal
+     */
+    public function warmupCache(PackageManager $packageManager, FrontendInterface $cache): void
+    {
+        $registry = new ServiceProviderRegistry($packageManager);
+        $containerBuilder = $this->buildContainer($packageManager, $registry);
+        $cacheIdentifier = $this->getCacheIdentifier($packageManager);
+        $this->dumpContainer($containerBuilder, $cache, $cacheIdentifier);
+    }
+
+    /**
+     * @param PackageManager $packageManager
+     * @param FrontendInterface $cache
      * @param bool $failsafe
      * @return ContainerInterface
      */
@@ -73,8 +85,6 @@ class ContainerBuilder
         if ($failsafe) {
             return new FailsafeContainer($serviceProviderRegistry, $this->defaultServices);
         }
-
-        $container = null;
 
         $cacheIdentifier = $this->getCacheIdentifier($packageManager);
         $containerClassName = $cacheIdentifier;
@@ -129,6 +139,9 @@ class ContainerBuilder
             $containerBuilder->setAlias($id, $syntheticId)->setPublic(true);
         }
 
+        // Optional service, set by BootService as back reference to the original bootService
+        $containerBuilder->register('_early.boot-service')->setSynthetic(true)->setPublic(true);
+
         $containerBuilder->compile();
 
         return $containerBuilder;
@@ -150,7 +163,7 @@ class ContainerBuilder
         // We need to patch the generated source code to use GeneralUtility::makeInstanceForDi() instead of `new`.
         // This is ugly, but has to stay, as long as we support SingletonInstances to be created/retrieved
         // through GeneralUtility::makeInstance.
-        $code = preg_replace('/new ([^\(]+)\(/', '\\TYPO3\\CMS\\Core\\Utility\\GeneralUtility::makeInstanceForDi(\\1::class, ', $code);
+        $code = preg_replace('/new ([^\(\s]+)\(/', '\\TYPO3\\CMS\\Core\\Utility\\GeneralUtility::makeInstanceForDi(\\1::class, ', $code);
         if ($code === null) {
             throw new \RuntimeException('Could not generate container code', 1599767133);
         }
@@ -164,19 +177,21 @@ class ContainerBuilder
     /**
      * @param PackageManager $packageManager
      * @return string
+     * @internal may only be used in this class or in functional tests
      */
-    protected function getCacheIdentifier(PackageManager $packageManager): string
+    public function getCacheIdentifier(PackageManager $packageManager): string
     {
         $packageManagerCacheIdentifier = $packageManager->getCacheIdentifier() ?? '';
-        return $this->cacheIdentifiers[$packageManagerCacheIdentifier] ?? $this->createCacheIdentifier($packageManagerCacheIdentifier);
+        return $this->cacheIdentifiers[$packageManagerCacheIdentifier] ?? $this->createCacheIdentifier($packageManager, $packageManagerCacheIdentifier);
     }
 
     /**
+     * @param PackageManager $packageManager
      * @param string $additionalIdentifier
      * @return string
      */
-    protected function createCacheIdentifier(string $additionalIdentifier): string
+    protected function createCacheIdentifier(PackageManager $packageManager, string $additionalIdentifier): string
     {
-        return $this->cacheIdentifiers[$additionalIdentifier] = 'DependencyInjectionContainer_' . sha1((string)(new Typo3Version()) . Environment::getProjectPath() . $additionalIdentifier . 'DependencyInjectionContainer');
+        return $this->cacheIdentifiers[$additionalIdentifier] = (new PackageDependentCacheIdentifier($packageManager))->withPrefix('DependencyInjectionContainer')->toString();
     }
 }

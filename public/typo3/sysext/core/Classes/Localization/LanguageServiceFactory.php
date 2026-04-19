@@ -17,25 +17,24 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Localization;
 
-/**
- * @internal
- */
+use TYPO3\CMS\Core\Authentication\AbstractUserAuthentication;
+use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
+use TYPO3\CMS\Core\Site\Entity\SiteLanguage;
+
 class LanguageServiceFactory
 {
-    /**
-     * @var Locales
-     */
-    protected $locales;
+    protected Locales $locales;
+    protected LocalizationFactory $localizationFactory;
+    protected FrontendInterface $runtimeCache;
 
-    /**
-     * @var LocalizationFactory
-     */
-    protected $localizationFactory;
-
-    public function __construct(Locales $locales, LocalizationFactory $localizationFactory)
-    {
+    public function __construct(
+        Locales $locales,
+        LocalizationFactory $localizationFactory,
+        FrontendInterface $runtimeCache
+    ) {
         $this->locales = $locales;
         $this->localizationFactory = $localizationFactory;
+        $this->runtimeCache = $runtimeCache;
     }
 
     /**
@@ -46,8 +45,21 @@ class LanguageServiceFactory
      */
     public function create(string $locale): LanguageService
     {
-        $obj = new LanguageService($this->locales, $this->localizationFactory);
+        $obj = new LanguageService($this->locales, $this->localizationFactory, $this->runtimeCache);
         $obj->init($locale);
         return $obj;
+    }
+
+    public function createFromUserPreferences(?AbstractUserAuthentication $user): LanguageService
+    {
+        if ($user && ($user->user['lang'] ?? false)) {
+            return $this->create($user->user['lang']);
+        }
+        return $this->create('default');
+    }
+
+    public function createFromSiteLanguage(SiteLanguage $language): LanguageService
+    {
+        return $this->create($language->getTypo3Language());
     }
 }

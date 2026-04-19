@@ -17,7 +17,6 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Seo\HrefLang;
 
-use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\LanguageAspectFactory;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
@@ -42,7 +41,7 @@ class HrefLangGenerator
      *
      * @var ContentObjectRenderer
      */
-    public $cObj;
+    protected $cObj;
 
     /**
      * @var LanguageMenuProcessor
@@ -62,14 +61,15 @@ class HrefLangGenerator
             return;
         }
 
+        $this->cObj->setRequest($event->getRequest());
         $languages = $this->languageMenuProcessor->process($this->cObj, [], [], []);
-        /** @var SiteLanguage $siteLanguage */
-        $siteLanguage = $event->getRequest()->getAttribute('language');
+        $site = $this->getTypoScriptFrontendController()->getSite();
+        $siteLanguage = $this->getTypoScriptFrontendController()->getLanguage();
         $pageId = (int)$this->getTypoScriptFrontendController()->id;
 
         foreach ($languages['languagemenu'] as $language) {
             if (!empty($language['link']) && $language['hreflang']) {
-                $page = $this->getTranslatedPageRecord($pageId, $language['languageId'], $event->getRequest());
+                $page = $this->getTranslatedPageRecord($pageId, $language['languageId'], $site);
                 // do not set hreflang if a page is not translated explicitly
                 if (empty($page)) {
                     continue;
@@ -120,13 +120,8 @@ class HrefLangGenerator
         return $GLOBALS['TSFE'];
     }
 
-    protected function getTranslatedPageRecord(int $pageId, int $languageId, ServerRequestInterface $request): array
+    protected function getTranslatedPageRecord(int $pageId, int $languageId, SiteInterface $site): array
     {
-        $site = $request->getAttribute('site');
-        if (!$site instanceof SiteInterface) {
-            return $this->getTypoScriptFrontendController()->page;
-        }
-
         $targetSiteLanguage = $site->getLanguageById($languageId);
         $languageAspect = LanguageAspectFactory::createFromSiteLanguage($targetSiteLanguage);
 

@@ -15,8 +15,10 @@
 
 namespace TYPO3\CMS\Backend\Form\Element;
 
+use TYPO3\CMS\Backend\Form\Behavior\OnFieldChangeTrait;
 use TYPO3\CMS\Backend\Form\InlineStackProcessor;
 use TYPO3\CMS\Backend\Form\Utility\FormEngineUtility;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
 
@@ -28,6 +30,8 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class SelectSingleElement extends AbstractFormElement
 {
+    use OnFieldChangeTrait;
+
     /**
      * Default field information enabled for this element.
      *
@@ -76,44 +80,42 @@ class SelectSingleElement extends AbstractFormElement
 
         $table = $this->data['tableName'];
         $field = $this->data['fieldName'];
-        $row = $this->data['databaseRow'];
         $parameterArray = $this->data['parameterArray'];
         $config = $parameterArray['fieldConf']['config'];
 
         $selectItems = $parameterArray['fieldConf']['config']['items'];
-        $classList = ['form-control', 'form-control-adapt'];
+        $classList = ['form-select', 'form-control-adapt'];
 
         // Check against inline uniqueness
-        /** @var InlineStackProcessor $inlineStackProcessor */
         $inlineStackProcessor = GeneralUtility::makeInstance(InlineStackProcessor::class);
         $inlineStackProcessor->initializeByGivenStructure($this->data['inlineStructure']);
-        $uniqueIds = null;
-        if ($this->data['isInlineChild'] && $this->data['inlineParentUid']) {
-            // @todo: At least parts of this if is dead and/or broken: $uniqueIds is filled but never used.
-            // See InlineControlContainer where 'inlineData' 'unique' 'used' is set. What exactly is
-            // this if supposed to do and when should it kick in and what for?
+        $uniqueIds = [];
+        if (($this->data['isInlineChild'] ?? false) && ($this->data['inlineParentUid'] ?? false)) {
+            // If config[foreign_unique] is set for the parent inline field, all
+            // already used unique ids must be excluded from the select items.
             $inlineObjectName = $inlineStackProcessor->getCurrentStructureDomObjectIdPrefix($this->data['inlineFirstPid']);
-            if ($this->data['inlineParentConfig']['foreign_table'] === $table
-                && $this->data['inlineParentConfig']['foreign_unique'] === $field
+            if (($this->data['inlineParentConfig']['foreign_table'] ?? false) === $table
+                && ($this->data['inlineParentConfig']['foreign_unique'] ?? false) === $field
             ) {
                 $classList[] = 't3js-inline-unique';
-                $uniqueIds = $this->data['inlineData']['unique'][$inlineObjectName . '-' . $table]['used'];
+                $uniqueIds = $this->data['inlineData']['unique'][$inlineObjectName . '-' . $table]['used'] ?? [];
             }
             // hide uid of parent record for symmetric relations
-            if ($this->data['inlineParentConfig']['foreign_table'] === $table
+            if (($this->data['inlineParentConfig']['foreign_table'] ?? false) === $table
                 && (
-                    $this->data['inlineParentConfig']['foreign_field'] === $field
-                    || $this->data['inlineParentConfig']['symmetric_field'] === $field
+                    ($this->data['inlineParentConfig']['foreign_field'] ?? false) === $field
+                    || ($this->data['inlineParentConfig']['symmetric_field'] ?? false) === $field
                 )
             ) {
                 $uniqueIds[] = $this->data['inlineParentUid'];
             }
+            $uniqueIds = array_map(static fn($item) => (int)$item, $uniqueIds);
         }
 
         // Initialization:
         $selectId = StringUtility::getUniqueId('tceforms-select-');
         $selectedIcon = '';
-        $size = (int)$config['size'];
+        $size = (int)($config['size'] ?? 0);
 
         // Style set on <select/>
         $options = '';
@@ -139,6 +141,8 @@ class SelectSingleElement extends AbstractFormElement
         }
 
         foreach ($selectItems as $item) {
+            $selected = $selectedValue === (string)$item[1];
+
             if ($item[1] === '--div--') {
                 // IS OPTGROUP
                 if ($selectItemCounter !== 0) {
@@ -147,10 +151,9 @@ class SelectSingleElement extends AbstractFormElement
                 $selectItemGroups[$selectItemGroupCount]['header'] = [
                     'title' => $item[0],
                 ];
-            } else {
+            } elseif ($selected || !in_array((int)$item[1], $uniqueIds, true)) {
                 // IS ITEM
                 $icon = !empty($item[2]) ? FormEngineUtility::getIconHtml($item[2], $item[0], $item[0]) : '';
-                $selected = $selectedValue === (string)$item[1];
 
                 if ($selected) {
                     $selectedIcon = $icon;
@@ -168,7 +171,7 @@ class SelectSingleElement extends AbstractFormElement
 
         // Fallback icon
         // @todo: assign a special icon for non matching values?
-        if (!$selectedIcon && $selectItemGroups[0]['items'][0]['icon']) {
+        if (!$selectedIcon && !empty($selectItemGroups[0]['items'][0]['icon'])) {
             $selectedIcon = $selectItemGroups[0]['items'][0]['icon'];
         }
 
@@ -179,7 +182,7 @@ class SelectSingleElement extends AbstractFormElement
                 continue;
             }
 
-            $optionGroup = is_array($selectItemGroup['header']);
+            $optionGroup = is_array($selectItemGroup['header'] ?? null);
             $options .= ($optionGroup ? '<optgroup label="' . htmlspecialchars($selectItemGroup['header']['title'], ENT_COMPAT, 'UTF-8', false) . '">' : '');
 
             if (is_array($selectItemGroup['items'])) {
@@ -239,7 +242,7 @@ class SelectSingleElement extends AbstractFormElement
         }
         $html[] =           '</div>';
         if (!$disabled && !empty($fieldControlHtml)) {
-            $html[] =      '<div class="form-wizards-items-aside">';
+            $html[] =      '<div class="form-wizards-items-aside form-wizards-items-aside--field-control">';
             $html[] =          '<div class="btn-group">';
             $html[] =              $fieldControlHtml;
             $html[] =          '</div>';
@@ -254,22 +257,26 @@ class SelectSingleElement extends AbstractFormElement
         $html[] =   '</div>';
         $html[] = '</div>';
 
-        $resultArray['requireJsModules'][] = ['TYPO3/CMS/Backend/FormEngine/Element/SelectSingleElement' => implode(LF, [
-            'function(SelectSingleElement) {',
-                'require([\'jquery\'], function($) {',
-                    '$(function() {',
-                        'SelectSingleElement.initialize(',
-                            GeneralUtility::quoteJSvalue('#' . $selectId) . ',',
-                            '{',
-                                'onChange: function() {',
-                                    implode('', $parameterArray['fieldChangeFunc']),
-                                '}',
-                            '}',
-                        ');',
-                    '});',
-                '});',
-            '}',
-        ])];
+        if ($this->validateOnFieldChange($parameterArray['fieldChangeFunc'] ?? [])) {
+            $onFieldChangeItems = $this->getOnFieldChangeItems($parameterArray['fieldChangeFunc'] ?? []);
+            $resultArray['requireJsModules']['selectSingleElement'] = JavaScriptModuleInstruction::forRequireJS(
+                'TYPO3/CMS/Backend/FormEngine/Element/SelectSingleElement'
+            )->invoke('initializeOnReady', '#' . $selectId, ['onChange' => $onFieldChangeItems]);
+        } else {
+            // @deprecated
+            $resultArray['requireJsModules'][] = ['TYPO3/CMS/Backend/FormEngine/Element/SelectSingleElement' => implode(LF, [
+                'function(SelectSingleElement) {',
+                'SelectSingleElement.initializeOnReady(',
+                GeneralUtility::quoteJSvalue('#' . $selectId) . ',',
+                '{',
+                'onChange: function() {',
+                implode('', $parameterArray['fieldChangeFunc']),
+                '}',
+                '}',
+                ');',
+                '}',
+            ])];
+        }
 
         $resultArray['html'] = implode(LF, $html);
         return $resultArray;

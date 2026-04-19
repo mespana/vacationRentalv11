@@ -22,6 +22,7 @@ use TYPO3\CMS\Core\Resource\FileInterface;
 
 /**
  * Abstract collection.
+ * @extends AbstractRecordCollection<FileInterface>
  */
 abstract class AbstractFileCollection extends AbstractRecordCollection
 {
@@ -78,6 +79,7 @@ abstract class AbstractFileCollection extends AbstractRecordCollection
      *
      * @return string
      */
+    #[\ReturnTypeWillChange]
     public function key()
     {
         /** @var File $currentRecord */
@@ -113,7 +115,7 @@ abstract class AbstractFileCollection extends AbstractRecordCollection
             'title' => $this->getTitle(),
             'type' => static::$type,
             'description' => $this->getDescription(),
-            static::$itemsCriteriaField => $this->getItemsCriteria()
+            static::$itemsCriteriaField => $this->getItemsCriteria(),
         ];
     }
 
@@ -134,7 +136,7 @@ abstract class AbstractFileCollection extends AbstractRecordCollection
             'uid' => $this->getIdentifier(),
             'title' => $this->getTitle(),
             'description' => $this->getDescription(),
-            'items' => $itemArray
+            'items' => $itemArray,
         ];
     }
 

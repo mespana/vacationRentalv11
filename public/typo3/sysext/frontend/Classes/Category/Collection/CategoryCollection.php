@@ -42,7 +42,6 @@ class CategoryCollection extends \TYPO3\CMS\Core\Category\Collection\CategoryCol
      */
     public static function create(array $collectionRecord, $fillItems = false)
     {
-        /** @var \TYPO3\CMS\Frontend\Category\Collection\CategoryCollection $collection */
         $collection = GeneralUtility::makeInstance(
             __CLASS__,
             $collectionRecord['table_name'],
@@ -81,12 +80,12 @@ class CategoryCollection extends \TYPO3\CMS\Core\Category\Collection\CategoryCol
             ->where(
                 $queryBuilder->expr()->eq(
                     'uid',
-                    $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)
                 )
             )
             ->setMaxResults(1)
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
 
         $collectionRecord['table_name'] = $tableName;
         $collectionRecord['field_name'] = $fieldName;
@@ -141,11 +140,11 @@ class CategoryCollection extends \TYPO3\CMS\Core\Category\Collection\CategoryCol
                     $queryBuilder->expr()->andX(
                         $queryBuilder->expr()->eq(
                             $languageField,
-                            $queryBuilder->createNamedParameter($languageId, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($languageId, Connection::PARAM_INT)
                         ),
                         $queryBuilder->expr()->eq(
                             $transOrigPointerField,
-                            $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                         )
                     )
                 );
@@ -155,9 +154,9 @@ class CategoryCollection extends \TYPO3\CMS\Core\Category\Collection\CategoryCol
         }
 
         // Get the related records from the database
-        $result = $queryBuilder->execute();
+        $result = $queryBuilder->executeQuery();
 
-        while ($record = $result->fetch()) {
+        while ($record = $result->fetchAssociative()) {
             // Overlay the record for workspaces
             $pageRepository->versionOL(
                 $this->getItemTableName(),

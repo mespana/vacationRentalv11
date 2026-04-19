@@ -20,13 +20,6 @@
  *   - select fields: move selected items up and down via buttons, remove items etc
  */
 
-// add legacy functions to be accessible in the global scope
-var setFormValueOpenBrowser, // @deprecated
-  setFormValueFromBrowseWin, // @deprecated
-  setHiddenFromList, // @deprecated
-  setFormValueManipulate, // @deprecated
-  setFormValue_getFObj; // @deprecated
-
 /**
  * Module: TYPO3/CMS/Backend/FormEngine
  */
@@ -38,8 +31,9 @@ define(['jquery',
   'TYPO3/CMS/Backend/Utility/MessageUtility',
   'TYPO3/CMS/Backend/Severity',
   'TYPO3/CMS/Backend/BackendException',
-  'TYPO3/CMS/Backend/Event/InteractionRequestMap'
-], function($, FormEngineValidation, DocumentSaveActions, Icons, Modal, MessageUtility, Severity, BackendExceptionModule, InteractionRequestMap) {
+  'TYPO3/CMS/Backend/Event/InteractionRequestMap',
+  'TYPO3/CMS/Backend/Utility'
+], function($, FormEngineValidation, DocumentSaveActions, Icons, Modal, MessageUtility, Severity, BackendExceptionModule, InteractionRequestMap, Utility) {
 
   /**
    * @param {InteractionRequest} interactionRequest
@@ -52,6 +46,49 @@ define(['jquery',
       FormEngine.interactionRequestMap.rejectFor(interactionRequest);
     }
   }
+
+  /**
+   * @type {Map<string, Function>}
+   */
+  const onFieldChangeHandlers = new Map();
+
+  // @see \TYPO3\CMS\Backend\Form\Behavior\UpdateValueOnFieldChange
+  onFieldChangeHandlers.set('typo3-backend-form-update-value', (data, evt) => {
+    const valueField = document.querySelector('[name="' + CSS.escape(data.elementName) + '"]');
+    const humanReadableField = document.querySelector('[data-formengine-input-name="' + CSS.escape(data.elementName) + '"]');
+    FormEngineValidation.updateInputField(data.elementName);
+    if (valueField !== null) {
+      FormEngineValidation.markFieldAsChanged(valueField);
+      FormEngineValidation.validateField(valueField);
+    }
+    if (humanReadableField !== null && humanReadableField !== valueField) {
+      FormEngineValidation.validateField(humanReadableField);
+    }
+  });
+  // @see \TYPO3\CMS\Backend\Form\Behavior\ReloadOnFieldChange
+  onFieldChangeHandlers.set('typo3-backend-form-reload', (data, evt) => {
+    if (!data.confirmation) {
+      FormEngine.saveDocument();
+      return;
+    }
+    Modal.confirm(TYPO3.lang['FormEngine.refreshRequiredTitle'], TYPO3.lang['FormEngine.refreshRequiredContent'])
+      .on('button.clicked', (evt) => {
+        if (evt.target.name == 'ok') {
+          FormEngine.saveDocument();
+        }
+        Modal.dismiss();
+      });
+  });
+  // @see \TYPO3\CMS\Backend\Form\Behavior\UpdateBitmaskOnFieldChange
+  onFieldChangeHandlers.set('typo3-backend-form-update-bitmask', (data, evt) => {
+    const targetRef = evt.target; // clicked element
+    const elementRef = document.editform[data.elementName]; // (hidden) element holding value
+    const active = targetRef.checked !== data.invert; // `xor` either checked or inverted
+    const mask = Math.pow(2, data.position);
+    const unmask = Math.pow(2, data.total) - mask - 1;
+    elementRef.value = active ? (elementRef.value | mask) : (elementRef.value & unmask);
+    elementRef.dispatchEvent(new Event('change', {bubbles: true, cancelable: true}));
+  });
 
   /**
    * @exports TYPO3/CMS/Backend/FormEngine
@@ -73,23 +110,11 @@ define(['jquery',
    *
    * @param {string} mode can be "db" or "file"
    * @param {string} params additional params for the browser window
-   * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11.0. Use FormEngine.openPopupWindow() instead.
-   */
-  setFormValueOpenBrowser = function(mode, params) {
-    console.warn('setFormValueOpenBrowser() has been marked as deprecated and will be removed in TYPO3 v11. Use FormEngine.openPopupWindow instead.');
-    return FormEngine.openPopupWindow(mode, params);
-  };
-
-  /**
-   * Opens a popup window with the element browser (browser.php)
-   *
-   * @param {string} mode can be "db" or "file"
-   * @param {string} params additional params for the browser window
    */
   FormEngine.openPopupWindow = function(mode, params) {
     return Modal.advanced({
       type: Modal.types.iframe,
-      content: FormEngine.browserUrl + '&mode=' + mode + '&bparams=' + params,
+      content: FormEngine.browserUrl + '&' + (new URLSearchParams({mode: mode, bparams: params})).toString(),
       size: Modal.sizes.large
     });
   };
@@ -104,30 +129,14 @@ define(['jquery',
    * @param {string} label The visible name in the selector
    * @param {string} title The title when hovering over it
    * @param {string} exclusiveValues If the select field has exclusive options that are not combine-able
-   * @param {$} $optionEl The jQuery object of the selected <option> tag
-   * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11.0. Use FormEngine.setSelectOptionFromExternalSource() instead.
+   * @param {HTMLOptionElement|JQuery} optionEl The HTMLOptionElement object of the selected <option> tag
    */
-  setFormValueFromBrowseWin = function(fieldName, value, label, title, exclusiveValues, $optionEl) {
-    console.warn(
-      'setFormValueFromBrowseWin() has been marked as deprecated and will be removed in TYPO3 v11. '
-      + 'Use FormEngine.setSelectOptionFromExternalSource() or send a message instead.'
-    );
-    FormEngine.setSelectOptionFromExternalSource(fieldName, value, label, title, exclusiveValues, $optionEl);
-  };
+  FormEngine.setSelectOptionFromExternalSource = function(fieldName, value, label, title, exclusiveValues, optionEl) {
+    if (optionEl instanceof $) {
+      console.warn('Passing the 6th argument (optionEl) of FormEngine.setSelectOptionFromExternalSource as a jQuery object has been marked as deprecated. Pass an element of type HTMLOptionElement instead.');
+      optionEl = optionEl.get(0);
+    }
 
-  /**
-   * properly fills the select field from the popup window (element browser, link browser)
-   * or from a multi-select (two selects side-by-side)
-   * previously known as "setFormValueFromBrowseWin"
-   *
-   * @param {string} fieldName Formerly known as "fsetFormValueFromBrowseWinName" name of the field, like [tt_content][2387][header]
-   * @param {string|number} value The value to fill in (could be an integer)
-   * @param {string} label The visible name in the selector
-   * @param {string} title The title when hovering over it
-   * @param {string} exclusiveValues If the select field has exclusive options that are not combine-able
-   * @param {$} $optionEl The jQuery object of the selected <option> tag
-   */
-  FormEngine.setSelectOptionFromExternalSource = function(fieldName, value, label, title, exclusiveValues, $optionEl) {
     exclusiveValues = String(exclusiveValues);
 
     var $fieldEl,
@@ -138,7 +147,7 @@ define(['jquery',
     $fieldEl = FormEngine.getFieldElement(fieldName);
     originalFieldEl = $fieldEl.get(0);
 
-    if (originalFieldEl === null || value === '--div--') {
+    if (originalFieldEl === null || value === '--div--' || originalFieldEl instanceof HTMLOptGroupElement) {
       return;
     }
 
@@ -151,30 +160,17 @@ define(['jquery',
       isList = true;
     }
 
-    // clear field before adding value, if configured so (maxitems==1)
-    // @todo: clean this code
-    if (typeof TBE_EDITOR.clearBeforeSettingFormValueFromBrowseWin[fieldName] !== 'undefined') {
-      var clearSettings = TBE_EDITOR.clearBeforeSettingFormValueFromBrowseWin[fieldName];
-      $fieldEl.empty();
-
-      // Clear the upload field
-      // @todo: Investigate whether we either need to fix this code or we can drop it.
-      var filesContainer = document.getElementById(clearSettings.itemFormElID_file);
-      if (filesContainer) {
-        filesContainer.innerHTML = filesContainer.innerHTML;
-      }
-    }
-
     if (isMultiple || isList) {
       var $availableFieldEl = FormEngine.getFieldElement(fieldName, '_avail');
 
       // If multiple values are not allowed, clear anything that is in the control already
       if (!isMultiple) {
         $fieldEl.find('option').each(function() {
-          $availableFieldEl
-            .find('option[value="' + $.escapeSelector($(this).attr('value')) + '"]')
-            .removeClass('hidden')
-            .prop('disabled', false);
+          const $option = $availableFieldEl.find('option[value="' + $.escapeSelector($(this).attr('value')) + '"]');
+          if ($option.length) {
+            $option.removeClass('hidden').prop('disabled', false);
+            FormEngine.enableOptGroup($option.get(0));
+          }
         });
         $fieldEl.empty();
       }
@@ -197,8 +193,12 @@ define(['jquery',
           }
         }
 
-        if (reenableOptions && typeof $optionEl !== 'undefined') {
-          $optionEl.closest('select').find('[disabled]').removeClass('hidden').prop('disabled', false)
+        if (reenableOptions && typeof optionEl !== 'undefined') {
+          optionEl.closest('select').querySelectorAll('[disabled]').forEach(function (disabledOption) {
+            disabledOption.classList.remove('hidden');
+            disabledOption.disabled = false;
+            FormEngine.enableOptGroup(disabledOption);
+          });
         }
       }
 
@@ -215,8 +215,17 @@ define(['jquery',
           }
         });
 
-        if (addNewValue && typeof $optionEl !== 'undefined') {
-          $optionEl.addClass('hidden').prop('disabled', true);
+        if (addNewValue && typeof optionEl !== 'undefined') {
+          optionEl.classList.add('hidden');
+          optionEl.disabled = true;
+          // In case the disabled option was the last active option and is in an optGroup, also disable the optGroup
+          const optGroup = optionEl.parentElement;
+          if (optGroup instanceof HTMLOptGroupElement
+            && optGroup.querySelectorAll('option:not([disabled]):not([hidden]):not(.hidden)').length === 0
+          ) {
+            optGroup.disabled = true;
+            optGroup.classList.add('hidden');
+          }
         }
       }
 
@@ -261,19 +270,6 @@ define(['jquery',
    *
    * @param {HTMLElement} selectFieldEl the select field
    * @param {HTMLElement} originalFieldEl the hidden form field
-   * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11.0. Use FormEngine.updateHiddenFieldValueFromSelect() instead.
-   */
-  setHiddenFromList = function(selectFieldEl, originalFieldEl) {
-    console.warn('setHiddenFromList() has been marked as deprecated and will be removed in TYPO3 v11. Use FormEngine.updateHiddenFieldValueFromSelect() instead.');
-    FormEngine.updateHiddenFieldValueFromSelect(selectFieldEl, originalFieldEl);
-  };
-
-  /**
-   * sets the value of the hidden field, from the select list, always executed after the select field was updated
-   * previously known as global function setHiddenFromList()
-   *
-   * @param {HTMLElement} selectFieldEl the select field
-   * @param {HTMLElement} originalFieldEl the hidden form field
    */
   FormEngine.updateHiddenFieldValueFromSelect = function(selectFieldEl, originalFieldEl) {
     var selectedValues = [];
@@ -285,201 +281,6 @@ define(['jquery',
     // set the values to the final hidden field
     originalFieldEl.value = selectedValues.join(',');
     originalFieldEl.dispatchEvent(new Event('change', {bubbles: true, cancelable: true}));
-  };
-
-  /**
-   * legacy function, can be removed once this function is not in use anymore
-   *
-   * @param {String} fName
-   * @param {String} type
-   * @param {Number} maxLength
-   * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11.0.
-   */
-  setFormValueManipulate = function(fName, type, maxLength) {
-    console.warn('setFormValueManipulate() has been marked as deprecated and will be removed in TYPO3 v11.');
-    var $formEl = FormEngine.getFormElement(fName);
-    if ($formEl.length > 0) {
-      var formObj = $formEl.get(0);
-      var localArray_V = [];
-      var localArray_L = [];
-      var localArray_S = [];
-      var localArray_T = [];
-      var fObjSel = formObj[fName + '_list'];
-      var l = fObjSel.length;
-      var c = 0;
-      var a;
-
-      if (type === 'RemoveFirstIfFull') {
-        if (maxLength == 1) {
-          for (a = 1; a < l; a++) {
-            if (fObjSel.options[a].selected != 1) {
-              localArray_V[c] = fObjSel.options[a].value;
-              localArray_L[c] = fObjSel.options[a].text;
-              localArray_S[c] = 0;
-              localArray_T[c] = fObjSel.options[a].title;
-              c++;
-            }
-          }
-        } else {
-          return;
-        }
-      }
-
-      if ((type === "Remove" && fObjSel.size > 1) || type === "Top" || type === "Bottom") {
-        if (type === "Top") {
-          for (a = 0; a < l; a++) {
-            if (fObjSel.options[a].selected == 1) {
-              localArray_V[c] = fObjSel.options[a].value;
-              localArray_L[c] = fObjSel.options[a].text;
-              localArray_S[c] = 1;
-              localArray_T[c] = fObjSel.options[a].title;
-              c++;
-            }
-          }
-        }
-        for (a = 0; a < l; a++) {
-          if (fObjSel.options[a].selected != 1) {
-            localArray_V[c] = fObjSel.options[a].value;
-            localArray_L[c] = fObjSel.options[a].text;
-            localArray_S[c] = 0;
-            localArray_T[c] = fObjSel.options[a].title;
-            c++;
-          }
-        }
-        if (type === "Bottom") {
-          for (a = 0; a < l; a++) {
-            if (fObjSel.options[a].selected == 1) {
-              localArray_V[c] = fObjSel.options[a].value;
-              localArray_L[c] = fObjSel.options[a].text;
-              localArray_S[c] = 1;
-              localArray_T[c] = fObjSel.options[a].title;
-              c++;
-            }
-          }
-        }
-      }
-      if (type === "Down") {
-        var tC = 0;
-        var tA = [];
-        var aa = 0;
-
-        for (a = 0; a < l; a++) {
-          if (fObjSel.options[a].selected != 1) {
-            // Add non-selected element:
-            localArray_V[c] = fObjSel.options[a].value;
-            localArray_L[c] = fObjSel.options[a].text;
-            localArray_S[c] = 0;
-            localArray_T[c] = fObjSel.options[a].title;
-            c++;
-
-            // Transfer any accumulated and reset:
-            if (tA.length > 0) {
-              for (aa = 0; aa < tA.length; aa++) {
-                localArray_V[c] = fObjSel.options[tA[aa]].value;
-                localArray_L[c] = fObjSel.options[tA[aa]].text;
-                localArray_S[c] = 1;
-                localArray_T[c] = fObjSel.options[tA[aa]].title;
-                c++;
-              }
-
-              tC = 0;
-              tA = [];
-            }
-          } else {
-            tA[tC] = a;
-            tC++;
-          }
-        }
-        // Transfer any remaining:
-        if (tA.length > 0) {
-          for (aa = 0; aa < tA.length; aa++) {
-            localArray_V[c] = fObjSel.options[tA[aa]].value;
-            localArray_L[c] = fObjSel.options[tA[aa]].text;
-            localArray_S[c] = 1;
-            localArray_T[c] = fObjSel.options[tA[aa]].title;
-            c++;
-          }
-        }
-      }
-      if (type === "Up") {
-        var tC = 0;
-        var tA = [];
-        var aa = 0;
-        c = l - 1;
-
-        for (a = l - 1; a >= 0; a--) {
-          if (fObjSel.options[a].selected != 1) {
-
-            // Add non-selected element:
-            localArray_V[c] = fObjSel.options[a].value;
-            localArray_L[c] = fObjSel.options[a].text;
-            localArray_S[c] = 0;
-            localArray_T[c] = fObjSel.options[a].title;
-            c--;
-
-            // Transfer any accumulated and reset:
-            if (tA.length > 0) {
-              for (aa = 0; aa < tA.length; aa++) {
-                localArray_V[c] = fObjSel.options[tA[aa]].value;
-                localArray_L[c] = fObjSel.options[tA[aa]].text;
-                localArray_S[c] = 1;
-                localArray_T[c] = fObjSel.options[tA[aa]].title;
-                c--;
-              }
-
-              tC = 0;
-              tA = [];
-            }
-          } else {
-            tA[tC] = a;
-            tC++;
-          }
-        }
-        // Transfer any remaining:
-        if (tA.length > 0) {
-          for (aa = 0; aa < tA.length; aa++) {
-            localArray_V[c] = fObjSel.options[tA[aa]].value;
-            localArray_L[c] = fObjSel.options[tA[aa]].text;
-            localArray_S[c] = 1;
-            localArray_T[c] = fObjSel.options[tA[aa]].title;
-            c--;
-          }
-        }
-        c = l;	// Restore length value in "c"
-      }
-
-      // Transfer items in temporary storage to list object:
-      fObjSel.length = c;
-      for (a = 0; a < c; a++) {
-        fObjSel.options[a].value = localArray_V[a];
-        fObjSel.options[a].text = localArray_L[a];
-        fObjSel.options[a].selected = localArray_S[a];
-        fObjSel.options[a].title = localArray_T[a];
-      }
-      FormEngine.updateHiddenFieldValueFromSelect(fObjSel, formObj[fName]);
-
-      FormEngine.legacyFieldChangedCb();
-    }
-  };
-
-
-  /**
-   * Legacy function
-   * returns the DOM object for the given form name of the current form,
-   * but only if the given field name is valid, legacy function, use "getFormElement" instead
-   *
-   * @param {String} fieldName the name of the field name
-   * @returns {*|HTMLElement}
-   * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11.0. Use FormEngine.getFormElement() instead.
-   */
-  setFormValue_getFObj = function(fieldName) {
-    console.warn('setFormValue_getFObj() has been marked as deprecated and will be removed in TYPO3 v11. Use FormEngine.getFormElement() instead.');
-    var $formEl = FormEngine.getFormElement(fieldName);
-    if ($formEl.length > 0) {
-      // return the DOM element of the form object
-      return $formEl.get(0);
-    }
-    return null;
   };
 
   /**
@@ -531,7 +332,7 @@ define(['jquery',
       var $fieldEl;
       switch (appendix) {
         case '_list':
-          $fieldEl = $(':input.tceforms-multiselect[data-formengine-input-name="' + fieldName + '"]', $formEl);
+          $fieldEl = $(':input[data-formengine-input-name="' + fieldName + '"]:not([type=hidden])', $formEl);
           break;
         case '_avail':
           $fieldEl = $(':input[data-relatedfieldname="' + fieldName + '"]', $formEl);
@@ -557,9 +358,7 @@ define(['jquery',
   FormEngine.initializeEvents = function() {
     if (top.TYPO3 && typeof top.TYPO3.Backend !== 'undefined') {
       top.TYPO3.Backend.consumerScope.attach(FormEngine);
-      $(window).on('unload', function() {
-        top.TYPO3.Backend.consumerScope.detach(FormEngine);
-      });
+      window.addEventListener('pagehide', () => top.TYPO3.Backend.consumerScope.detach(FormEngine), { once: true });
     }
     $(document).on('click', '.t3js-editform-close', function(e) {
         e.preventDefault();
@@ -601,6 +400,12 @@ define(['jquery',
       const params = $me.data('params');
 
       FormEngine.openPopupWindow(mode, params);
+    }).on('click', '[data-formengine-field-change-event="click"]', function(evt) {
+      const items = JSON.parse(evt.currentTarget.dataset.formengineFieldChangeItems);
+      FormEngine.processOnFieldChange(items, evt);
+    }).on('change', '[data-formengine-field-change-event="change"]', function(evt) {
+      const items = JSON.parse(evt.currentTarget.dataset.formengineFieldChangeItems);
+      FormEngine.processOnFieldChange(items, evt);
     });
 
     document.editform.addEventListener('submit', function () {
@@ -719,7 +524,7 @@ define(['jquery',
     });
     $maxlengthElements.addClass('t3js-charcounter-initialized');
     $(':password').on('focus', function() {
-      $(this).attr({'type':'text', 'data-active-password':'true'}).select();
+      $(this).attr({'type':'text', 'data-active-password':'true'}).trigger('select');
     }).on('blur', function() {
       $(this).attr('type', 'password').removeAttr('data-active-password');
     });
@@ -774,21 +579,22 @@ define(['jquery',
    */
   FormEngine.initializeNullWithPlaceholderCheckboxes = function() {
     $('.t3js-form-field-eval-null-placeholder-checkbox').each(function() {
-      FormEngine.toggleCheckboxField($(this).find('input[type="checkbox"]'));
+      FormEngine.toggleCheckboxField($(this).find('input[type="checkbox"]'), false);
     });
   };
 
   /**
    * Set initial state of both div's (one containing actual field, other containing placeholder field)
    * depending on whether checkbox is checked or not
-   * @param $checkbox
    */
-  FormEngine.toggleCheckboxField = function($checkbox) {
+  FormEngine.toggleCheckboxField = function($checkbox, triggerFocusWhenChecked = true) {
     var $item = $checkbox.closest('.t3js-formengine-field-item');
     if ($checkbox.prop('checked')) {
       $item.find('.t3js-formengine-placeholder-placeholder').hide();
       $item.find('.t3js-formengine-placeholder-formfield').show();
-      $item.find('.t3js-formengine-placeholder-formfield').find(':input').focus();
+      if (triggerFocusWhenChecked) {
+        $item.find('.t3js-formengine-placeholder-formfield').find(':input').trigger('focus');
+      }
     } else {
       $item.find('.t3js-formengine-placeholder-placeholder').show();
       $item.find('.t3js-formengine-placeholder-formfield').hide();
@@ -804,8 +610,8 @@ define(['jquery',
   FormEngine.reinitialize = function() {
     // Apply "close" button to all input / datetime fields
     const clearables = Array.from(document.querySelectorAll('.t3js-clearable')).filter(inputElement => {
-      // Filter input fields being a date time picker and a color picker
-      return !inputElement.classList.contains('t3js-datetimepicker') && !inputElement.classList.contains('t3js-color-picker');
+      // Filter input fields being a color picker
+      return !inputElement.classList.contains('t3js-color-picker');
     });
     if (clearables.length > 0) {
       require(['TYPO3/CMS/Backend/Input/Clearable'], function() {
@@ -939,27 +745,56 @@ define(['jquery',
   };
 
   FormEngine.requestConfirmationOnFieldChange = function(fieldName, showConfirmation) {
+    console.warn('FormEngine.requestConfirmationOnFieldChange() has been marked as deprecated without substitution. Configure the TCA of field "' + fieldName + '" properly to request an FormEngine update on it\'s own.');
     const $field = FormEngine.getFieldElement(fieldName);
     $field.on('change', function() {
-      if (showConfirmation) {
-        const $modal = Modal.confirm(
-          TYPO3.lang['FormEngine.refreshRequiredTitle'],
-          TYPO3.lang['FormEngine.refreshRequiredContent']
-        );
+      FormEngine.requestFormEngineUpdate(showConfirmation);
+    });
+  }
 
-        $modal.on('button.clicked', function(e) {
-          if (e.target.name === 'ok') {
-            FormEngine.closeModalsRecursive();
-            FormEngine.saveDocument();
-          } else {
-            Modal.dismiss();
-          }
-        });
-      } else {
-        FormEngine.saveDocument();
+  FormEngine.requestFormEngineUpdate = function(showConfirmation) {
+    if (showConfirmation) {
+      const $modal = Modal.confirm(
+        TYPO3.lang['FormEngine.refreshRequiredTitle'],
+        TYPO3.lang['FormEngine.refreshRequiredContent']
+      );
+
+      $modal.on('button.clicked', function(e) {
+        if (e.target.name === 'ok') {
+          FormEngine.closeModalsRecursive();
+          FormEngine.saveDocument();
+        } else {
+          Modal.dismiss();
+        }
+      });
+    } else {
+      FormEngine.saveDocument();
+    }
+  };
+
+  /**
+   * @param {OnFieldChangeItem[]} items
+   * @param {Event|null|undefined} evt
+   */
+  FormEngine.processOnFieldChange = function(items, evt) {
+    items.forEach((item) => {
+      const handler = onFieldChangeHandlers.get(item.name);
+      if (handler instanceof Function) {
+        handler.call(null, item.data || null, evt);
       }
     });
   };
+
+  /**
+   * @param {string} name
+   * @param {Function} handler
+   */
+  FormEngine.registerOnFieldChangeHandler = function(name, handler) {
+    if (onFieldChangeHandlers.has(name)) {
+      console.warn('Handler for onFieldChange name `' + name + '` has been overridden.');
+    }
+    onFieldChangeHandlers.set(name, handler);
+  }
 
   FormEngine.closeModalsRecursive = function() {
     if (typeof Modal.currentModal !== 'undefined' && Modal.currentModal !== null) {
@@ -983,7 +818,7 @@ define(['jquery',
   FormEngine.previewAction = function(event, callback) {
     callback = callback || FormEngine.previewActionCallback;
 
-    var previewUrl = event.target.href;
+    var previewUrl = event.currentTarget.href;
     var isNew = event.target.dataset.hasOwnProperty('isNew');
     var $actionElement = $('<input />').attr('type', 'hidden').attr('name', '_savedokview').attr('value', '1');
     if (FormEngine.hasChange()) {
@@ -1008,7 +843,8 @@ define(['jquery',
       case 'discard':
         var previewWin = window.open(previewUrl, 'newTYPO3frontendWindow');
         previewWin.focus();
-        if (previewWin.location.href === previewUrl) {
+
+        if (Utility.urlsPointToSameServerSideResource(previewWin.location.href, previewUrl)) {
           previewWin.location.reload();
         }
         break;
@@ -1324,6 +1160,18 @@ define(['jquery',
         callback(event.target.name, $anchorElement);
       });
   };
+
+  /**
+   * In case the given option is a child of a disabled optGroup, enable the optGroup
+   */
+  FormEngine.enableOptGroup = function (option) {
+    const optGroup = option.parentElement;
+    if (optGroup instanceof HTMLOptGroupElement && optGroup.querySelectorAll('option:not([hidden]):not([disabled]):not(.hidden)').length) {
+      optGroup.hidden = false;
+      optGroup.disabled = false;
+      optGroup.classList.remove('hidden');
+    }
+  }
 
   /**
    * Close current open document

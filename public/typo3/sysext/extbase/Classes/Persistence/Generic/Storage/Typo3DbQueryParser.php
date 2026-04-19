@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Extbase\Persistence\Generic\Storage;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Database\Connection;
@@ -23,10 +24,9 @@ use TYPO3\CMS\Core\Database\Query\Expression\CompositeExpression;
 use TYPO3\CMS\Core\Database\Query\Expression\ExpressionBuilder;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
 use TYPO3\CMS\Extbase\DomainObject\AbstractDomainObject;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
 use TYPO3\CMS\Extbase\Persistence\Generic\Exception;
 use TYPO3\CMS\Extbase\Persistence\Generic\Exception\InconsistentQuerySettingsException;
 use TYPO3\CMS\Extbase\Persistence\Generic\Exception\InvalidRelationConfigurationException;
@@ -52,7 +52,6 @@ use TYPO3\CMS\Extbase\Persistence\Generic\Qom\UpperCaseInterface;
 use TYPO3\CMS\Extbase\Persistence\Generic\QuerySettingsInterface;
 use TYPO3\CMS\Extbase\Persistence\Generic\Storage\Exception\BadConstraintException;
 use TYPO3\CMS\Extbase\Persistence\QueryInterface;
-use TYPO3\CMS\Extbase\Service\EnvironmentService;
 
 /**
  * QueryParser, converting the qom to string representation
@@ -60,10 +59,7 @@ use TYPO3\CMS\Extbase\Service\EnvironmentService;
  */
 class Typo3DbQueryParser
 {
-    /**
-     * @var DataMapper
-     */
-    protected $dataMapper;
+    protected DataMapper $dataMapper;
 
     /**
      * The TYPO3 page repository. Used for language and workspace overlay
@@ -71,16 +67,6 @@ class Typo3DbQueryParser
      * @var PageRepository
      */
     protected $pageRepository;
-
-    /**
-     * @var EnvironmentService
-     */
-    protected $environmentService;
-
-    /**
-     * @var ConfigurationManagerInterface
-     */
-    protected $configurationManager;
 
     /**
      * Instance of the Doctrine query builder
@@ -124,41 +110,9 @@ class Typo3DbQueryParser
      */
     protected $suggestDistinctQuery = false;
 
-    /**
-     * @var ObjectManagerInterface
-     */
-    protected $objectManager;
-
-    /**
-     * @param ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
+    public function __construct(DataMapper $dataMapper)
     {
-        $this->objectManager = $objectManager;
-    }
-
-    /**
-     * Object initialization called when object is created with ObjectManager, after constructor
-     */
-    public function initializeObject()
-    {
-        $this->dataMapper = $this->objectManager->get(DataMapper::class);
-    }
-
-    /**
-     * @param EnvironmentService $environmentService
-     */
-    public function injectEnvironmentService(EnvironmentService $environmentService)
-    {
-        $this->environmentService = $environmentService;
-    }
-
-    /**
-     * @param ConfigurationManagerInterface $configurationManager
-     */
-    public function injectConfigurationManager(ConfigurationManagerInterface $configurationManager)
-    {
-        $this->configurationManager = $configurationManager;
+        $this->dataMapper = $dataMapper;
     }
 
     /**
@@ -299,7 +253,7 @@ class Typo3DbQueryParser
                 $className = $source->getNodeTypeName();
                 $tableName = $this->dataMapper->convertClassNameToTableName($className);
                 $fullPropertyPath = '';
-                while (strpos($propertyName, '.') !== false) {
+                while (str_contains($propertyName, '.')) {
                     $this->addUnionStatement($className, $tableName, $propertyName, $fullPropertyPath);
                 }
             } elseif ($source instanceof JoinInterface) {
@@ -375,7 +329,7 @@ class Typo3DbQueryParser
             $operand1 = $comparison->getOperand1();
             $propertyName = $operand1->getPropertyName();
             $fullPropertyPath = '';
-            while (strpos($propertyName, '.') !== false) {
+            while (str_contains($propertyName, '.')) {
                 $this->addUnionStatement($className, $tableName, $propertyName, $fullPropertyPath);
             }
             $columnName = $this->dataMapper->convertPropertyNameToColumnName($propertyName, $className);
@@ -387,14 +341,14 @@ class Typo3DbQueryParser
                 $relationTableName = (string)$columnMap->getRelationTableName();
                 $queryBuilderForSubselect = $this->queryBuilder->getConnection()->createQueryBuilder();
                 $queryBuilderForSubselect
-                        ->select($columnMap->getParentKeyFieldName())
-                        ->from($relationTableName)
-                        ->where(
-                            $queryBuilderForSubselect->expr()->eq(
-                                $columnMap->getChildKeyFieldName(),
-                                $this->queryBuilder->createNamedParameter($value)
-                            )
-                        );
+                    ->select($columnMap->getParentKeyFieldName())
+                    ->from($relationTableName)
+                    ->where(
+                        $queryBuilderForSubselect->expr()->eq(
+                            $columnMap->getChildKeyFieldName(),
+                            $this->queryBuilder->createNamedParameter($value)
+                        )
+                    );
                 $additionalWhereForMatchFields = $this->getAdditionalMatchFieldsStatement($queryBuilderForSubselect->expr(), $columnMap, $relationTableName, $relationTableName);
                 if ($additionalWhereForMatchFields) {
                     $queryBuilderForSubselect->andWhere($additionalWhereForMatchFields);
@@ -414,14 +368,14 @@ class Typo3DbQueryParser
                     // Build the SQL statement of the subselect
                     $queryBuilderForSubselect = $this->queryBuilder->getConnection()->createQueryBuilder();
                     $queryBuilderForSubselect
-                            ->select($parentKeyFieldName)
-                            ->from($childTableName)
-                            ->where(
-                                $queryBuilderForSubselect->expr()->eq(
-                                    'uid',
-                                    (int)$value
-                                )
-                            );
+                        ->select($parentKeyFieldName)
+                        ->from($childTableName)
+                        ->where(
+                            $queryBuilderForSubselect->expr()->eq(
+                                'uid',
+                                (int)$value
+                            )
+                        );
 
                     // Add it to the main query
                     return $this->queryBuilder->expr()->eq(
@@ -452,7 +406,6 @@ class Typo3DbQueryParser
     {
         $value = $comparison->getOperand2();
         $fieldName = $this->parseOperand($comparison->getOperand1(), $source);
-        $expr = null;
         $exprBuilder = $this->queryBuilder->expr();
         switch ($comparison->getOperator()) {
             case QueryInterface::OPERATOR_IN:
@@ -513,7 +466,7 @@ class Typo3DbQueryParser
                 $expr = $exprBuilder->comparison($fieldName, $exprBuilder::GTE, $placeHolder);
                 break;
             case QueryInterface::OPERATOR_LIKE:
-                $placeHolder = $this->createTypedNamedParameter($value, \PDO::PARAM_STR);
+                $placeHolder = $this->createTypedNamedParameter($value, Connection::PARAM_STR);
                 $expr = $exprBuilder->comparison($fieldName, 'LIKE', $placeHolder);
                 break;
             default:
@@ -538,9 +491,9 @@ class Typo3DbQueryParser
         $parameterType = gettype($value);
         switch ($parameterType) {
             case 'integer':
-                return \PDO::PARAM_INT;
+                return Connection::PARAM_INT;
             case 'string':
-                return \PDO::PARAM_STR;
+                return Connection::PARAM_STR;
             default:
                 throw new \InvalidArgumentException(
                     'Unsupported parameter type encountered. Expected integer or string, ' . $parameterType . ' given.',
@@ -559,7 +512,7 @@ class Typo3DbQueryParser
      * @return string The placeholder string to be used in the query
      * @see \TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapper::getPlainValue()
      */
-    protected function createTypedNamedParameter($value, int $forceType = null): string
+    protected function createTypedNamedParameter($value, ?int $forceType = null): string
     {
         if ($value instanceof AbstractDomainObject
             && $value->_hasProperty('_localizedUid')
@@ -595,7 +548,7 @@ class Typo3DbQueryParser
                 $className = $source->getNodeTypeName();
                 $tableName = $this->dataMapper->convertClassNameToTableName($className);
                 $fullPropertyPath = '';
-                while (strpos($propertyName, '.') !== false) {
+                while (str_contains($propertyName, '.')) {
                     $this->addUnionStatement($className, $tableName, $propertyName, $fullPropertyPath);
                 }
             } elseif ($source instanceof JoinInterface) {
@@ -706,8 +659,9 @@ class Typo3DbQueryParser
             if (!empty($pageIdStatement)) {
                 $whereClause[] = $pageIdStatement;
             }
-        } elseif (!empty($GLOBALS['TCA'][$tableName]['ctrl']['versioningWS'])) {
-            // Always prevent workspace records from being returned
+        }
+        if (!empty($GLOBALS['TCA'][$tableName]['ctrl']['versioningWS'])) {
+            // Always prevent workspace records from being returned (except for newly created records)
             $whereClause[] = $this->queryBuilder->expr()->eq($tableAlias . '.t3ver_oid', 0);
         }
 
@@ -724,21 +678,24 @@ class Typo3DbQueryParser
      */
     protected function getVisibilityConstraintStatement(QuerySettingsInterface $querySettings, $tableName, $tableAlias)
     {
-        $statement = '';
-        if (is_array($GLOBALS['TCA'][$tableName]['ctrl'] ?? null)) {
-            $ignoreEnableFields = $querySettings->getIgnoreEnableFields();
-            $enableFieldsToBeIgnored = $querySettings->getEnableFieldsToBeIgnored();
-            $includeDeleted = $querySettings->getIncludeDeleted();
-            if ($this->environmentService->isEnvironmentInFrontendMode()) {
-                $statement .= $this->getFrontendConstraintStatement($tableName, $ignoreEnableFields, $enableFieldsToBeIgnored, $includeDeleted);
-            } else {
-                // TYPO3_MODE === 'BE'
-                $statement .= $this->getBackendConstraintStatement($tableName, $ignoreEnableFields, $includeDeleted);
-            }
-            if (!empty($statement)) {
-                $statement = $this->replaceTableNameWithAlias($statement, $tableName, $tableAlias);
-                $statement = strtolower(substr($statement, 1, 3)) === 'and' ? substr($statement, 5) : $statement;
-            }
+        if (!is_array($GLOBALS['TCA'][$tableName]['ctrl'] ?? null)) {
+            return '';
+        }
+
+        $ignoreEnableFields = $querySettings->getIgnoreEnableFields();
+        $enableFieldsToBeIgnored = $querySettings->getEnableFieldsToBeIgnored();
+        $includeDeleted = $querySettings->getIncludeDeleted();
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
+        ) {
+            $statement = $this->getFrontendConstraintStatement($tableName, $ignoreEnableFields, $enableFieldsToBeIgnored, $includeDeleted);
+        } else {
+            // applicationType backend
+            $statement = $this->getBackendConstraintStatement($tableName, $ignoreEnableFields, $includeDeleted);
+        }
+        if (!empty($statement)) {
+            $statement = $this->replaceTableNameWithAlias($statement, $tableName, $tableAlias);
+            $statement = strtolower(substr($statement, 1, 3)) === 'and' ? substr($statement, 5) : $statement;
         }
         return $statement;
     }
@@ -753,19 +710,19 @@ class Typo3DbQueryParser
      * @return string
      * @throws InconsistentQuerySettingsException
      */
-    protected function getFrontendConstraintStatement($tableName, $ignoreEnableFields, array $enableFieldsToBeIgnored = [], $includeDeleted)
+    protected function getFrontendConstraintStatement($tableName, $ignoreEnableFields, array $enableFieldsToBeIgnored, $includeDeleted)
     {
         $statement = '';
         if ($ignoreEnableFields && !$includeDeleted) {
             if (!empty($enableFieldsToBeIgnored)) {
                 // array_combine() is necessary because of the way \TYPO3\CMS\Core\Domain\Repository\PageRepository::enableFields() is implemented
-                $statement .= $this->getPageRepository()->enableFields($tableName, -1, array_combine($enableFieldsToBeIgnored, $enableFieldsToBeIgnored), true);
+                $statement .= $this->getPageRepository()->enableFields($tableName, -1, array_combine($enableFieldsToBeIgnored, $enableFieldsToBeIgnored));
             } elseif (!empty($GLOBALS['TCA'][$tableName]['ctrl']['delete'])) {
                 $statement .= ' AND ' . $tableName . '.' . $GLOBALS['TCA'][$tableName]['ctrl']['delete'] . '=0';
             }
         } elseif (!$ignoreEnableFields && !$includeDeleted) {
             $statement .= $this->getPageRepository()->enableFields($tableName);
-        } elseif (!$ignoreEnableFields && $includeDeleted) {
+        } elseif (!$ignoreEnableFields) {
             throw new InconsistentQuerySettingsException('Query setting "ignoreEnableFields=FALSE" can not be used together with "includeDeleted=TRUE" in frontend context.', 1460975922);
         }
         return $statement;
@@ -890,17 +847,17 @@ class Typo3DbQueryParser
      */
     protected function getPageIdStatement($tableName, $tableAlias, array $storagePageIds)
     {
-        if (!is_array($GLOBALS['TCA'][$tableName]['ctrl'])) {
+        if (!is_array($GLOBALS['TCA'][$tableName]['ctrl'] ?? null)) {
             return '';
         }
 
-        $rootLevel = (int)$GLOBALS['TCA'][$tableName]['ctrl']['rootLevel'];
+        $rootLevel = (int)($GLOBALS['TCA'][$tableName]['ctrl']['rootLevel'] ?? 0);
         switch ($rootLevel) {
             // Only in pid 0
             case 1:
                 $storagePageIds = [0];
                 break;
-            // Pid 0 and pagetree
+                // Pid 0 and pagetree
             case -1:
                 if (empty($storagePageIds)) {
                     $storagePageIds = [0];
@@ -908,13 +865,13 @@ class Typo3DbQueryParser
                     $storagePageIds[] = 0;
                 }
                 break;
-            // Only pagetree or not set
+                // Only pagetree or not set
             case 0:
                 if (empty($storagePageIds)) {
                     throw new InconsistentQuerySettingsException('Missing storage page ids.', 1365779762);
                 }
                 break;
-            // Invalid configuration
+                // Invalid configuration
             default:
                 return '';
         }
@@ -1041,40 +998,41 @@ class Typo3DbQueryParser
         if ($columnMap->getTypeOfRelation() === ColumnMap::RELATION_HAS_ONE) {
             if (isset($parentKeyFieldName)) {
                 // @todo: no test for this part yet
-                $joinConditionExpression = $this->queryBuilder->expr()->eq(
+                $basicJoinCondition = $this->queryBuilder->expr()->eq(
                     $tableName . '.uid',
                     $this->queryBuilder->quoteIdentifier($childTableAlias . '.' . $parentKeyFieldName)
                 );
             } else {
-                $joinConditionExpression = $this->queryBuilder->expr()->eq(
+                $basicJoinCondition = $this->queryBuilder->expr()->eq(
                     $tableName . '.' . $columnName,
                     $this->queryBuilder->quoteIdentifier($childTableAlias . '.uid')
                 );
             }
-            $this->queryBuilder->leftJoin($tableName, $childTableName, $childTableAlias, $joinConditionExpression);
-            $this->unionTableAliasCache[] = $childTableAlias;
-            $this->queryBuilder->andWhere(
+            $joinConditionExpression = $this->queryBuilder->expr()->and(
+                $basicJoinCondition,
                 $this->getAdditionalMatchFieldsStatement($this->queryBuilder->expr(), $columnMap, $childTableAlias, $realTableName)
             );
+            $this->queryBuilder->leftJoin($tableName, $childTableName, $childTableAlias, (string)$joinConditionExpression);
+            $this->unionTableAliasCache[] = $childTableAlias;
         } elseif ($columnMap->getTypeOfRelation() === ColumnMap::RELATION_HAS_MANY) {
-            // @todo: no tests for this part yet
             if (isset($parentKeyFieldName)) {
-                $joinConditionExpression = $this->queryBuilder->expr()->eq(
+                $basicJoinCondition = $this->queryBuilder->expr()->eq(
                     $tableName . '.uid',
                     $this->queryBuilder->quoteIdentifier($childTableAlias . '.' . $parentKeyFieldName)
                 );
             } else {
-                $joinConditionExpression = $this->queryBuilder->expr()->inSet(
+                $basicJoinCondition = $this->queryBuilder->expr()->inSet(
                     $tableName . '.' . $columnName,
                     $this->queryBuilder->quoteIdentifier($childTableAlias . '.uid'),
                     true
                 );
             }
-            $this->queryBuilder->leftJoin($tableName, $childTableName, $childTableAlias, $joinConditionExpression);
-            $this->unionTableAliasCache[] = $childTableAlias;
-            $this->queryBuilder->andWhere(
+            $joinConditionExpression = $this->queryBuilder->expr()->and(
+                $basicJoinCondition,
                 $this->getAdditionalMatchFieldsStatement($this->queryBuilder->expr(), $columnMap, $childTableAlias, $realTableName)
             );
+            $this->queryBuilder->leftJoin($tableName, $childTableName, $childTableAlias, (string)$joinConditionExpression);
+            $this->unionTableAliasCache[] = $childTableAlias;
             $this->suggestDistinctQuery = true;
         } elseif ($columnMap->getTypeOfRelation() === ColumnMap::RELATION_HAS_AND_BELONGS_TO_MANY) {
             $relationTableName = (string)$columnMap->getRelationTableName();
@@ -1117,7 +1075,6 @@ class Typo3DbQueryParser
     protected function replaceTableNameWithAlias($statement, $tableName, $tableAlias)
     {
         if ($tableAlias !== $tableName) {
-            /** @var Connection $connection */
             $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($tableName);
             $quotedTableName = $connection->quoteIdentifier($tableName);
             $quotedTableAlias = $connection->quoteIdentifier($tableAlias);

@@ -47,7 +47,10 @@ class ProductionExceptionHandler extends AbstractExceptionHandler
      */
     public function __construct()
     {
-        set_exception_handler([$this, 'handleException']);
+        $callable = [$this, 'handleException'];
+        if (is_callable($callable)) {
+            set_exception_handler($callable);
+        }
     }
 
     /**
@@ -63,7 +66,8 @@ class ProductionExceptionHandler extends AbstractExceptionHandler
             $this->getTitle($exception),
             $this->getMessage($exception),
             AbstractMessage::ERROR,
-            $this->discloseExceptionInformation($exception) ? $exception->getCode() : 0
+            $this->discloseExceptionInformation($exception) ? $exception->getCode() : 0,
+            503
         );
     }
 
@@ -103,8 +107,9 @@ class ProductionExceptionHandler extends AbstractExceptionHandler
             return true;
         }
         // Only show errors if a BE user is authenticated
-        if ($GLOBALS['BE_USER'] instanceof BackendUserAuthentication) {
-            return $GLOBALS['BE_USER']->user['uid'] > 0;
+        $backendUser = $this->getBackendUser();
+        if ($backendUser instanceof BackendUserAuthentication) {
+            return ($backendUser->user['uid'] ?? 0) > 0;
         }
         return false;
     }

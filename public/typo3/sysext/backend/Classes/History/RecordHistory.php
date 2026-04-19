@@ -17,8 +17,7 @@ namespace TYPO3\CMS\Backend\History;
 
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
-use TYPO3\CMS\Core\Compatibility\PublicMethodDeprecationTrait;
-use TYPO3\CMS\Core\Compatibility\PublicPropertyDeprecationTrait;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\DataHandling\History\RecordHistoryStore;
@@ -26,30 +25,11 @@ use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
- * Class for fetching the history entries of a record (and if it is a page, its subelements
+ * Class for fetching the history entries of a record (and if it is a page, its sub elements
  * as well)
  */
 class RecordHistory
 {
-    use PublicMethodDeprecationTrait;
-    use PublicPropertyDeprecationTrait;
-
-    /**
-     * @var string[]
-     */
-    private $deprecatedPublicMethods = [
-        'getHistoryEntry' => 'Using RecordHistory::getHistoryEntry() is deprecated and will not be possible anymore in TYPO3 v11.0.',
-        'getHistoryData' => 'Using RecordHistory::getHistoryData() is deprecated and will not be possible anymore in TYPO3 v11.0.',
-    ];
-
-    /**
-     * @var string[]
-     */
-    private $deprecatedPublicProperties = [
-        'changeLog' => 'Using changeLog is deprecated and will not be possible anymore in TYPO3 v11.0. Use getChangeLog() instead.',
-        'lastHistoryEntry' => 'Using lastHistoryEntry is deprecated and will not be possible anymore in TYPO3 v11.0. Use getLastHistoryEntryNumber() instead.',
-    ];
-
     /**
      * Maximum number of sys_history steps to show.
      *
@@ -79,11 +59,6 @@ class RecordHistory
     protected $lastHistoryEntry = 0;
 
     /**
-     * @var array
-     */
-    protected $changeLog = [];
-
-    /**
      * Internal cache
      * @var array
      */
@@ -103,19 +78,8 @@ class RecordHistory
      */
     public function __construct($element = '', $rollbackFields = '')
     {
-        $this->element = $this->sanitizeElementValue($element);
-        $this->rollbackFields = $this->sanitizeRollbackFieldsValue($rollbackFields);
-    }
-
-    /**
-     * If a specific history entry is selected, then the relevant element is resolved for that.
-     *
-     * @param int $lastHistoryEntryNumber
-     * @deprecated since TYPO3 v10.1, will be removed in TYPO3 v11.0, use setLastHistoryEntryNumber() instead.
-     */
-    public function setLastHistoryEntry(int $lastHistoryEntryNumber): void
-    {
-        $this->setLastHistoryEntryNumber($lastHistoryEntryNumber);
+        $this->element = $this->sanitizeElementValue((string)$element);
+        $this->rollbackFields = $this->sanitizeRollbackFieldsValue((string)$rollbackFields);
     }
 
     /**
@@ -157,18 +121,7 @@ class RecordHistory
     }
 
     /**
-     * Creates change log including sub-elements, filling $this->changeLog
-     * @deprecated since TYPO3 v10.1, will be removed in TYPO3 v11.0, use getChangeLog() instead.
-     */
-    public function createChangeLog(): void
-    {
-        $this->changeLog = $this->getChangeLog();
-    }
-
-    /**
      * Creates change log including sub-elements
-     * @noinspection GetSetMethodCorrectnessInspection
-     * @TODO: In v11 remove the property $this->changeLog and the @noinspection above
      */
     public function getChangeLog(): array
     {
@@ -177,27 +130,6 @@ class RecordHistory
             return $this->getHistoryData($table, (int)$recordUid, $this->showSubElements, $this->lastHistoryEntry);
         }
         return [];
-    }
-
-    /**
-     * Whether rollback mode is on
-     * @return bool
-     * @deprecated since TYPO3 v10.1, will be removed in TYPO3 v11.0.
-     */
-    public function shouldPerformRollback(): bool
-    {
-        return !empty($this->rollbackFields);
-    }
-
-    /**
-     * An array (0 = tablename, 1 = uid) or false if no element is set
-     *
-     * @return array|bool
-     * @deprecated since TYPO3 v10.1, will be removed in TYPO3 v11.0. Use getElementInformation() instead.
-     */
-    public function getElementData()
-    {
-        return !empty($this->element) ? explode(':', $this->element) : false;
     }
 
     /**
@@ -217,36 +149,11 @@ class RecordHistory
         return (string)$this->element;
     }
 
-    /**
-     * Perform rollback via DataHandler
-     * @deprecated since TYPO3 v10.1, will be removed in TYPO3 v11.0, use RecordHistoryRollback::performRollback() instead.
-     */
-    public function performRollback(): void
-    {
-        if (!$this->shouldPerformRollback()) {
-            return;
-        }
-        GeneralUtility::makeInstance(RecordHistoryRollback::class)
-            ->performRollback($this->rollbackFields, $this->getDiff($this->getChangeLog()));
-        $this->legacyUpdates();
-    }
-
     /*******************************
      *
      * build up history
      *
      *******************************/
-
-    /**
-     * Creates a diff between the current version of the records and the selected version
-     *
-     * @return array Diff for many elements
-     * @deprecated since TYPO3 v10.1, will be removed in TYPO3 v11.0, use getDiff() instead.
-     */
-    public function createMultipleDiff(): array
-    {
-        return $this->getDiff($this->changeLog);
-    }
 
     /**
      * Creates a diff between the current version of the records and the selected version
@@ -264,10 +171,10 @@ class RecordHistory
             $field = $value['tablename'] . ':' . $value['recuid'];
             // inserts / deletes
             if ((int)$value['actiontype'] !== RecordHistoryStore::ACTION_MODIFY) {
-                if (!$insertsDeletes[$field]) {
+                if (!isset($insertsDeletes[$field])) {
                     $insertsDeletes[$field] = 0;
                 }
-                $value['action'] === 'insert' ? $insertsDeletes[$field]++ : $insertsDeletes[$field]--;
+                ($value['action'] ?? '') === 'insert' ? $insertsDeletes[$field]++ : $insertsDeletes[$field]--;
                 // unset not needed fields
                 if ($insertsDeletes[$field] === 0) {
                     unset($insertsDeletes[$field]);
@@ -293,7 +200,7 @@ class RecordHistory
         return [
             'newData' => $newArr,
             'oldData' => $differences,
-            'insertsDeletes' => $insertsDeletes
+            'insertsDeletes' => $insertsDeletes,
         ];
     }
 
@@ -303,10 +210,10 @@ class RecordHistory
      * @param string $table
      * @param int $uid
      * @param bool $includeSubEntries
-     * @param int $lastHistoryEntry the highest entry to be evaluated
+     * @param int|null $lastHistoryEntry the highest entry to be evaluated
      * @return array
      */
-    protected function getHistoryData(string $table, int $uid, bool $includeSubEntries = null, int $lastHistoryEntry = null): array
+    protected function getHistoryData(string $table, int $uid, ?bool $includeSubEntries = null, ?int $lastHistoryEntry = null): array
     {
         $historyDataForRecord = $this->getHistoryDataForRecord($table, $uid, $lastHistoryEntry);
         // get history of tables of this page and merge it into changelog
@@ -316,21 +223,17 @@ class RecordHistory
                 $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($tablename);
                 $queryBuilder->getRestrictions()->removeAll();
 
-                $rows = $queryBuilder
+                $result = $queryBuilder
                     ->select('uid')
                     ->from($tablename)
                     ->where(
                         $queryBuilder->expr()->eq(
                             'pid',
-                            $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                         )
                     )
-                    ->execute();
-                $rowCount = (int)$queryBuilder->count('uid')->execute()->fetchColumn(0);
-                if ($rowCount === 0) {
-                    continue;
-                }
-                foreach ($rows as $row) {
+                    ->executeQuery();
+                while ($row = $result->fetchAssociative()) {
                     // if there is history data available, merge it into changelog
                     $newChangeLog = $this->getHistoryDataForRecord($tablename, $row['uid'], $lastHistoryEntry);
                     if (is_array($newChangeLog) && !empty($newChangeLog)) {
@@ -358,11 +261,11 @@ class RecordHistory
      *
      * @param string $table DB table name
      * @param int $uid UID of record
-     * @param int $lastHistoryEntry the highest entry to be fetched
+     * @param int|null $lastHistoryEntry the highest entry to be fetched
      * @return array Array of history data of the record
      * @internal
      */
-    public function getHistoryDataForRecord(string $table, int $uid, int $lastHistoryEntry = null): array
+    public function getHistoryDataForRecord(string $table, int $uid, ?int $lastHistoryEntry = null): array
     {
         if (empty($GLOBALS['TCA'][$table]) || !$this->hasTableAccess($table) || !$this->hasPageAccess($table, $uid)) {
             return [];
@@ -406,9 +309,9 @@ class RecordHistory
         $record = $queryBuilder
             ->select('uid', 'tablename', 'recuid')
             ->from('sys_history')
-            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($lastHistoryEntry, \PDO::PARAM_INT)))
-            ->execute()
-            ->fetch();
+            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($lastHistoryEntry, Connection::PARAM_INT)))
+            ->executeQuery()
+            ->fetchAssociative();
 
         if (empty($record)) {
             return [];
@@ -424,26 +327,38 @@ class RecordHistory
      * @param string $table
      * @param int $uid
      * @param int $limit
-     * @param int $minimumUid
+     * @param int|null $minimumUid
      * @return array
      */
-    public function findEventsForRecord(string $table, int $uid, int $limit = 0, int $minimumUid = null): array
+    public function findEventsForRecord(string $table, int $uid, int $limit = 0, ?int $minimumUid = null): array
     {
+        $backendUser = $this->getBackendUser();
         $queryBuilder = $this->getQueryBuilder();
         $queryBuilder
             ->select('*')
             ->from('sys_history')
             ->where(
-                $queryBuilder->expr()->eq('tablename', $queryBuilder->createNamedParameter($table, \PDO::PARAM_STR)),
-                $queryBuilder->expr()->eq('recuid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('tablename', $queryBuilder->createNamedParameter($table, Connection::PARAM_STR)),
+                $queryBuilder->expr()->eq('recuid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT))
             );
-
+        if ($backendUser->workspace === 0) {
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->eq('workspace', 0)
+            );
+        } else {
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->orX(
+                    $queryBuilder->expr()->eq('workspace', 0),
+                    $queryBuilder->expr()->eq('workspace', $queryBuilder->createNamedParameter($backendUser->workspace, Connection::PARAM_INT))
+                )
+            );
+        }
         if ($limit) {
             $queryBuilder->setMaxResults($limit);
         }
 
         if ($minimumUid) {
-            $queryBuilder->andWhere($queryBuilder->expr()->gte('uid', $queryBuilder->createNamedParameter($minimumUid, \PDO::PARAM_INT)));
+            $queryBuilder->andWhere($queryBuilder->expr()->gte('uid', $queryBuilder->createNamedParameter($minimumUid, Connection::PARAM_INT)));
         }
 
         return $this->prepareEventDataFromQueryBuilder($queryBuilder);
@@ -455,7 +370,7 @@ class RecordHistory
         $queryBuilder
             ->select('*')
             ->from('sys_history')
-            ->where($queryBuilder->expr()->eq('correlation_id', $queryBuilder->createNamedParameter($correlationId, \PDO::PARAM_STR)));
+            ->where($queryBuilder->expr()->eq('correlation_id', $queryBuilder->createNamedParameter($correlationId, Connection::PARAM_STR)));
 
         return $this->prepareEventDataFromQueryBuilder($queryBuilder);
     }
@@ -463,8 +378,8 @@ class RecordHistory
     protected function prepareEventDataFromQueryBuilder(QueryBuilder $queryBuilder): array
     {
         $events = [];
-        $result = $queryBuilder->orderBy('tstamp', 'DESC')->execute();
-        while ($row = $result->fetch()) {
+        $result = $queryBuilder->orderBy('tstamp', 'DESC')->executeQuery();
+        while ($row = $result->fetchAssociative()) {
             $identifier = (int)$row['uid'];
             $actionType = (int)$row['actiontype'];
             if ($actionType === RecordHistoryStore::ACTION_ADD || $actionType === RecordHistoryStore::ACTION_UNDELETE) {
@@ -472,6 +387,10 @@ class RecordHistory
             }
             if ($actionType === RecordHistoryStore::ACTION_DELETE) {
                 $row['action'] = 'delete';
+            }
+            if ($row['history_data'] === null) {
+                $events[$identifier] = $row;
+                continue;
             }
             if (strpos($row['history_data'], 'a') === 0) {
                 // legacy code
@@ -507,10 +426,10 @@ class RecordHistory
             $pageId = $uid;
         } else {
             $record = BackendUtility::getRecord($table, $uid, '*', '', false);
-            $pageId = $record['pid'];
+            $pageId = ($record['pid'] ?? 0);
         }
 
-        if ($pageId === 0 && $GLOBALS['TCA'][$table]['ctrl']['security']['ignoreRootLevelRestriction'] ?? false) {
+        if ($pageId === 0 && ($GLOBALS['TCA'][$table]['ctrl']['security']['ignoreRootLevelRestriction'] ?? false)) {
             return true;
         }
 
@@ -520,7 +439,7 @@ class RecordHistory
                 $deletedField = $GLOBALS['TCA']['pages']['ctrl']['delete'];
                 $fields = 'pid,' . $deletedField;
                 $pageRecord = BackendUtility::getRecord('pages', $pageId, $fields, '', false);
-                $isDeletedPage = (bool)$pageRecord[$deletedField];
+                $isDeletedPage = (bool)($pageRecord[$deletedField] ?? false);
             }
             if ($isDeletedPage) {
                 // The page is deleted, so we fake its uid to be the one of the parent page.
@@ -549,7 +468,7 @@ class RecordHistory
      * @param string $value the value of the element value
      * @return string
      */
-    protected function sanitizeElementValue($value): string
+    protected function sanitizeElementValue(string $value): string
     {
         if ($value !== '' && !preg_match('#^[a-z\d_.]+:[\d]+$#i', $value)) {
             return '';
@@ -563,7 +482,7 @@ class RecordHistory
      * @param string $value
      * @return string
      */
-    protected function sanitizeRollbackFieldsValue($value): string
+    protected function sanitizeRollbackFieldsValue(string $value): string
     {
         if ($value !== '' && !preg_match('#^[a-z\d_.]+(:[\d]+(:[a-z\d_.]+)?)?$#i', $value)) {
             return '';
@@ -601,15 +520,5 @@ class RecordHistory
                 $this->element = $elementData['tablename'] . ':' . $elementData['recuid'];
             }
         }
-    }
-
-    /**
-     * @internal
-     * @TODO: In v11 remove this function, this only exists for legacy reasons
-     */
-    public function legacyUpdates(): void
-    {
-        $this->lastHistoryEntry = false;
-        $this->changeLog = $this->getChangeLog();
     }
 }

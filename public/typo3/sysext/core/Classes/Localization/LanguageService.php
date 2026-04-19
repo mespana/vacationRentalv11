@@ -16,11 +16,11 @@
 namespace TYPO3\CMS\Core\Localization;
 
 use TYPO3\CMS\Core\Authentication\AbstractUserAuthentication;
-use TYPO3\CMS\Core\Compatibility\PublicMethodDeprecationTrait;
-use TYPO3\CMS\Core\Compatibility\PublicPropertyDeprecationTrait;
+use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
 use TYPO3\CMS\Core\Site\Entity\SiteLanguage;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Utility\PathUtility;
 
 /**
  * Main API to fetch labels from XLF (label files) based on the current system
@@ -37,25 +37,9 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  * As TYPO3 internally does not match the proper ISO locale standard, the "locale" here
  * is actually a list of supported language keys, (see Locales class), whereas "english"
  * has the language key "default".
- *
- * For detailed information about how localization is handled,
- * please refer to the 'Inside TYPO3' document which describes this.
  */
 class LanguageService
 {
-    use PublicPropertyDeprecationTrait;
-    use PublicMethodDeprecationTrait;
-
-    protected $deprecatedPublicProperties = [
-        'LL_files_cache' => 'The runtime cache variable is only used for internal purposes, and should never be accessed from the outside. Accessing this property will stop working in TYPO3 v11.0.',
-        'LL_labels_cache' => 'The runtime cache variable is only used for internal purposes, and should never be accessed from the outside. Accessing this property will stop working in TYPO3 v11.0.'
-    ];
-
-    protected $deprecatedPublicMethods = [
-        'debugLL' => 'Should never be called directly. use the "debugKey" to actually access the method.',
-        'getLLL' => 'Use "getLL()" or "sL()" instead as API methods.',
-    ];
-
     /**
      * This is set to the language that is currently running for the user
      *
@@ -71,20 +55,6 @@ class LanguageService
     public $debugKey = false;
 
     /**
-     * Internal cache for read LL-files
-     *
-     * @var array
-     */
-    protected $LL_files_cache = [];
-
-    /**
-     * Internal cache for ll-labels (filled as labels are requested)
-     *
-     * @var array
-     */
-    protected $LL_labels_cache = [];
-
-    /**
      * List of language dependencies for actual language. This is used for local variants of a language
      * that depend on their "main" language, like Brazilian Portuguese or Canadian French.
      *
@@ -93,41 +63,28 @@ class LanguageService
     protected $languageDependencies = [];
 
     /**
-     * An internal cache for storing loaded files, see readLLfile()
-     *
-     * @var array
-     */
-    protected $languageFileCache = [];
-
-    /**
      * @var string[][]
      */
     protected $labels = [];
 
-    /**
-     * @var Locales
-     */
-    protected $locales;
-
-    /**
-     * @var LocalizationFactory
-     */
-    protected $localizationFactory;
+    protected Locales $locales;
+    protected LocalizationFactory $localizationFactory;
+    protected FrontendInterface $runtimeCache;
 
     /**
      * @internal use one of the factory methods instead
      */
-    public function __construct(Locales $locales, LocalizationFactory $localizationFactory)
+    public function __construct(Locales $locales, LocalizationFactory $localizationFactory, FrontendInterface $runtimeCache)
     {
         $this->locales = $locales;
         $this->localizationFactory = $localizationFactory;
+        $this->runtimeCache = $runtimeCache;
         $this->debugKey = (bool)$GLOBALS['TYPO3_CONF_VARS']['BE']['languageDebug'];
     }
 
     /**
      * Initializes the language to fetch XLF labels for.
-     * $languageService = \TYPO3\CMS\Core\Utility\GeneralUtility::makeInstance(\TYPO3\CMS\Core\Localization\LanguageService::class);
-     * $languageService->init($GLOBALS['BE_USER']->uc['lang']);
+     * $languageService = GeneralUtility::makeInstance(LanguageServiceFactory::class)->createFromUserPreferences($GLOBALS['BE_USER']);
      *
      * @throws \RuntimeException
      * @param string $languageKey The language key (two character string from backend users profile)
@@ -167,7 +124,7 @@ class LanguageService
      */
     public function getLL($index)
     {
-        return $this->getLLL($index, !empty($GLOBALS['LOCAL_LANG']) ? $GLOBALS['LOCAL_LANG'] : $this->labels);
+        return $this->getLLL($index, $this->labels);
     }
 
     /**
@@ -205,33 +162,35 @@ class LanguageService
      * @param string $input Label key/reference
      * @return string
      */
-    public function sL($input)
+    public function sL($input): string
     {
-        $identifier = $input . '_' . (int)$this->debugKey;
-        if (isset($this->LL_labels_cache[$this->lang][$identifier])) {
-            return $this->LL_labels_cache[$this->lang][$identifier];
+        $input = (string)$input;
+        // early return for empty input to avoid cache and language file reading on first hit.
+        if ($input === '') {
+            return $input;
+        }
+        $cacheIdentifier = 'labels_' . $this->lang . '_' . md5($input . '_' . (int)$this->debugKey);
+        $cacheEntry = $this->runtimeCache->get($cacheIdentifier);
+        if ($cacheEntry !== false) {
+            return $cacheEntry;
         }
         if (strpos(trim($input), 'LLL:') === 0) {
             $restStr = substr(trim($input), 4);
             $extPrfx = '';
             // ll-file referred to is found in an extension.
-            if (strpos(trim($restStr), 'EXT:') === 0) {
+            if (PathUtility::isExtensionPath(trim($restStr))) {
                 $restStr = substr(trim($restStr), 4);
                 $extPrfx = 'EXT:';
             }
             $parts = explode(':', trim($restStr));
             $parts[0] = $extPrfx . $parts[0];
-            // Getting data if not cached
-            if (!isset($this->LL_files_cache[$parts[0]])) {
-                $this->LL_files_cache[$parts[0]] = $this->readLLfile($parts[0]);
-            }
-            $output = $this->getLLL($parts[1], $this->LL_files_cache[$parts[0]]);
+            $output = $this->getLLL($parts[1] ?? '', $this->readLLfile($parts[0]));
         } else {
             // Use a constant non-localizable label
             $output = $input;
         }
         $output .= $this->debugLL($input);
-        $this->LL_labels_cache[$this->lang][$identifier] = $output;
+        $this->runtimeCache->set($cacheIdentifier, $output);
         return $output;
     }
 
@@ -247,7 +206,9 @@ class LanguageService
     {
         // First the 'table' cannot already be loaded in [columns]
         // and secondly there must be a references to locallang files available in [refs]
-        if (is_array($GLOBALS['TCA_DESCR'][$table]) && !isset($GLOBALS['TCA_DESCR'][$table]['columns']) && is_array($GLOBALS['TCA_DESCR'][$table]['refs'])) {
+        if (is_array($GLOBALS['TCA_DESCR'][$table] ?? null)
+            && !isset($GLOBALS['TCA_DESCR'][$table]['columns'])
+            && is_array($GLOBALS['TCA_DESCR'][$table]['refs'] ?? null)) {
             // Init $TCA_DESCR for $table-key
             $GLOBALS['TCA_DESCR'][$table]['columns'] = [];
             // Get local-lang for each file in $TCA_DESCR[$table]['refs'] as they are ordered.
@@ -276,7 +237,9 @@ class LanguageService
                             $fieldName = implode('.', $keyParts);
                         } else {
                             $fieldName = $keyParts[0];
-                            $type = $keyParts[1];
+                            // not having the second part is an error in the xliff file, but we should avoid
+                            // undefined array key access warning for PHP8.0+ anyway.
+                            $type = $keyParts[1] ?? '';
                         }
                         // Detecting 'hidden' labels, converting to normal fieldname
                         if ($fieldName === '_') {
@@ -287,6 +250,9 @@ class LanguageService
                         }
                         // Append label
                         $label = $lVal[0]['target'] ?: $lVal[0]['source'];
+                        if (!isset($GLOBALS['TCA_DESCR'][$table]['columns'][$fieldName])) {
+                            $GLOBALS['TCA_DESCR'][$table]['columns'][$fieldName] = [$type => ''];
+                        }
                         if ($specialInstruction) {
                             $GLOBALS['TCA_DESCR'][$table]['columns'][$fieldName][$type] .= LF . $label;
                         } else {
@@ -304,47 +270,14 @@ class LanguageService
      * Read language labels will be merged with $LOCAL_LANG (if $setGlobal = TRUE).
      *
      * @param string $fileRef $fileRef is a file-reference
-     * @param bool $setGlobal Setting in global variable $LOCAL_LANG (or returning the variable), do not set this, will be dropped in TYPO3 v11.0
-     * @param bool $mergeLocalOntoDefault do not set this, will be dropped in TYPO3 v11.0
      * @return array returns the loaded label file
      */
-    public function includeLLFile($fileRef, $setGlobal = null, $mergeLocalOntoDefault = null)
+    public function includeLLFile($fileRef)
     {
-        if ($setGlobal !== null) {
-            trigger_error('LanguageService->includeLLFile() with the second argument set will be removed in TYPO3 v11.0, use "includeLLFile()" with only the file reference.', E_USER_DEPRECATED);
-        } else {
-            $setGlobal = true;
-        }
-        if ($mergeLocalOntoDefault !== null) {
-            trigger_error('LanguageService->includeLLFile() with the third argument set will be removed in TYPO3 v11.0, use "includeLLFile()" with only the file reference.', E_USER_DEPRECATED);
-        } else {
-            $mergeLocalOntoDefault = false;
-        }
-        $globalLanguage = [];
-        // Get default file
         $localLanguage = $this->readLLfile($fileRef);
-        if (is_array($localLanguage) && !empty($localLanguage)) {
-            // it depends on, whether we should return the result or set it in the global $LOCAL_LANG array
-            if ($setGlobal) {
-                $globalLanguage = (array)($GLOBALS['LOCAL_LANG'] ?? $this->labels ?: []);
-                ArrayUtility::mergeRecursiveWithOverrule($globalLanguage, $localLanguage);
-            } else {
-                $globalLanguage = $localLanguage;
-            }
-            // Merge local onto default
-            if ($mergeLocalOntoDefault && $this->lang !== 'default' && is_array($globalLanguage[$this->lang]) && is_array($globalLanguage['default'])) {
-                // array_merge can be used so far the keys are not
-                // numeric - which we assume they are not...
-                $globalLanguage['default'] = array_merge($globalLanguage['default'], $globalLanguage[$this->lang]);
-                unset($globalLanguage[$this->lang]);
-            }
+        if (!empty($localLanguage)) {
+            $this->labels = array_replace_recursive($this->labels, $localLanguage);
         }
-        // Return value if not global is set.
-        if (!$setGlobal) {
-            return $globalLanguage;
-        }
-        $this->labels = $globalLanguage;
-        $GLOBALS['LOCAL_LANG'] = $globalLanguage;
         return $localLanguage;
     }
 
@@ -358,7 +291,7 @@ class LanguageService
     protected function includeLanguageFileRaw($fileRef)
     {
         $labels = $this->readLLfile($fileRef);
-        if (is_array($labels) && !empty($labels)) {
+        if (!empty($labels)) {
             // Merge local onto default
             if ($this->lang !== 'default' && is_array($labels[$this->lang]) && is_array($labels['default'])) {
                 // array_merge can be used so far the keys are not
@@ -367,7 +300,7 @@ class LanguageService
                 unset($labels[$this->lang]);
             }
         }
-        return is_array($labels) ? $labels : [];
+        return $labels;
     }
 
     /**
@@ -376,10 +309,12 @@ class LanguageService
      * @param string $fileRef Input is a file-reference to be a 'local_lang' file containing a $LOCAL_LANG array
      * @return array value of $LOCAL_LANG found in the included file, empty if non found
      */
-    protected function readLLfile($fileRef)
+    protected function readLLfile($fileRef): array
     {
-        if (isset($this->languageFileCache[$fileRef . $this->lang])) {
-            return $this->languageFileCache[$fileRef . $this->lang];
+        $cacheIdentifier = 'labels_file_' . md5($fileRef . $this->lang);
+        $cacheEntry = $this->runtimeCache->get($cacheIdentifier);
+        if (is_array($cacheEntry)) {
+            return $cacheEntry;
         }
 
         if ($this->lang !== 'default') {
@@ -400,39 +335,9 @@ class LanguageService
                 ArrayUtility::mergeRecursiveWithOverrule($localLanguage[$this->lang], $tempLL[$language], true, false);
             }
         }
-        $this->languageFileCache[$fileRef . $this->lang] = $localLanguage;
 
+        $this->runtimeCache->set($cacheIdentifier, $localLanguage);
         return $localLanguage;
-    }
-
-    /**
-     * Gets labels with a specific fetched from the current locallang file.
-     * This is useful for e.g gathering javascript labels.
-     *
-     * @param string $prefix Prefix to select the correct labels
-     * @param string $strip Sub-prefix to be removed from label names in the result
-     * @return array Processed labels
-     * @deprecated will be removed in TYPO3 v11.0
-     */
-    public function getLabelsWithPrefix($prefix, $strip = '')
-    {
-        trigger_error('LanguageService->getLabelsWithPrefix() will be removed in TYPO3 v11.0. Prefixing labels was used for various Backend-related JavaScript calls, which is not supported anymore. Prefixes should be applied to the label keys / ids directly instead.', E_USER_DEPRECATED);
-        $extraction = [];
-        if (!empty($GLOBALS['LOCAL_LANG']['default'])) {
-            $labels = array_merge((array)$GLOBALS['LOCAL_LANG']['default'], (array)$GLOBALS['LOCAL_LANG'][$this->lang]);
-        } else {
-            $labels = array_merge((array)$this->labels['default'], (array)$this->labels[$this->lang]);
-        }
-        // Regular expression to strip the selection prefix and possibly something from the label name:
-        $labelPattern = '#^' . preg_quote($prefix, '#') . '(' . preg_quote($strip, '#') . ')?#';
-        // Iterate through all locallang labels:
-        foreach ($labels as $label => $value) {
-            if (strpos($label, $prefix) === 0) {
-                $key = preg_replace($labelPattern, '', $label);
-                $extraction[$key] = $value;
-            }
-        }
-        return $extraction;
     }
 
     /**
@@ -440,22 +345,29 @@ class LanguageService
      *
      * @param string $locale the locale (= the TYPO3-internal locale given)
      * @return static
+     * @deprecated since TYPO3 v11.3, will be removed in v12.0
      */
     public static function create(string $locale): self
     {
+        trigger_error('Method ' . __METHOD__ . ' is deprecated and will be removed in TYPO3 12.0 Use LanguageServiceFactory instead.', E_USER_DEPRECATED);
         return GeneralUtility::makeInstance(LanguageServiceFactory::class)->create($locale);
     }
 
+    /**
+     * @deprecated since TYPO3 v11.3, will be removed in v12.0
+     */
     public static function createFromUserPreferences(?AbstractUserAuthentication $user): self
     {
-        if ($user && ($user->uc['lang'] ?? false)) {
-            return static::create($user->uc['lang']);
-        }
-        return static::create('default');
+        trigger_error('Method ' . __METHOD__ . ' is deprecated and will be removed in TYPO3 12.0 Use LanguageServiceFactory instead.', E_USER_DEPRECATED);
+        return GeneralUtility::makeInstance(LanguageServiceFactory::class)->createFromUserPreferences($user);
     }
 
+    /**
+     * @deprecated since TYPO3 v11.3, will be removed in v12.0
+     */
     public static function createFromSiteLanguage(SiteLanguage $language): self
     {
-        return static::create($language->getTypo3Language());
+        trigger_error('Method ' . __METHOD__ . ' is deprecated and will be removed in TYPO3 12.0 Use LanguageServiceFactory instead.', E_USER_DEPRECATED);
+        return GeneralUtility::makeInstance(LanguageServiceFactory::class)->createFromSiteLanguage($language);
     }
 }

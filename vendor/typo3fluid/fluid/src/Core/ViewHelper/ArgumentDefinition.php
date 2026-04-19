@@ -1,17 +1,17 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\ViewHelper;
+
 /**
  * Argument definition of each view helper argument
  */
 class ArgumentDefinition
 {
-
     /**
      * Name of argument
      *
@@ -36,7 +36,7 @@ class ArgumentDefinition
     /**
      * Is argument required?
      *
-     * @var boolean
+     * @var bool
      */
     protected $required = false;
 
@@ -45,22 +45,22 @@ class ArgumentDefinition
      *
      * @var mixed
      */
-    protected $defaultValue = null;
+    protected $defaultValue;
 
     /**
      * Escaping instruction, in line with $this->escapeOutput / $this->escapeChildren on ViewHelpers.
      *
-     * A value of NULL means "use default behavior" (which is to escape nodes contained in the value).
+     * "null" means "use default behavior" (which is to escape nodes contained in the value).
      *
-     * A value of TRUE means "escape unless escaping is disabled" (e.g. if argument is used in a ViewHelper nested
+     * "true" means "escape unless escaping is disabled" (e.g. if argument is used in a ViewHelper nested
      * within f:format.raw which disables escaping, the argument will not be escaped).
      *
-     * A value of FALSE means "never escape argument" (as in behavior of f:format.raw, which supports both passing
+     * "false" means "never escape argument" (as in behavior of f:format.raw, which supports both passing
      * argument as actual argument or as tag content, but wants neither to be escaped).
      *
      * @var bool|null
      */
-    protected $escape = null;
+    protected $escape;
 
     /**
      * Constructor for this argument definition.
@@ -68,9 +68,9 @@ class ArgumentDefinition
      * @param string $name Name of argument
      * @param string $type Type of argument
      * @param string $description Description of argument
-     * @param boolean $required TRUE if argument is required
+     * @param bool $required true if argument is required
      * @param mixed $defaultValue Default value
-     * @param bool|null $escape Whether or not argument is escaped, or uses default escaping behavior (see class var comment)
+     * @param bool|null $escape Whether argument is escaped, or uses default escaping behavior (see class var comment)
      */
     public function __construct($name, $type, $description, $required, $defaultValue = null, $escape = null)
     {
@@ -115,7 +115,7 @@ class ArgumentDefinition
     /**
      * Get the optionality of the argument
      *
-     * @return boolean TRUE if argument is optional
+     * @return bool true if argument is optional
      */
     public function isRequired()
     {

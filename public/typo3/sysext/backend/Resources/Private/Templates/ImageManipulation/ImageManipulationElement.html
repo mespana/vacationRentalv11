@@ -33,7 +33,7 @@
                 </f:if>
                 <div class="row media-gallery__list">
                     <f:for each="{config.cropVariants}" as="cropVariant">
-                        <div class="col-xs-6 col-sm-4 col-md-3 media-gallery__item">
+                        <div class="col-6 col-sm-4 col-md-3 media-gallery__item">
                             <p>
                                 <b><f:translate id="{cropVariant.title}" default="{cropVariant.title}" /></b><br/>
                                 <f:if condition="{cropVariant.allowedAspectRatios.{cropVariant.selectedRatio}.title}">

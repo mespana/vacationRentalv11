@@ -27,7 +27,7 @@ final class AfterExtensionSiteFilesHaveBeenImportedEvent
      *
      * extension that imported the site configuration
      */
-    private $packageKey;
+    private string $packageKey;
 
     /**
      * @var array list of site identifiers that were imported
@@ -38,7 +38,7 @@ final class AfterExtensionSiteFilesHaveBeenImportedEvent
      *   // do things
      * }
      */
-    private $siteIdentifierList;
+    private array $siteIdentifierList;
 
     public function __construct(string $packageKey, array $newSiteIdentifierList)
     {

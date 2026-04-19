@@ -62,15 +62,24 @@ class DatabaseWriter extends AbstractWriter
      */
     public function writeLog(LogRecord $record)
     {
-        $data = '';
-        $recordData = $record->getData();
-        if (!empty($recordData)) {
-            // According to PSR3 the exception-key may hold an \Exception
-            // Since json_encode() does not encode an exception, we run the _toString() here
-            if (isset($recordData['exception']) && $recordData['exception'] instanceof \Exception) {
-                $recordData['exception'] = (string)$recordData['exception'];
+        try {
+            // Avoid database writes until boot has been completed.
+            if (!GeneralUtility::getContainer()->get('boot.state')->complete) {
+                return $this;
             }
-            $data = '- ' . json_encode($recordData);
+        } catch (\LogicException $e) {
+            // LogicException will be thrown if the container isn't available yet.
+            return $this;
+        }
+
+        $data = '';
+        $context = $record->getData();
+        if (!empty($context)) {
+            // Fold an exception into the message, and string-ify it into context so it can be jsonified.
+            if (isset($context['exception']) && $context['exception'] instanceof \Throwable) {
+                $context['exception'] = (string)$context['exception'];
+            }
+            $data = '- ' . json_encode($context);
         }
 
         $fieldValues = [
@@ -79,7 +88,7 @@ class DatabaseWriter extends AbstractWriter
             'component' => $record->getComponent(),
             'level' => LogLevel::normalizeLevel($record->getLevel()),
             'message' => $record->getMessage(),
-            'data' => $data
+            'data' => $data,
         ];
 
         GeneralUtility::makeInstance(ConnectionPool::class)

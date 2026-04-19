@@ -76,9 +76,9 @@ abstract class BackendUserAuthenticator implements MiddlewareInterface
         $headers = [
             'Expires' => 0,
             'Last-Modified' => gmdate('D, d M Y H:i:s') . ' GMT',
-            'Cache-Control' => 'no-cache, must-revalidate',
+            'Cache-Control' => 'no-cache, no-store',
             // HTTP 1.0 compatibility, see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Pragma
-            'Pragma' => 'no-cache'
+            'Pragma' => 'no-cache',
         ];
         foreach ($headers as $headerName => $headerValue) {
             $response = $response->withHeader($headerName, (string)$headerValue);
@@ -92,7 +92,7 @@ abstract class BackendUserAuthenticator implements MiddlewareInterface
      * @param BackendUserAuthentication|null $user
      * @param int|null $alternativeWorkspaceId
      */
-    protected function setBackendUserAspect(?BackendUserAuthentication $user, int $alternativeWorkspaceId = null): void
+    protected function setBackendUserAspect(?BackendUserAuthentication $user, ?int $alternativeWorkspaceId = null): void
     {
         $this->context->setAspect(
             'backend.user',

@@ -15,7 +15,6 @@
 
 namespace TYPO3\CMS\Install\Configuration\Image;
 
-use TYPO3\CMS\Install\Configuration;
 use TYPO3\CMS\Install\Configuration\AbstractCustomPreset;
 use TYPO3\CMS\Install\Configuration\CustomPresetInterface;
 
@@ -36,5 +35,10 @@ class CustomPreset extends AbstractCustomPreset implements CustomPresetInterface
         'GFX/processor_effects' => false,
         'GFX/processor_allowTemporaryMasksAsPng' => true,
         'GFX/processor_colorspace' => '',
+    ];
+
+    protected $readonlyConfigurationValues = [
+        'GFX/processor_path' => true,
+        'GFX/processor_path_lzw' => true,
     ];
 }

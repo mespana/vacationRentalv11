@@ -55,11 +55,11 @@ class FailsafeContainer implements ContainerInterface
                 // create a lazy lookup to a factory from the list of vanilla factories.
                 // Lazy because we currently can not know whether a factory will only
                 // become available due to a subsequent provider.
-                $innerFactory = $this->factories[$id] ?? function (ContainerInterface $c) use (&$factories, $id) {
+                $innerFactory = $this->factories[$id] ?? static function (ContainerInterface $c) use (&$factories, $id) {
                     return isset($factories[$id]) ? $factories[$id]($c) : null;
                 };
 
-                $this->factories[$id] = function (ContainerInterface $container) use ($extension, $innerFactory) {
+                $this->factories[$id] = static function (ContainerInterface $container) use ($extension, $innerFactory) {
                     $previous = $innerFactory($container);
                     return $extension($container, $previous);
                 };
@@ -75,7 +75,7 @@ class FailsafeContainer implements ContainerInterface
      * @param string $id
      * @return bool
      */
-    public function has($id)
+    public function has(string $id): bool
     {
         return array_key_exists($id, $this->entries) || array_key_exists($id, $this->factories);
     }
@@ -112,7 +112,7 @@ class FailsafeContainer implements ContainerInterface
      * @param string $id
      * @return mixed
      */
-    public function get($id)
+    public function get(string $id)
     {
         return $this->entries[$id] ?? $this->create($id);
     }

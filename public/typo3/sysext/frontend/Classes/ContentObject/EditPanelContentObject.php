@@ -17,6 +17,7 @@ namespace TYPO3\CMS\Frontend\ContentObject;
 
 /**
  * Contains EDITPANEL class object.
+ * @deprecated since v11, will be removed with v12. Drop together with other editPanel removals.
  */
 class EditPanelContentObject extends AbstractContentObject
 {
@@ -29,7 +30,7 @@ class EditPanelContentObject extends AbstractContentObject
     public function render($conf = [])
     {
         $theValue = '';
-        if ($GLOBALS['TSFE']->isBackendUserLoggedIn()) {
+        if ($this->getTypoScriptFrontendController()->isBackendUserLoggedIn()) {
             $theValue = $this->cObj->editPanel($theValue, $conf);
         }
         if (isset($conf['stdWrap.'])) {

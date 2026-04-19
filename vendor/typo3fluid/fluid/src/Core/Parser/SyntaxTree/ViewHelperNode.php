@@ -1,12 +1,13 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser\SyntaxTree;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
-use TYPO3Fluid\Fluid\Core\Parser\ParsingState;
+namespace TYPO3Fluid\Fluid\Core\Parser\SyntaxTree;
+
+use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 use TYPO3Fluid\Fluid\Core\ViewHelper\ArgumentDefinition;
 use TYPO3Fluid\Fluid\Core\ViewHelper\ViewHelperInterface;
@@ -16,7 +17,6 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\ViewHelperInterface;
  */
 class ViewHelperNode extends AbstractNode
 {
-
     /**
      * @var string
      */
@@ -30,17 +30,12 @@ class ViewHelperNode extends AbstractNode
     /**
      * @var ViewHelperInterface
      */
-    protected $uninitializedViewHelper = null;
+    protected $uninitializedViewHelper;
 
     /**
      * @var ArgumentDefinition[]
      */
     protected $argumentDefinitions = [];
-
-    /**
-     * @var string
-     */
-    protected $pointerTemplateCode = null;
 
     /**
      * Constructor.
@@ -49,9 +44,8 @@ class ViewHelperNode extends AbstractNode
      * @param string $namespace the namespace identifier of the ViewHelper.
      * @param string $identifier the name of the ViewHelper to render, inside the namespace provided.
      * @param NodeInterface[] $arguments Arguments of view helper - each value is a RootNode.
-     * @param ParsingState $state
      */
-    public function __construct(RenderingContextInterface $renderingContext, $namespace, $identifier, array $arguments, ParsingState $state)
+    public function __construct(RenderingContextInterface $renderingContext, $namespace, $identifier, array $arguments)
     {
         $resolver = $renderingContext->getViewHelperResolver();
         $this->arguments = $arguments;
@@ -93,8 +87,7 @@ class ViewHelperNode extends AbstractNode
     }
 
     /**
-     * INTERNAL - only needed for compiling templates
-     *
+     * @internal only needed for compiling templates
      * @return NodeInterface[]
      */
     public function getArguments()
@@ -103,9 +96,8 @@ class ViewHelperNode extends AbstractNode
     }
 
     /**
-     * INTERNAL - only needed for compiling templates
-     *
      * @param string $argumentName
+     * @internal only needed for compiling templates
      * @return ArgumentDefinition
      */
     public function getArgumentDefinition($argumentName)
@@ -115,21 +107,11 @@ class ViewHelperNode extends AbstractNode
 
     /**
      * @param NodeInterface $childNode
-     * @return void
      */
     public function addChildNode(NodeInterface $childNode)
     {
         parent::addChildNode($childNode);
         $this->uninitializedViewHelper->setChildNodes($this->childNodes);
-    }
-
-    /**
-     * @param string $pointerTemplateCode
-     * @return void
-     */
-    public function setPointerTemplateCode($pointerTemplateCode)
-    {
-        $this->pointerTemplateCode = $pointerTemplateCode;
     }
 
     /**
@@ -140,13 +122,42 @@ class ViewHelperNode extends AbstractNode
      * If the view helper implements \TYPO3Fluid\Fluid\Core\ViewHelper\ChildNodeAccessInterface,
      * it calls setChildNodes(array childNodes) on the view helper.
      *
-     * Afterwards, checks that the view helper did not leave a variable lying around.
+     * Afterward, checks that the view helper did not leave a variable lying around.
      *
      * @param RenderingContextInterface $renderingContext
      * @return string evaluated node after the view helper has been called.
      */
     public function evaluate(RenderingContextInterface $renderingContext)
     {
+        // This is added as a safe-off, currently no evidence that we need this here like in convert().
+        // See: https://github.com/TYPO3/Fluid/issues/804
+        $this->updateViewHelperNodeInViewHelper();
         return $renderingContext->getViewHelperInvoker()->invoke($this->uninitializedViewHelper, $this->arguments, $renderingContext);
+    }
+
+    public function convert(TemplateCompiler $templateCompiler): array
+    {
+        // We need this here to avoid https://github.com/TYPO3/Fluid/issues/804.
+        $this->updateViewHelperNodeInViewHelper();
+        return $this->uninitializedViewHelper->convert($templateCompiler);
+    }
+
+    /**
+     * Ensure correct ViewHelperNode (this) reference in the uninitialized ViewHelper instance.
+     */
+    protected function updateViewHelperNodeInViewHelper(): void
+    {
+        // Custom ViewHelperResolver can and are implemented providing the ability to instantiate ViewHelpers through
+        // a DependencyInjection system like Symfony DI, for example done by TYPO3. Due to the nature, instances may be
+        // set as shared, which means that changes to property reflects the latest set state. Therefore, we need to set
+        // the current ViewHelperNode to a viewhelper instance to ensure correct context.
+        // See https://github.com/TYPO3/Fluid/issues/804
+        // @todo We should evaluate if we can get rid of this state and better pass it around.
+        // @todo The ViewHelperInterface does not contain the setViewHelperNode() method. Most likely ViewHelper are
+        //       created using the AbstractViewHelper class as base, which contains this method. However, we need
+        //       to check for method to exists before calling it.
+        if (method_exists($this->uninitializedViewHelper, 'setViewHelperNode')) {
+            $this->uninitializedViewHelper->setViewHelperNode($this);
+        }
     }
 }

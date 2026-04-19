@@ -15,18 +15,20 @@
 
 namespace TYPO3\CMS\Frontend\ContentObject;
 
-use Doctrine\DBAL\DBALException;
-use Doctrine\DBAL\Driver\Statement;
+use Doctrine\DBAL\Exception as DBALException;
+use Doctrine\DBAL\Result;
 use Psr\Container\ContainerInterface;
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
-use Symfony\Component\Mime\Address;
+use Psr\Log\LogLevel;
 use TYPO3\CMS\Core\Authentication\AbstractUserAuthentication;
 use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Configuration\Features;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\LanguageAspect;
 use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Expression\ExpressionBuilder;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
@@ -44,30 +46,29 @@ use TYPO3\CMS\Core\LinkHandling\Exception\UnknownLinkHandlerException;
 use TYPO3\CMS\Core\LinkHandling\LinkService;
 use TYPO3\CMS\Core\Localization\Locales;
 use TYPO3\CMS\Core\Log\LogManager;
-use TYPO3\CMS\Core\Mail\MailMessage;
-use TYPO3\CMS\Core\Page\AssetCollector;
+use TYPO3\CMS\Core\Page\DefaultJavaScriptAssetTrait;
 use TYPO3\CMS\Core\Resource\Exception;
 use TYPO3\CMS\Core\Resource\Exception\InvalidPathException;
 use TYPO3\CMS\Core\Resource\Exception\ResourceDoesNotExistException;
 use TYPO3\CMS\Core\Resource\File;
 use TYPO3\CMS\Core\Resource\FileInterface;
 use TYPO3\CMS\Core\Resource\FileReference;
+use TYPO3\CMS\Core\Resource\Folder;
 use TYPO3\CMS\Core\Resource\ProcessedFile;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
 use TYPO3\CMS\Core\Service\DependencyOrderingService;
 use TYPO3\CMS\Core\Service\FlexFormService;
-use TYPO3\CMS\Core\Service\MarkerBasedTemplateService;
 use TYPO3\CMS\Core\Site\SiteFinder;
 use TYPO3\CMS\Core\TimeTracker\TimeTracker;
 use TYPO3\CMS\Core\Type\BitSet;
 use TYPO3\CMS\Core\TypoScript\Parser\TypoScriptParser;
+use TYPO3\CMS\Core\TypoScript\TemplateService;
 use TYPO3\CMS\Core\TypoScript\TypoScriptService;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\DebugUtility;
 use TYPO3\CMS\Core\Utility\Exception\MissingArrayPathException;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\HttpUtility;
-use TYPO3\CMS\Core\Utility\MailUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\CMS\Core\Versioning\VersionState;
@@ -81,6 +82,8 @@ use TYPO3\CMS\Frontend\Page\PageLayoutResolver;
 use TYPO3\CMS\Frontend\Resource\FilePathSanitizer;
 use TYPO3\CMS\Frontend\Service\TypoLinkCodecService;
 use TYPO3\CMS\Frontend\Typolink\AbstractTypolinkBuilder;
+use TYPO3\CMS\Frontend\Typolink\LinkResult;
+use TYPO3\CMS\Frontend\Typolink\LinkResultInterface;
 use TYPO3\CMS\Frontend\Typolink\UnableToLinkException;
 use TYPO3\HtmlSanitizer\Builder\BuilderInterface;
 
@@ -96,19 +99,21 @@ use TYPO3\HtmlSanitizer\Builder\BuilderInterface;
 class ContentObjectRenderer implements LoggerAwareInterface
 {
     use LoggerAwareTrait;
+    use DefaultJavaScriptAssetTrait;
 
     /**
-     * @var ContainerInterface
+     * @var ContainerInterface|null
      */
     protected $container;
 
     /**
      * @var array
+     * @deprecated since v11, will be removed in v12. Unused.
      */
     public $align = [
         'center',
         'right',
-        'left'
+        'left',
     ];
 
     /**
@@ -256,10 +261,10 @@ class ContentObjectRenderer implements LoggerAwareInterface
         'postUserFuncInt' => 'functionName',
         'prefixComment' => 'string',
         'prefixComment.' => 'array',
-        'editIcons' => 'string',
-        'editIcons.' => 'array',
-        'editPanel' => 'boolean',
-        'editPanel.' => 'array',
+        'editIcons' => 'string', // @deprecated since v11, will be removed with v12. Drop together with other editIcon removals.
+        'editIcons.' => 'array', // @deprecated since v11, will be removed with v12. Drop together with other editIcon removals.
+        'editPanel' => 'boolean', // @deprecated since v11, will be removed with v12. Drop together with other editPanel removals.
+        'editPanel.' => 'array', // @deprecated since v11, will be removed with v12. Drop together with other editPanel removals.
         'htmlSanitize' => 'boolean',
         'htmlSanitize.' => 'array',
         'cacheStore' => 'hook',
@@ -271,7 +276,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         'debugFunc' => 'boolean',
         'debugFunc.' => 'array',
         'debugData' => 'boolean',
-        'debugData.' => 'array'
+        'debugData.' => 'array',
     ];
 
     /**
@@ -301,6 +306,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * Used for backup
      *
      * @var array
+     * @deprecated since v11, will be removed in v12. Unused.
      */
     public $oldData = [];
 
@@ -308,6 +314,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * If this is set with an array before stdWrap, it's used instead of $this->data in the data-property in stdWrap
      *
      * @var string
+     * @deprecated since v11, will be removed in v12. Drop together with usages in this class.
      */
     public $alternativeData = '';
 
@@ -335,6 +342,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * Set in RecordsContentObject and ContentContentObject to the current number of records selected in a query.
      *
      * @var int
+     * @deprecated since v11, will be removed in v12. Drop together with usages in RecordsContentObject and ContentContentObject
      */
     public $currentRecordTotal = 0;
 
@@ -383,26 +391,15 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public $lastTypoLinkLD = [];
 
+    public ?LinkResultInterface $lastTypoLinkResult = null;
+
     /**
      * array that registers rendered content elements (or any table) to make sure they are not rendered recursively!
      *
      * @var array
+     * @deprecated since v11, will be removed in v12. Unused.
      */
     public $recordRegister = [];
-
-    /**
-     * Additionally registered content object types and class names
-     *
-     * @var array
-     * @deprecated - will be removed in TYPO3 v11.0
-     */
-    protected $cObjHookObjectsRegistry = [];
-
-    /**
-     * @var array
-     * @deprecated - will be removed in TYPO3 v11.0
-     */
-    public $cObjHookObjectsArr = [];
 
     /**
      * Containing hook objects for stdWrap
@@ -419,7 +416,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     protected $getImgResourceHookObjects;
 
     /**
-     * @var File|FileReference|Folder|null Current file objects (during iterations over files)
+     * @var File|FileReference|Folder|string|null Current file objects (during iterations over files)
      */
     protected $currentFile;
 
@@ -433,7 +430,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * Indicates current object type. Can hold one of OBJECTTYPE_ constants or FALSE.
      * The value is set and reset inside USER() function. Any time outside of
      * USER() it is FALSE.
-     * @var bool
+     * @var int|bool
      */
     protected $userObjectType = false;
 
@@ -453,27 +450,39 @@ class ContentObjectRenderer implements LoggerAwareInterface
     protected $typoScriptFrontendController;
 
     /**
-     * Indicates that object type is USER.
+     * Request pointer, if injected. Use getRequest() instead of reading this property directly.
      *
-     * @see ContentObjectRender::$userObjectType
+     * @var ServerRequestInterface|null
      */
-    const OBJECTTYPE_USER_INT = 1;
+    private ?ServerRequestInterface $request = null;
+
     /**
      * Indicates that object type is USER.
      *
      * @see ContentObjectRender::$userObjectType
      */
-    const OBJECTTYPE_USER = 2;
+    public const OBJECTTYPE_USER_INT = 1;
+    /**
+     * Indicates that object type is USER.
+     *
+     * @see ContentObjectRender::$userObjectType
+     */
+    public const OBJECTTYPE_USER = 2;
 
     /**
      * @param TypoScriptFrontendController $typoScriptFrontendController
      * @param ContainerInterface $container
      */
-    public function __construct(TypoScriptFrontendController $typoScriptFrontendController = null, ContainerInterface $container = null)
+    public function __construct(?TypoScriptFrontendController $typoScriptFrontendController = null, ?ContainerInterface $container = null)
     {
         $this->typoScriptFrontendController = $typoScriptFrontendController;
-        $this->contentObjectClassMap = $GLOBALS['TYPO3_CONF_VARS']['FE']['ContentObjects'];
+        $this->contentObjectClassMap = $GLOBALS['TYPO3_CONF_VARS']['FE']['ContentObjects'] ?? [];
         $this->container = $container;
+    }
+
+    public function setRequest(ServerRequestInterface $request): void
+    {
+        $this->request = $request;
     }
 
     /**
@@ -486,7 +495,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     public function __sleep()
     {
         $vars = get_object_vars($this);
-        unset($vars['typoScriptFrontendController'], $vars['logger'], $vars['container']);
+        unset($vars['typoScriptFrontendController'], $vars['logger'], $vars['container'], $vars['request']);
         if ($this->currentFile instanceof FileReference) {
             $this->currentFile = 'FileReference:' . $this->currentFile->getUid();
         } elseif ($this->currentFile instanceof File) {
@@ -521,6 +530,10 @@ class ContentObjectRenderer implements LoggerAwareInterface
         }
         $this->logger = GeneralUtility::makeInstance(LogManager::class)->getLogger(__CLASS__);
         $this->container = GeneralUtility::getContainer();
+
+        // We do not derive $this->request from globals here. The request is expected to be injected
+        // using setRequest() after deserialization or with start().
+        // (A fallback to $GLOBALS['TYPO3_REQUEST'] is available in getRequest() for BC)
     }
 
     /**
@@ -559,19 +572,17 @@ class ContentObjectRenderer implements LoggerAwareInterface
      *
      * @param array $data The record data that is rendered.
      * @param string $table The table that the data record is from.
+     * @param ServerRequestInterface|null $request
      */
-    public function start($data, $table = '')
+    public function start($data, $table = '', ?ServerRequestInterface $request = null)
     {
+        $this->request = $request ?? $this->request;
         $this->data = $data;
         $this->table = $table;
         $this->currentRecord = $table !== ''
             ? $table . ':' . ($this->data['uid'] ?? '')
             : '';
         $this->parameters = [];
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['cObjTypeAndClass'] ?? [] as $classArr) {
-            trigger_error('The hook $TYPO3_CONF_VARS[SC_OPTIONS][tslib/class.tslib_content.php][cObjTypeAndClass] for adding custom cObjects will be removed in TYPO3 v11.0. Use a custom cObject which you can register directly instead.', E_USER_DEPRECATED);
-            $this->cObjHookObjectsRegistry[$classArr[0]] = $classArr[1];
-        }
         $this->stdWrapHookObjects = [];
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['stdWrap'] ?? [] as $className) {
             $hookObject = GeneralUtility::makeInstance($className);
@@ -632,7 +643,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     {
         $this->parentRecord = [
             'data' => $data,
-            'currentRecord' => $currentRecord
+            'currentRecord' => $currentRecord,
         ];
     }
 
@@ -651,7 +662,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function getCurrentVal()
     {
-        return $this->data[$this->currentValKey];
+        return $this->data[$this->currentValKey] ?? null;
     }
 
     /**
@@ -679,16 +690,30 @@ class ContentObjectRenderer implements LoggerAwareInterface
         if (!is_array($setup)) {
             return '';
         }
+        return implode('', $this->cObjGetSeparated($setup, $addKey));
+    }
+
+    /**
+     * Rendering of a "numerical array" of cObjects from TypoScript
+     * Will call ->cObjGetSingle() for each cObject found.
+     *
+     * @return list<string>
+     */
+    public function cObjGetSeparated(?array $setup, string $addKey = ''): array
+    {
+        if ($setup === null || $setup === []) {
+            return [];
+        }
         $sKeyArray = ArrayUtility::filterAndSortByNumericKeys($setup);
-        $content = '';
+        $contentObjects = [];
         foreach ($sKeyArray as $theKey) {
             $theValue = $setup[$theKey];
-            if ((int)$theKey && strpos($theKey, '.') === false) {
+            if ((int)$theKey && !str_contains($theKey, '.')) {
                 $conf = $setup[$theKey . '.'] ?? [];
-                $content .= $this->cObjGetSingle($theValue, $conf, $addKey . $theKey);
+                $contentObjects[] = $this->cObjGetSingle($theValue, $conf, $addKey . $theKey);
             }
         }
-        return $content;
+        return $contentObjects;
     }
 
     /**
@@ -703,72 +728,32 @@ class ContentObjectRenderer implements LoggerAwareInterface
     public function cObjGetSingle($name, $conf, $TSkey = '__')
     {
         $content = '';
-        // Checking that the function is not called eternally. This is done by interrupting at a depth of 100
-        $this->getTypoScriptFrontendController()->cObjectDepthCounter--;
-        if ($this->getTypoScriptFrontendController()->cObjectDepthCounter > 0) {
-            $timeTracker = $this->getTimeTracker();
-            $name = trim($name);
-            if ($timeTracker->LR) {
-                $timeTracker->push($TSkey, $name);
-            }
-            // Checking if the COBJ is a reference to another object. (eg. name of 'some.object =< styles.something')
-            if (isset($name[0]) && $name[0] === '<') {
-                $key = trim(substr($name, 1));
-                $cF = GeneralUtility::makeInstance(TypoScriptParser::class);
-                // $name and $conf is loaded with the referenced values.
-                $confOverride = is_array($conf) ? $conf : [];
-                [$name, $conf] = $cF->getVal($key, $this->getTypoScriptFrontendController()->tmpl->setup);
-                $conf = array_replace_recursive(is_array($conf) ? $conf : [], $confOverride);
-                // Getting the cObject
-                $timeTracker->incStackPointer();
-                $content .= $this->cObjGetSingle($name, $conf, $key);
-                $timeTracker->decStackPointer();
-            } else {
-                $hooked = false;
-                // Application defined cObjects
-                // @deprecated since TYPO3 v10.4 - will be removed in TYPO3 v11.0
-                if (!empty($this->cObjHookObjectsRegistry[$name])) {
-                    if (empty($this->cObjHookObjectsArr[$name])) {
-                        $this->cObjHookObjectsArr[$name] = GeneralUtility::makeInstance($this->cObjHookObjectsRegistry[$name]);
-                    }
-                    $hookObj = $this->cObjHookObjectsArr[$name];
-                    if (method_exists($hookObj, 'cObjGetSingleExt')) {
-                        $content .= $hookObj->cObjGetSingleExt($name, $conf, $TSkey, $this);
-                        $hooked = true;
-                    }
-                }
-                if (!$hooked) {
-                    $contentObject = $this->getContentObject($name);
-                    if ($contentObject) {
-                        $content .= $this->render($contentObject, $conf);
-                    } else {
-                        // Call hook functions for extra processing
-                        if ($name) {
-                            if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['cObjTypeAndClassDefault'])) {
-                                trigger_error('The hook $TYPO3_CONF_VARS[SC_OPTIONS][tslib/class.tslib_content.php][cObjTypeAndClassDefault] for adding custom processing will be removed. Use a custom cObject which you can register directly instead.', E_USER_DEPRECATED);
-                            }
-                            foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['cObjTypeAndClassDefault'] ?? [] as $className) {
-                                $hookObject = GeneralUtility::makeInstance($className);
-                                if (!$hookObject instanceof ContentObjectGetSingleHookInterface) {
-                                    throw new \UnexpectedValueException('$hookObject must implement interface ' . ContentObjectGetSingleHookInterface::class, 1195043731);
-                                }
-                                /** @var ContentObjectGetSingleHookInterface $hookObject */
-                                $content .= $hookObject->getSingleContentObject($name, (array)$conf, $TSkey, $this);
-                            }
-                        } else {
-                            // Log error in AdminPanel
-                            $warning = sprintf('Content Object "%s" does not exist', $name);
-                            $timeTracker->setTSlogMessage($warning, 2);
-                        }
-                    }
-                }
-            }
-            if ($timeTracker->LR) {
-                $timeTracker->pull($content);
+        $timeTracker = $this->getTimeTracker();
+        $name = trim($name);
+        if ($timeTracker->LR) {
+            $timeTracker->push($TSkey, $name);
+        }
+        // Checking if the COBJ is a reference to another object. (eg. name of 'some.object =< styles.something')
+        if (isset($name[0]) && $name[0] === '<') {
+            $key = trim(substr($name, 1));
+            $cF = GeneralUtility::makeInstance(TypoScriptParser::class);
+            // $name and $conf is loaded with the referenced values.
+            $confOverride = is_array($conf) ? $conf : [];
+            [$name, $conf] = $cF->getVal($key, $this->getTypoScriptFrontendController()->tmpl->setup);
+            $conf = array_replace_recursive($conf, $confOverride);
+            // Getting the cObject
+            $timeTracker->incStackPointer();
+            $content .= $this->cObjGetSingle($name, $conf, $key);
+            $timeTracker->decStackPointer();
+        } else {
+            $contentObject = $this->getContentObject($name);
+            if ($contentObject) {
+                $content .= $this->render($contentObject, $conf);
             }
         }
-        // Increasing on exit...
-        $this->getTypoScriptFrontendController()->cObjectDepthCounter++;
+        if ($timeTracker->LR) {
+            $timeTracker->pull($content);
+        }
         return $content;
     }
 
@@ -791,6 +776,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         if (!($contentObject instanceof AbstractContentObject)) {
             throw new ContentRenderingException(sprintf('Registered content object class name "%s" must be an instance of AbstractContentObject, but is not!', $fullyQualifiedClassName), 1422564295);
         }
+        $contentObject->setRequest($this->getRequest());
         return $contentObject;
     }
 
@@ -831,10 +817,15 @@ class ContentObjectRenderer implements LoggerAwareInterface
             // Content rendering Exceptions indicate a critical problem which should not be
             // caught e.g. when something went wrong with Exception handling itself
             throw $exception;
-        } catch (\Exception $exception) {
+        } catch (\Throwable $exception) {
             $exceptionHandler = $this->createExceptionHandler($configuration);
             if ($exceptionHandler === null) {
                 throw $exception;
+            }
+            // Ensure that the exception handler receives an \Exception instance,
+            // which is required by the \ExceptionHandlerInterface.
+            if (!$exception instanceof \Exception) {
+                $exception = new \Exception($exception->getMessage(), 1698347363, $exception);
             }
             $content = $exceptionHandler->handle($exception, $contentObject, $configuration);
         }
@@ -843,7 +834,6 @@ class ContentObjectRenderer implements LoggerAwareInterface
         if ($cacheConfiguration !== null && !$this->getTypoScriptFrontendController()->no_cache) {
             $key = $this->calculateCacheKey($cacheConfiguration);
             if (!empty($key)) {
-                /** @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface $cacheFrontend */
                 $cacheFrontend = GeneralUtility::makeInstance(CacheManager::class)->getCache('hash');
                 $tags = $this->calculateCacheTags($cacheConfiguration);
                 $lifetime = $this->calculateCacheLifetime($cacheConfiguration);
@@ -867,7 +857,16 @@ class ContentObjectRenderer implements LoggerAwareInterface
         $exceptionHandler = null;
         $exceptionHandlerClassName = $this->determineExceptionHandlerClassName($configuration);
         if (!empty($exceptionHandlerClassName)) {
-            $exceptionHandler = GeneralUtility::makeInstance($exceptionHandlerClassName, $this->mergeExceptionHandlerConfiguration($configuration));
+            if (method_exists($exceptionHandlerClassName, 'setConfiguration')) {
+                $exceptionHandler = GeneralUtility::makeInstance($exceptionHandlerClassName);
+                $exceptionHandler->setConfiguration($this->mergeExceptionHandlerConfiguration($configuration));
+            } else {
+                trigger_error(
+                    'Passing the TypoScript configuration as constructor argument to ' . $exceptionHandlerClassName . ' is deprecated and will stop working in TYPO3 v12.0. Exception handler classes therefore have to implement the setConfiguration() method.',
+                    E_USER_DEPRECATED
+                );
+                $exceptionHandler = GeneralUtility::makeInstance($exceptionHandlerClassName, $this->mergeExceptionHandlerConfiguration($configuration));
+            }
             if (!$exceptionHandler instanceof ExceptionHandlerInterface) {
                 throw new ContentRenderingException('An exception handler was configured but the class does not exist or does not implement the ExceptionHandlerInterface', 1403653369);
             }
@@ -955,7 +954,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     public function convertToUserIntObject()
     {
         if ($this->userObjectType !== self::OBJECTTYPE_USER) {
-            $this->getTimeTracker()->setTSlogMessage(self::class . '::convertToUserIntObject() is called in the wrong context or for the wrong object type', 2);
+            $this->getTimeTracker()->setTSlogMessage(self::class . '::convertToUserIntObject() is called in the wrong context or for the wrong object type', LogLevel::WARNING);
         } else {
             $this->doConvertToUserIntObject = true;
         }
@@ -1024,7 +1023,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         // todo: phpstan states that $pidConf always exists and is not nullable. At the moment, this is a false positive
         //       as null can be passed into this method via $pidConf. As soon as more strict types are used, this isset
         //       check must be replaced with a more appropriate check like empty or count.
-        $pidList = isset($pidConf) ? trim($this->stdWrap($pidList, $pidConf)) : trim($pidList);
+        $pidList = isset($pidConf) ? trim((string)$this->stdWrap($pidList, $pidConf)) : trim($pidList);
         if ($pidList === '') {
             $pidList = 'this';
         }
@@ -1047,273 +1046,22 @@ class ContentObjectRenderer implements LoggerAwareInterface
     }
 
     /**
-     * Returns a <img> tag with the image file defined by $file and processed according to the properties in the TypoScript array.
-     * Mostly this function is a sub-function to the IMAGE function which renders the IMAGE cObject in TypoScript.
-     * This function is called by "$this->cImage($conf['file'], $conf);" from IMAGE().
-     *
-     * @param string $file File TypoScript resource
-     * @param array $conf TypoScript configuration properties
-     * @return string HTML <img> tag, (possibly wrapped in links and other HTML) if any image found.
-     * @deprecated will be removed in TYPO3 v11.0
-     * @see IMAGE()
-     */
-    public function cImage($file, $conf)
-    {
-        trigger_error('cObj->cImage() will be removed in TYPO3 v11.0. This functionality is integrated into ImageContentObject now.', E_USER_DEPRECATED);
-        $tsfe = $this->getTypoScriptFrontendController();
-        $info = $this->getImgResource($file, $conf['file.']);
-        $tsfe->lastImageInfo = $info;
-        if (!is_array($info)) {
-            return '';
-        }
-        if (is_file(Environment::getPublicPath() . '/' . $info['3'])) {
-            $source = $tsfe->absRefPrefix . str_replace('%2F', '/', rawurlencode($info['3']));
-        } else {
-            $source = $info[3];
-        }
-        // Remove file objects for AssetCollector, as it only allows to store scalar values
-        unset($info['originalFile'], $info['processedFile']);
-        GeneralUtility::makeInstance(AssetCollector::class)->addMedia(
-            $source,
-            $info
-        );
-
-        $layoutKey = $this->stdWrap($conf['layoutKey'], $conf['layoutKey.']);
-        $imageTagTemplate = $this->getImageTagTemplate($layoutKey, $conf);
-        $sourceCollection = $this->getImageSourceCollection($layoutKey, $conf, $file);
-
-        // This array is used to collect the image-refs on the page...
-        $tsfe->imagesOnPage[] = $source;
-        $altParam = $this->getAltParam($conf);
-        $params = $this->stdWrapValue('params', $conf);
-        if ($params !== '' && $params[0] !== ' ') {
-            $params = ' ' . $params;
-        }
-
-        $imageTagValues = [
-            'width' =>  (int)$info[0],
-            'height' => (int)$info[1],
-            'src' => htmlspecialchars($source),
-            'params' => $params,
-            'altParams' => $altParam,
-            'border' =>  $this->getBorderAttr(' border="' . (int)$conf['border'] . '"'),
-            'sourceCollection' => $sourceCollection,
-            'selfClosingTagSlash' => !empty($tsfe->xhtmlDoctype) ? ' /' : '',
-        ];
-
-        $markerTemplateEngine = GeneralUtility::makeInstance(MarkerBasedTemplateService::class);
-        $theValue = $markerTemplateEngine->substituteMarkerArray($imageTagTemplate, $imageTagValues, '###|###', true, true);
-
-        $linkWrap = isset($conf['linkWrap.']) ? $this->stdWrap($conf['linkWrap'], $conf['linkWrap.']) : $conf['linkWrap'];
-        if ($linkWrap) {
-            $theValue = $this->linkWrap($theValue, $linkWrap);
-        } elseif ($conf['imageLinkWrap']) {
-            $originalFile = !empty($info['originalFile']) ? $info['originalFile'] : $info['origFile'];
-            $theValue = $this->imageLinkWrap($theValue, $originalFile, $conf['imageLinkWrap.']);
-        }
-        $wrap = isset($conf['wrap.']) ? $this->stdWrap($conf['wrap'], $conf['wrap.']) : $conf['wrap'];
-        if ((string)$wrap !== '') {
-            $theValue = $this->wrap($theValue, $conf['wrap']);
-        }
-        return $theValue;
-    }
-
-    /**
-     * Returns the 'border' attribute for an <img> tag only if the doctype is not xhtml_strict, xhtml_11 or html5
-     * or if the config parameter 'disableImgBorderAttr' is not set.
-     *
-     * @param string $borderAttr The border attribute
-     * @return string The border attribute
-     * @deprecated will be removed in TYPO3 v11.0.
-     */
-    public function getBorderAttr($borderAttr)
-    {
-        trigger_error('cObj->getBorderAttr() will be removed in TYPO3 v11.0. This functionality is integrated into ImageContentObject.', E_USER_DEPRECATED);
-        $tsfe = $this->getTypoScriptFrontendController();
-        $docType = $tsfe->xhtmlDoctype;
-        if (
-            $docType !== 'xhtml_strict' && $docType !== 'xhtml_11'
-            && $tsfe->config['config']['doctype'] !== 'html5'
-            && !$tsfe->config['config']['disableImgBorderAttr']
-        ) {
-            return $borderAttr;
-        }
-        return '';
-    }
-
-    /**
-     * Returns the html-template for rendering the image-Tag if no template is defined via typoscript the
-     * default <img> tag template is returned
-     *
-     * @param string $layoutKey rendering key
-     * @param array $conf TypoScript configuration properties
-     * @return string
-     * @deprecated will be removed in TYPO3 v11.0.
-     */
-    public function getImageTagTemplate($layoutKey, $conf)
-    {
-        trigger_error('cObj->getImageTagTemplate() will be removed in TYPO3 v11.0. This functionality is integrated into ImageContentObject.', E_USER_DEPRECATED);
-        if ($layoutKey && isset($conf['layout.']) && isset($conf['layout.'][$layoutKey . '.'])) {
-            $imageTagLayout = $this->stdWrap(
-                $conf['layout.'][$layoutKey . '.']['element'] ?? '',
-                $conf['layout.'][$layoutKey . '.']['element.'] ?? []
-            );
-        } else {
-            $imageTagLayout = '<img src="###SRC###" width="###WIDTH###" height="###HEIGHT###" ###PARAMS### ###ALTPARAMS### ###BORDER######SELFCLOSINGTAGSLASH###>';
-        }
-        return $imageTagLayout;
-    }
-
-    /**
-     * Render alternate sources for the image tag. If no source collection is given an empty string is returned.
-     *
-     * @param string $layoutKey rendering key
-     * @param array $conf TypoScript configuration properties
-     * @param string $file
-     * @throws \UnexpectedValueException
-     * @return string
-     * @deprecated will be removed in TYPO3 v11.0.
-     */
-    public function getImageSourceCollection($layoutKey, $conf, $file)
-    {
-        trigger_error('cObj->getImageSourceCollection() will be removed in TYPO3 v11.0. This functionality is integrated into ImageContentObject.', E_USER_DEPRECATED);
-        $sourceCollection = '';
-        if ($layoutKey
-            && isset($conf['sourceCollection.']) && $conf['sourceCollection.']
-            && (
-                isset($conf['layout.'][$layoutKey . '.']['source']) && $conf['layout.'][$layoutKey . '.']['source']
-                || isset($conf['layout.'][$layoutKey . '.']['source.']) && $conf['layout.'][$layoutKey . '.']['source.']
-            )
-        ) {
-
-            // find active sourceCollection
-            $activeSourceCollections = [];
-            foreach ($conf['sourceCollection.'] as $sourceCollectionKey => $sourceCollectionConfiguration) {
-                if (substr($sourceCollectionKey, -1) === '.') {
-                    if (empty($sourceCollectionConfiguration['if.']) || $this->checkIf($sourceCollectionConfiguration['if.'])) {
-                        $activeSourceCollections[] = $sourceCollectionConfiguration;
-                    }
-                }
-            }
-
-            // apply option split to configurations
-            $tsfe = $this->getTypoScriptFrontendController();
-            $typoScriptService = GeneralUtility::makeInstance(TypoScriptService::class);
-            $srcLayoutOptionSplitted = $typoScriptService->explodeConfigurationForOptionSplit((array)$conf['layout.'][$layoutKey . '.'], count($activeSourceCollections));
-
-            // render sources
-            foreach ($activeSourceCollections as $key => $sourceConfiguration) {
-                $sourceLayout = $this->stdWrap(
-                    $srcLayoutOptionSplitted[$key]['source'] ?? '',
-                    $srcLayoutOptionSplitted[$key]['source.'] ?? []
-                );
-
-                $sourceRenderConfiguration = [
-                    'file' => $file,
-                    'file.' => $conf['file.'] ?? null
-                ];
-
-                if (isset($sourceConfiguration['quality']) || isset($sourceConfiguration['quality.'])) {
-                    $imageQuality = $sourceConfiguration['quality'] ?? '';
-                    if (isset($sourceConfiguration['quality.'])) {
-                        $imageQuality = $this->stdWrap($sourceConfiguration['quality'], $sourceConfiguration['quality.']);
-                    }
-                    if ($imageQuality) {
-                        $sourceRenderConfiguration['file.']['params'] = '-quality ' . (int)$imageQuality;
-                    }
-                }
-
-                if (isset($sourceConfiguration['pixelDensity'])) {
-                    $pixelDensity = (int)$this->stdWrap(
-                        $sourceConfiguration['pixelDensity'] ?? '',
-                        $sourceConfiguration['pixelDensity.'] ?? []
-                    );
-                } else {
-                    $pixelDensity = 1;
-                }
-                $dimensionKeys = ['width', 'height', 'maxW', 'minW', 'maxH', 'minH', 'maxWidth', 'maxHeight', 'XY'];
-                foreach ($dimensionKeys as $dimensionKey) {
-                    $dimension = $this->stdWrap(
-                        $sourceConfiguration[$dimensionKey] ?? '',
-                        $sourceConfiguration[$dimensionKey . '.'] ?? []
-                    );
-                    if (!$dimension) {
-                        $dimension = $this->stdWrap(
-                            $conf['file.'][$dimensionKey] ?? '',
-                            $conf['file.'][$dimensionKey . '.'] ?? []
-                        );
-                    }
-                    if ($dimension) {
-                        if (strpos($dimension, 'c') !== false && ($dimensionKey === 'width' || $dimensionKey === 'height')) {
-                            $dimensionParts = explode('c', $dimension, 2);
-                            $dimension = ((int)$dimensionParts[0] * $pixelDensity) . 'c';
-                            if ($dimensionParts[1]) {
-                                $dimension .= $dimensionParts[1];
-                            }
-                        } elseif ($dimensionKey === 'XY') {
-                            $dimensionParts = GeneralUtility::intExplode(',', $dimension, false, 2);
-                            $dimension = $dimensionParts[0] * $pixelDensity;
-                            if ($dimensionParts[1]) {
-                                $dimension .= ',' . $dimensionParts[1] * $pixelDensity;
-                            }
-                        } else {
-                            $dimension = (int)$dimension * $pixelDensity;
-                        }
-                        $sourceRenderConfiguration['file.'][$dimensionKey] = $dimension;
-                        // Remove the stdWrap properties for dimension as they have been processed already above.
-                        unset($sourceRenderConfiguration['file.'][$dimensionKey . '.']);
-                    }
-                }
-                $sourceInfo = $this->getImgResource($sourceRenderConfiguration['file'], $sourceRenderConfiguration['file.']);
-                if ($sourceInfo) {
-                    $sourceConfiguration['width'] = $sourceInfo[0];
-                    $sourceConfiguration['height'] = $sourceInfo[1];
-                    $urlPrefix = '';
-                    if (parse_url($sourceInfo[3], PHP_URL_HOST) === null) {
-                        $urlPrefix = $tsfe->absRefPrefix;
-                    }
-                    $sourceConfiguration['src'] = htmlspecialchars($urlPrefix . $sourceInfo[3]);
-                    $sourceConfiguration['selfClosingTagSlash'] = !empty($tsfe->xhtmlDoctype) ? ' /' : '';
-
-                    $markerTemplateEngine = GeneralUtility::makeInstance(MarkerBasedTemplateService::class);
-                    $oneSourceCollection = $markerTemplateEngine->substituteMarkerArray($sourceLayout, $sourceConfiguration, '###|###', true, true);
-
-                    foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['getImageSourceCollection'] ?? [] as $className) {
-                        $hookObject = GeneralUtility::makeInstance($className);
-                        if (!$hookObject instanceof ContentObjectOneSourceCollectionHookInterface) {
-                            throw new \UnexpectedValueException(
-                                '$hookObject must implement interface ' . ContentObjectOneSourceCollectionHookInterface::class,
-                                1380007853
-                            );
-                        }
-                        $oneSourceCollection = $hookObject->getOneSourceCollection((array)$sourceRenderConfiguration, (array)$sourceConfiguration, $oneSourceCollection, $this);
-                    }
-
-                    $sourceCollection .= $oneSourceCollection;
-                }
-            }
-        }
-        return $sourceCollection;
-    }
-
-    /**
      * Wraps the input string in link-tags that opens the image in a new window.
      *
      * @param string $string String to wrap, probably an <img> tag
      * @param string|File|FileReference $imageFile The original image file
      * @param array $conf TypoScript properties for the "imageLinkWrap" function
      * @return string The input string, $string, wrapped as configured.
-     * @see cImage()
      * @internal This method should be used within TYPO3 Core only
      */
     public function imageLinkWrap($string, $imageFile, $conf)
     {
         $string = (string)$string;
-        $enable = isset($conf['enable.']) ? $this->stdWrap($conf['enable'], $conf['enable.']) : $conf['enable'];
+        $enable = $this->stdWrapValue('enable', $conf ?? []);
         if (!$enable) {
             return $string;
         }
-        $content = (string)$this->typoLink($string, $conf['typolink.']);
+        $content = (string)$this->typoLink($string, $conf['typolink.'] ?? []);
         if (isset($conf['file.']) && is_scalar($imageFile)) {
             $imageFile = $this->stdWrap((string)$imageFile, $conf['file.']);
         }
@@ -1334,13 +1082,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
         if ($content === $string && $file !== null) {
             $parameterNames = ['width', 'height', 'effects', 'bodyTag', 'title', 'wrap', 'crop'];
             $parameters = [];
-            $sample = isset($conf['sample.']) ? $this->stdWrap($conf['sample'], $conf['sample.']) : $conf['sample'];
+            $sample = $this->stdWrapValue('sample', $conf ?? []);
             if ($sample) {
                 $parameters['sample'] = 1;
             }
             foreach ($parameterNames as $parameterName) {
                 if (isset($conf[$parameterName . '.'])) {
-                    $conf[$parameterName] = $this->stdWrap($conf[$parameterName], $conf[$parameterName . '.']);
+                    $conf[$parameterName] = $this->stdWrap($conf[$parameterName] ?? '', $conf[$parameterName . '.'] ?? []);
                 }
                 if (isset($conf[$parameterName]) && $conf[$parameterName]) {
                     $parameters[$parameterName] = $conf[$parameterName];
@@ -1353,11 +1101,11 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 $params .= '&parameters' . rawurlencode('[') . $index . rawurlencode(']') . '=' . rawurlencode($chunk);
             }
             $url = $this->getTypoScriptFrontendController()->absRefPrefix . 'index.php?eID=tx_cms_showpic&file=' . $file->getUid() . $params;
-            $directImageLink = isset($conf['directImageLink.']) ? $this->stdWrap($conf['directImageLink'], $conf['directImageLink.']) : $conf['directImageLink'];
+            $directImageLink = $this->stdWrapValue('directImageLink', $conf ?? []);
             if ($directImageLink) {
                 $imgResourceConf = [
                     'file' => $imageFile,
-                    'file.' => $conf
+                    'file.' => $conf,
                 ];
                 $url = $this->cObjGetSingle('IMG_RESOURCE', $imgResourceConf);
                 if (!$url) {
@@ -1369,39 +1117,42 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $target = '';
             $xhtmlDocType = $this->getTypoScriptFrontendController()->xhtmlDoctype;
             if ($xhtmlDocType !== 'xhtml_strict' && $xhtmlDocType !== 'xhtml_11') {
-                $target = isset($conf['target.'])
-                    ? (string)$this->stdWrap($conf['target'], $conf['target.'])
-                    : (string)$conf['target'];
+                $target = (string)$this->stdWrapValue('target', $conf ?? []);
                 if ($target === '') {
                     $target = 'thePicture';
                 }
             }
             $a1 = '';
             $a2 = '';
-            $conf['JSwindow'] = isset($conf['JSwindow.']) ? $this->stdWrap($conf['JSwindow'], $conf['JSwindow.']) : $conf['JSwindow'];
+            $conf['JSwindow'] = $this->stdWrapValue('JSwindow', $conf ?? []);
             if ($conf['JSwindow']) {
-                if ($conf['JSwindow.']['altUrl'] || $conf['JSwindow.']['altUrl.']) {
-                    $altUrl = isset($conf['JSwindow.']['altUrl.']) ? $this->stdWrap($conf['JSwindow.']['altUrl'], $conf['JSwindow.']['altUrl.']) : $conf['JSwindow.']['altUrl'];
-                    if ($altUrl) {
-                        $url = $altUrl . ($conf['JSwindow.']['altUrl_noDefaultParams'] ? '' : '?file=' . rawurlencode($imageFile) . $params);
-                    }
+                $altUrl = $this->stdWrapValue('altUrl', $conf['JSwindow.'] ?? []);
+                if ($altUrl) {
+                    $url = $altUrl . (($conf['JSwindow.']['altUrl_noDefaultParams'] ?? false) ? '' : '?file=' . rawurlencode((string)$imageFile) . $params);
                 }
 
                 $processedFile = $file->process(ProcessedFile::CONTEXT_IMAGECROPSCALEMASK, $conf);
-                $JSwindowExpand = isset($conf['JSwindow.']['expand.']) ? $this->stdWrap($conf['JSwindow.']['expand'], $conf['JSwindow.']['expand.']) : $conf['JSwindow.']['expand'];
+                $JSwindowExpand = $this->stdWrapValue('expand', $conf['JSwindow.'] ?? []);
                 $offset = GeneralUtility::intExplode(',', $JSwindowExpand . ',');
-                $newWindow = isset($conf['JSwindow.']['newWindow.']) ? $this->stdWrap($conf['JSwindow.']['newWindow'], $conf['JSwindow.']['newWindow.']) : $conf['JSwindow.']['newWindow'];
+                $newWindow = $this->stdWrapValue('newWindow', $conf['JSwindow.'] ?? []);
                 $params = [
                     'width' => ($processedFile->getProperty('width') + $offset[0]),
                     'height' => ($processedFile->getProperty('height') + $offset[1]),
                     'status' => '0',
-                    'menubar' => '0'
+                    'menubar' => '0',
                 ];
                 // params override existing parameters from above, or add more
-                $windowParams = isset($conf['JSwindow.']['params.']) ? $this->stdWrap($conf['JSwindow.']['params'], $conf['JSwindow.']['params.']) : $conf['JSwindow.']['params'];
+                $windowParams = (string)$this->stdWrapValue('params', $conf['JSwindow.'] ?? []);
                 $windowParams = explode(',', $windowParams);
                 foreach ($windowParams as $windowParam) {
-                    [$paramKey, $paramValue] = explode('=', $windowParam);
+                    $windowParamParts = explode('=', $windowParam);
+                    $paramKey = $windowParamParts[0];
+                    $paramValue = $windowParamParts[1] ?? null;
+
+                    if ($paramKey === '') {
+                        continue;
+                    }
+
                     if ($paramValue !== '') {
                         $params[$paramKey] = $paramValue;
                     } else {
@@ -1413,18 +1164,25 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     $paramString .= htmlspecialchars((string)$paramKey) . '=' . htmlspecialchars((string)$paramValue) . ',';
                 }
 
-                $onClick = 'openPic('
-                    . GeneralUtility::quoteJSvalue($this->getTypoScriptFrontendController()->baseUrlWrap($url)) . ','
-                    . '\'' . ($newWindow ? md5($url) : 'thePicture') . '\','
-                    . GeneralUtility::quoteJSvalue(rtrim($paramString, ',')) . '); return false;';
-                $a1 = '<a href="' . htmlspecialchars($url) . '"'
-                    . ' onclick="' . htmlspecialchars($onClick) . '"'
-                    . ($target !== '' ? ' target="' . htmlspecialchars($target) . '"' : '')
-                    . $this->getTypoScriptFrontendController()->ATagParams . '>';
+                $attrs = [
+                    'href' => (string)$url,
+                    'data-window-url' => $this->getTypoScriptFrontendController()->baseUrlWrap($url),
+                    'data-window-target' => $newWindow ? md5((string)$url) : 'thePicture',
+                    'data-window-features' => rtrim($paramString, ','),
+                ];
+                if ($target !== '') {
+                    $attrs['target'] = $target;
+                }
+
+                $a1 = sprintf(
+                    '<a %s%s>',
+                    GeneralUtility::implodeAttributes($attrs, true),
+                    trim($this->getTypoScriptFrontendController()->config['config']['ATagParams'] ?? '') ? ' ' . trim($this->getTypoScriptFrontendController()->config['config']['ATagParams']) : ''
+                );
                 $a2 = '</a>';
-                $this->getTypoScriptFrontendController()->setJS('openPic');
+                $this->addDefaultFrontendJavaScript();
             } else {
-                $conf['linkParams.']['directImageLink'] = (bool)$conf['directImageLink'];
+                $conf['linkParams.']['directImageLink'] = (bool)($conf['directImageLink'] ?? false);
                 $conf['linkParams.']['parameter'] = $url;
                 $string = $this->typoLink($string, $conf['linkParams.']);
             }
@@ -1448,71 +1206,9 @@ class ContentObjectRenderer implements LoggerAwareInterface
     {
         $tstamp = (int)$tstamp;
         $tsfe = $this->getTypoScriptFrontendController();
-        if ($tstamp > (int)$tsfe->register['SYS_LASTCHANGED']) {
+        if ($tstamp > (int)($tsfe->register['SYS_LASTCHANGED'] ?? 0)) {
             $tsfe->register['SYS_LASTCHANGED'] = $tstamp;
         }
-    }
-
-    /**
-     * Wraps the input string by the $wrap value and implements the "linkWrap" data type as well.
-     * The "linkWrap" data type means that this function will find any integer encapsulated in {} (curly braces) in the first wrap part and substitute it with the corresponding page uid from the rootline where the found integer is pointing to the key in the rootline. See link below.
-     *
-     * @param string $content Input string
-     * @param string $wrap A string where the first two parts separated by "|" (vertical line) will be wrapped around the input string
-     * @return string Wrapped output string
-     * @see wrap()
-     * @see cImage()
-     * @deprecated will be removed in TYPO3 v11.0.
-     */
-    public function linkWrap($content, $wrap)
-    {
-        trigger_error('cObj->linkWrap() will be removed in TYPO3 v11.0. This functionality is integrated into ImageContentObject.', E_USER_DEPRECATED);
-        $wrapArr = explode('|', $wrap);
-        if (preg_match('/\\{([0-9]*)\\}/', $wrapArr[0], $reg)) {
-            $uid = $this->getTypoScriptFrontendController()->tmpl->rootLine[$reg[1]]['uid'] ?? null;
-            if ($uid) {
-                $wrapArr[0] = str_replace($reg[0], $uid, $wrapArr[0]);
-            }
-        }
-        return trim($wrapArr[0] ?? '') . $content . trim($wrapArr[1] ?? '');
-    }
-
-    /**
-     * An abstraction method which creates an alt or title parameter for an HTML img, applet, area or input element and the FILE content element.
-     * From the $conf array it implements the properties "altText", "titleText" and "longdescURL"
-     *
-     * @param array $conf TypoScript configuration properties
-     * @param bool $longDesc If set, the longdesc attribute will be generated - must only be used for img elements!
-     * @return string Parameter string containing alt and title parameters (if any)
-     * @deprecated will be removed in TYPO3 v11.0.
-     */
-    public function getAltParam($conf, $longDesc = true)
-    {
-        trigger_error('cObj->getAltParam() will be removed in TYPO3 v11.0. This functionality is integrated into ImageContentObject.', E_USER_DEPRECATED);
-        $altText = isset($conf['altText.']) ? trim($this->stdWrap($conf['altText'], $conf['altText.'])) : trim($conf['altText']);
-        $titleText = isset($conf['titleText.']) ? trim($this->stdWrap($conf['titleText'], $conf['titleText.'])) : trim($conf['titleText']);
-        if (isset($conf['longdescURL.']) && $this->getTypoScriptFrontendController()->config['config']['doctype'] !== 'html5') {
-            $longDescUrl = $this->typoLink_URL($conf['longdescURL.']);
-        } else {
-            $longDescUrl = trim($conf['longdescURL']);
-        }
-        $longDescUrl = strip_tags($longDescUrl);
-
-        // "alt":
-        $altParam = ' alt="' . htmlspecialchars($altText) . '"';
-        // "title":
-        $emptyTitleHandling = isset($conf['emptyTitleHandling.']) ? $this->stdWrap($conf['emptyTitleHandling'], $conf['emptyTitleHandling.']) : $conf['emptyTitleHandling'];
-        // Choices: 'keepEmpty' | 'useAlt' | 'removeAttr'
-        if ($titleText || $emptyTitleHandling === 'keepEmpty') {
-            $altParam .= ' title="' . htmlspecialchars($titleText) . '"';
-        } elseif (!$titleText && $emptyTitleHandling === 'useAlt') {
-            $altParam .= ' title="' . htmlspecialchars($altText) . '"';
-        }
-        // "longDesc" URL
-        if ($longDesc && !empty($longDescUrl)) {
-            $altParam .= ' longdesc="' . htmlspecialchars($longDescUrl) . '"';
-        }
-        return $altParam;
     }
 
     /**
@@ -1520,25 +1216,26 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * Uses the ATagParams property.
      *
      * @param array $conf TypoScript configuration properties
-     * @param bool|int $addGlobal If set, will add the global config.ATagParams to the link
+     * @param bool|int|null $addGlobal If set, will add the global config.ATagParams to the link. @deprecated will be removed in TYPO3 v12.0.
      * @return string String containing the parameters to the A tag (if non empty, with a leading space)
      * @see typolink()
      */
-    public function getATagParams($conf, $addGlobal = 1)
+    public function getATagParams($conf, $addGlobal = null)
     {
-        $aTagParams = '';
-        if ($conf['ATagParams.'] ?? false) {
-            $aTagParams = ' ' . $this->stdWrap($conf['ATagParams'], $conf['ATagParams.']);
-        } elseif ($conf['ATagParams'] ?? false) {
-            $aTagParams = ' ' . $conf['ATagParams'];
+        $aTagParams = ' ' . $this->stdWrapValue('ATagParams', $conf ?? []);
+        if ($addGlobal !== null) {
+            trigger_error('Setting the second argument $addGlobal of $cObj->getATagParams will have no effect in TYPO3 v12.0 anymore.', E_USER_DEPRECATED);
         }
-        if ($addGlobal) {
-            $aTagParams = ' ' . trim($this->getTypoScriptFrontendController()->ATagParams . $aTagParams);
+        // Add the global config.ATagParams if $addGlobal is NULL (default) or set to TRUE.
+        // @deprecated The if clause can be removed in v12
+        if ($addGlobal === null || $addGlobal) {
+            $globalParams = trim($this->getTypoScriptFrontendController()->config['config']['ATagParams'] ?? '');
+            $aTagParams = ' ' . trim($globalParams . $aTagParams);
         }
         // Extend params
         $_params = [
             'conf' => &$conf,
-            'aTagParams' => &$aTagParams
+            'aTagParams' => &$aTagParams,
         ];
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['getATagParamsPostProc'] ?? [] as $className) {
             $processor = GeneralUtility::makeInstance($className);
@@ -1553,28 +1250,6 @@ class ContentObjectRenderer implements LoggerAwareInterface
         return $aTagParams;
     }
 
-    /**
-     * All extension links should ask this function for additional properties to their tags.
-     * Designed to add for instance an "onclick" property for site tracking systems.
-     *
-     * @param string $URL URL of the website
-     * @param string $TYPE
-     * @return string The additional tag properties
-     * @internal This method will be removed as it serves no purpose anymore in TYPO3 v11.0
-     */
-    public function extLinkATagParams($URL, $TYPE)
-    {
-        $out = '';
-        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['extLinkATagParamsHandler'])) {
-            trigger_error('The hook $TYPO3_CONF_VARS[SC_OPTIONS][tslib/class.tslib_content.php][extLinkATagParamsHandler] will be removed in TYPO3 v11.0. Use a custom LinkHandler instead.', E_USER_DEPRECATED);
-            $extLinkATagParamsHandler = GeneralUtility::makeInstance($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['extLinkATagParamsHandler']);
-            if (method_exists($extLinkATagParamsHandler, 'main')) {
-                $out .= trim($extLinkATagParamsHandler->main($URL, $TYPE, $this));
-            }
-        }
-        return trim($out) ? ' ' . trim($out) : '';
-    }
-
     /***********************************************
      *
      * HTML template processing functions
@@ -1584,7 +1259,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     /**
      * Sets the current file object during iterations over files.
      *
-     * @param File $fileObject The file object.
+     * @param File|FileReference|Folder|string|null $fileObject The file object.
      */
     public function setCurrentFile($fileObject)
     {
@@ -1594,7 +1269,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     /**
      * Gets the current file object during iterations over files.
      *
-     * @return File The current file object.
+     * @return File|FileReference|Folder|string|null The current file object.
      */
     public function getCurrentFile()
     {
@@ -1611,11 +1286,9 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * Basically "stdWrap" performs some processing of a value based on properties in the input $conf array(holding the TypoScript "stdWrap properties")
      * See the link below for a complete list of properties and what they do. The order of the table with properties found in TSref (the link) follows the actual order of implementation in this function.
      *
-     * If $this->alternativeData is an array it's used instead of the $this->data array in ->getData
-     *
      * @param string $content Input value undergoing processing in this function. Possibly substituted by other values fetched from another source.
      * @param array $conf TypoScript "stdWrap properties".
-     * @return string The processed input value
+     * @return string|null The processed input value
      */
     public function stdWrap($content = '', $conf = [])
     {
@@ -1635,9 +1308,9 @@ class ContentObjectRenderer implements LoggerAwareInterface
 
         // Cache handling
         if (isset($conf['cache.']) && is_array($conf['cache.'])) {
-            $conf['cache.']['key'] = $this->stdWrap($conf['cache.']['key'], $conf['cache.']['key.']);
-            $conf['cache.']['tags'] = $this->stdWrap($conf['cache.']['tags'], $conf['cache.']['tags.']);
-            $conf['cache.']['lifetime'] = $this->stdWrap($conf['cache.']['lifetime'], $conf['cache.']['lifetime.']);
+            $conf['cache.']['key'] = $this->stdWrapValue('key', $conf['cache.'] ?? []);
+            $conf['cache.']['tags'] = $this->stdWrapValue('tags', $conf['cache.'] ?? []);
+            $conf['cache.']['lifetime'] = $this->stdWrapValue('lifetime', $conf['cache.'] ?? []);
             $conf['cacheRead'] = 1;
             $conf['cacheStore'] = 1;
         }
@@ -1666,7 +1339,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         // Check if there's already content available before processing
                         // any ifEmpty or ifBlank stdWrap properties
                         if (($functionName === 'ifBlank' && $content !== '') ||
-                            ($functionName === 'ifEmpty' && trim($content) !== '')) {
+                            ($functionName === 'ifEmpty' && !empty(trim((string)$content)))) {
                             continue;
                         }
 
@@ -1674,13 +1347,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     }
                 }
                 // Check if key is still containing something, since it might have been changed by next level stdWrap before
-                if ((isset($conf[$functionName]) || $conf[$functionProperties])
-                    && ($functionType !== 'boolean' || $conf[$functionName])
+                if ((isset($conf[$functionName]) || ($conf[$functionProperties] ?? null))
+                    && ($functionType !== 'boolean' || ($conf[$functionName] ?? null))
                 ) {
                     // Get just that part of $conf that is needed for the particular function
                     $singleConf = [
                         $functionName => $conf[$functionName] ?? null,
-                        $functionProperties => $conf[$functionProperties] ?? null
+                        $functionProperties => $conf[$functionProperties] ?? null,
                     ];
                     // Hand over the whole $conf array to the stdWrapHookObjects
                     if ($functionType === 'hook') {
@@ -1692,7 +1365,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     // Call the function with the prefix stdWrap_ to make sure nobody can execute functions just by adding their name to the TS Array
                     $functionName = 'stdWrap_' . $functionName;
                     $content = $this->{$functionName}($content, $singleConf);
-                } elseif ($functionType === 'boolean' && !$conf[$functionName]) {
+                } elseif ($functionType === 'boolean' && !($conf[$functionName] ?? null)) {
                     $isExecuted[$functionName] = true;
                     $isExecuted[$functionProperties] = true;
                 }
@@ -1709,8 +1382,8 @@ class ContentObjectRenderer implements LoggerAwareInterface
      *
      * @param string $key The config variable key (from TS array).
      * @param array $config The TypoScript array.
-     * @param string $defaultValue Optional default value.
-     * @return string Value of the config variable
+     * @param string|int|bool|null $defaultValue Optional default value.
+     * @return string|int|bool|null Value of the config variable
      */
     public function stdWrapValue($key, array $config, $defaultValue = '')
     {
@@ -1724,7 +1397,8 @@ class ContentObjectRenderer implements LoggerAwareInterface
             return $defaultValue;
         }
         $stdWrapped = $this->stdWrap($config[$key], $config[$key . '.']);
-        return $stdWrapped ?: $defaultValue;
+        // The string "0" should be returned.
+        return $stdWrapped !== '' ? $stdWrapped : $defaultValue;
     }
 
     /**
@@ -1770,9 +1444,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_addPageCacheTags($content = '', $conf = [])
     {
-        $tags = isset($conf['addPageCacheTags.'])
-            ? $this->stdWrap($conf['addPageCacheTags'], $conf['addPageCacheTags.'])
-            : $conf['addPageCacheTags'];
+        $tags = (string)$this->stdWrapValue('addPageCacheTags', $conf ?? []);
         if (!empty($tags)) {
             $cacheTags = GeneralUtility::trimExplode(',', $tags, true);
             $this->getTypoScriptFrontendController()->addCacheTags($cacheTags);
@@ -1837,8 +1509,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     }
 
     /**
-     * data
-     * Gets content from different sources based on getText functions, makes use of alternativeData, when set
+     * Gets content from different sources based on getText functions.
      *
      * @param string $content Input value undergoing processing in this function.
      * @param array $conf stdWrap properties for data.
@@ -1846,8 +1517,9 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_data($content = '', $conf = [])
     {
+        // @deprecated since v11, will be removed in v12. Drop together with property $this->alternativeData.
+        // @todo v12 version: "return $this->getData($conf['data'], $this->data);"
         $content = $this->getData($conf['data'], is_array($this->alternativeData) ? $this->alternativeData : $this->data);
-        // This must be unset directly after
         $this->alternativeData = '';
         return $content;
     }
@@ -1858,7 +1530,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      *
      * @param string $content Input value undergoing processing in this function.
      * @param array $conf stdWrap properties for field.
-     * @return string The processed input value
+     * @return string|null The processed input value
      */
     public function stdWrap_field($content = '', $conf = [])
     {
@@ -1876,7 +1548,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_current($content = '', $conf = [])
     {
-        return $this->data[$this->currentValKey];
+        return $this->getCurrentVal();
     }
 
     /**
@@ -1992,7 +1664,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_ifEmpty($content = '', $conf = [])
     {
-        if (!trim($content)) {
+        if (empty(trim((string)$content))) {
             $content = $conf['ifEmpty'];
         }
         return $content;
@@ -2009,7 +1681,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_ifBlank($content = '', $conf = [])
     {
-        if (trim($content) === '') {
+        if (trim((string)$content) === '') {
             $content = $conf['ifBlank'];
         }
         return $content;
@@ -2039,7 +1711,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_trim($content = '')
     {
-        return trim($content);
+        return trim((string)$content);
     }
 
     /**
@@ -2053,20 +1725,14 @@ class ContentObjectRenderer implements LoggerAwareInterface
     public function stdWrap_strPad($content = '', $conf = [])
     {
         // Must specify a length in conf for this to make sense
-        $length = 0;
+        $length = (int)$this->stdWrapValue('length', $conf['strPad.'] ?? [], 0);
         // Padding with space is PHP-default
-        $padWith = ' ';
+        $padWith = (string)$this->stdWrapValue('padWith', $conf['strPad.'] ?? [], ' ');
         // Padding on the right side is PHP-default
         $padType = STR_PAD_RIGHT;
-        if (!empty($conf['strPad.']['length'])) {
-            $length = isset($conf['strPad.']['length.']) ? $this->stdWrap($conf['strPad.']['length'], $conf['strPad.']['length.']) : $conf['strPad.']['length'];
-            $length = (int)$length;
-        }
-        if (isset($conf['strPad.']['padWith']) && (string)$conf['strPad.']['padWith'] !== '') {
-            $padWith = isset($conf['strPad.']['padWith.']) ? $this->stdWrap($conf['strPad.']['padWith'], $conf['strPad.']['padWith.']) : $conf['strPad.']['padWith'];
-        }
+
         if (!empty($conf['strPad.']['type'])) {
-            $type = isset($conf['strPad.']['type.']) ? $this->stdWrap($conf['strPad.']['type'], $conf['strPad.']['type.']) : $conf['strPad.']['type'];
+            $type = (string)$this->stdWrapValue('type', $conf['strPad.'] ?? []);
             if (strtolower($type) === 'left') {
                 $padType = STR_PAD_LEFT;
             } elseif (strtolower($type) === 'both') {
@@ -2296,7 +1962,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_hash($content = '', array $conf = [])
     {
-        $algorithm = isset($conf['hash.']) ? $this->stdWrap($conf['hash'], $conf['hash.']) : $conf['hash'];
+        $algorithm = (string)$this->stdWrapValue('hash', $conf ?? []);
         if (function_exists('hash') && in_array($algorithm, hash_algos())) {
             return hash($algorithm, $content);
         }
@@ -2367,16 +2033,17 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * @param string $content Input value undergoing processing in this function.
      * @param array $conf stdWrap properties for strftime.
      * @return string The processed input value
+     * @todo @todo Replace deprecated strftime/gmstrftime and whole method in php 8.1. Suppress warning in v11.
      */
     public function stdWrap_strftime($content = '', $conf = [])
     {
         // Check for zero length string to mimic default case of strtime/gmstrftime
         $content = (string)$content === '' ? $GLOBALS['EXEC_TIME'] : (int)$content;
         $content = (isset($conf['strftime.']['GMT']) && $conf['strftime.']['GMT'])
-            ? gmstrftime($conf['strftime'] ?? null, $content)
-            : strftime($conf['strftime'] ?? null, $content);
+            ? @gmstrftime($conf['strftime'] ?? null, $content)
+            : @strftime($conf['strftime'] ?? null, $content);
         if (!empty($conf['strftime.']['charset'])) {
-            $output = mb_convert_encoding($content, 'utf-8', trim(strtolower($conf['strftime.']['charset'])));
+            $output = mb_convert_encoding((string)$content, 'utf-8', trim(strtolower($conf['strftime.']['charset'])));
             return $output ?: $content;
         }
         return $content;
@@ -2435,7 +2102,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_bytes($content = '', $conf = [])
     {
-        return GeneralUtility::formatSize((int)$content, $conf['bytes.']['labels'], $conf['bytes.']['base']);
+        return GeneralUtility::formatSize((int)$content, $conf['bytes.']['labels'] ?? '', $conf['bytes.']['base'] ?? 0);
     }
 
     /**
@@ -2542,7 +2209,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_doubleBrTag($content = '', $conf = [])
     {
-        return preg_replace('/\R{1,2}[\t\x20]*\R{1,2}/', $conf['doubleBrTag'] ?? null, $content);
+        return preg_replace('/\R{1,2}[\t\x20]*\R{1,2}/', $conf['doubleBrTag'] ?? '', $content);
     }
 
     /**
@@ -2568,7 +2235,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function stdWrap_brTag($content = '', $conf = [])
     {
-        return str_replace(LF, $conf['brTag'] ?? null, $content);
+        return str_replace(LF, (string)($conf['brTag'] ?? ''), $content);
     }
 
     /**
@@ -2818,7 +2485,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     {
         $sortedKeysArray = ArrayUtility::filterAndSortByNumericKeys($conf['orderedStdWrap.'], true);
         foreach ($sortedKeysArray as $key) {
-            $content = $this->stdWrap($content, $conf['orderedStdWrap.'][$key . '.'] ?? null);
+            $content = (string)$this->stdWrap($content, $conf['orderedStdWrap.'][$key . '.'] ?? null);
         }
         return $content;
     }
@@ -2878,7 +2545,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
             'postUserFunc' => $conf['postUserFuncInt'],
             'conf' => $conf['postUserFuncInt.'],
             'type' => 'POSTUSERFUNC',
-            'cObj' => serialize($this)
+            'cObj' => serialize($this),
         ];
         $content = '<!--' . $substKey . '-->';
         return $content;
@@ -2910,6 +2577,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * @param string $content Input value undergoing processing in this function.
      * @param array $conf stdWrap properties for editIcons.
      * @return string The processed input value
+     * @deprecated since v11, will be removed with v12. Drop together with other editIcon removals.
      */
     public function stdWrap_editIcons($content = '', $conf = [])
     {
@@ -2929,6 +2597,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * @param string $content Input value undergoing processing in this function.
      * @param array $conf stdWrap properties for editPanel.
      * @return string The processed input value
+     * @deprecated since v11, will be removed with v12. Drop together with other editPanel removals.
      */
     public function stdWrap_editPanel($content = '', $conf = [])
     {
@@ -2970,7 +2639,6 @@ class ContentObjectRenderer implements LoggerAwareInterface
         if (empty($key)) {
             return $content;
         }
-        /** @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface $cacheFrontend */
         $cacheFrontend = GeneralUtility::makeInstance(CacheManager::class)->getCache('hash');
         $tags = $this->calculateCacheTags($conf['cache.']);
         $lifetime = $this->calculateCacheLifetime($conf['cache.']);
@@ -2979,7 +2647,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 'key' => $key,
                 'content' => $content,
                 'lifetime' => $lifetime,
-                'tags' => $tags
+                'tags' => $tags,
             ];
             $ref = $this; // introduced for phpstan to not lose type information when passing $this into callUserFunction
             GeneralUtility::callUserFunction($_funcRef, $params, $ref);
@@ -3043,6 +2711,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     {
         debug($this->data, '$cObj->data:');
         if (is_array($this->alternativeData)) {
+            // @deprecated since v11, will be removed in v12. Drop together with property $this->alternativeData
             debug($this->alternativeData, '$this->alternativeData');
         }
         return $content;
@@ -3062,7 +2731,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         $conf['select.']['selectFields'] = 'count(*)';
         $statement = $this->exec_getQuery($conf['table'], $conf['select.']);
 
-        return (int)$statement->fetchColumn(0);
+        return (int)$statement->fetchOne();
     }
 
     /**
@@ -3089,7 +2758,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $listNum = (string)random_int(0, count($temp) - 1);
         }
         $index = $this->calc(str_ireplace('last', $last, $listNum));
-        return $temp[$index];
+        return $temp[$index] ?? '';
     }
 
     /**
@@ -3117,53 +2786,51 @@ class ContentObjectRenderer implements LoggerAwareInterface
             }
         }
         if (isset($conf['isTrue']) || isset($conf['isTrue.'])) {
-            $isTrue = isset($conf['isTrue.']) ? trim($this->stdWrap($conf['isTrue'], $conf['isTrue.'])) : trim($conf['isTrue']);
+            $isTrue = trim((string)$this->stdWrapValue('isTrue', $conf ?? []));
             if (!$isTrue) {
                 $flag = false;
             }
         }
         if (isset($conf['isFalse']) || isset($conf['isFalse.'])) {
-            $isFalse = isset($conf['isFalse.']) ? trim($this->stdWrap($conf['isFalse'], $conf['isFalse.'])) : trim($conf['isFalse']);
+            $isFalse = trim((string)$this->stdWrapValue('isFalse', $conf ?? []));
             if ($isFalse) {
                 $flag = false;
             }
         }
         if (isset($conf['isPositive']) || isset($conf['isPositive.'])) {
-            $number = isset($conf['isPositive.']) ? $this->calc($this->stdWrap($conf['isPositive'], $conf['isPositive.'])) : $this->calc($conf['isPositive']);
+            $number = $this->calc((string)$this->stdWrapValue('isPositive', $conf ?? []));
             if ($number < 1) {
                 $flag = false;
             }
         }
         if ($flag) {
-            $value = isset($conf['value.'])
-                ? trim($this->stdWrap($conf['value'] ?? '', $conf['value.']))
-                : trim($conf['value'] ?? '');
+            $value = trim((string)$this->stdWrapValue('value', $conf ?? []));
             if (isset($conf['isGreaterThan']) || isset($conf['isGreaterThan.'])) {
-                $number = isset($conf['isGreaterThan.']) ? trim($this->stdWrap($conf['isGreaterThan'], $conf['isGreaterThan.'])) : trim($conf['isGreaterThan']);
+                $number = trim((string)$this->stdWrapValue('isGreaterThan', $conf ?? []));
                 if ($number <= $value) {
                     $flag = false;
                 }
             }
             if (isset($conf['isLessThan']) || isset($conf['isLessThan.'])) {
-                $number = isset($conf['isLessThan.']) ? trim($this->stdWrap($conf['isLessThan'], $conf['isLessThan.'])) : trim($conf['isLessThan']);
+                $number = trim((string)$this->stdWrapValue('isLessThan', $conf ?? []));
                 if ($number >= $value) {
                     $flag = false;
                 }
             }
             if (isset($conf['equals']) || isset($conf['equals.'])) {
-                $number = isset($conf['equals.']) ? trim($this->stdWrap($conf['equals'], $conf['equals.'])) : trim($conf['equals']);
+                $number = trim((string)$this->stdWrapValue('equals', $conf ?? []));
                 if ($number != $value) {
                     $flag = false;
                 }
             }
             if (isset($conf['isInList']) || isset($conf['isInList.'])) {
-                $number = isset($conf['isInList.']) ? trim($this->stdWrap($conf['isInList'], $conf['isInList.'])) : trim($conf['isInList']);
+                $number = trim((string)$this->stdWrapValue('isInList', $conf ?? []));
                 if (!GeneralUtility::inList($value, $number)) {
                     $flag = false;
                 }
             }
             if (isset($conf['bitAnd']) || isset($conf['bitAnd.'])) {
-                $number = (int)(isset($conf['bitAnd.']) ? trim($this->stdWrap($conf['bitAnd'], $conf['bitAnd.'])) : trim($conf['bitAnd']));
+                $number = (int)trim((string)$this->stdWrapValue('bitAnd', $conf ?? []));
                 if ((new BitSet($number))->get($value) === false) {
                     $flag = false;
                 }
@@ -3342,9 +3009,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * @return string The processed input value.
      * @internal
      * @see stdWrap()
+     * @todo Set signature to (string $content, string $options): string as breaking change in v12 and remove string
+     *       casts of $content and $option.
      */
     public function cropHTML($content, $options)
     {
+        $content = (string)$content;
+        $options = (string)$options;
         $options = explode('|', $options);
         $chars = (int)$options[0];
         $absChars = abs($chars);
@@ -3394,7 +3065,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
 			)';
         $splittedContent = preg_split('%' . $tagsRegEx . '%xs', $content, -1, PREG_SPLIT_DELIM_CAPTURE);
         if ($splittedContent === false) {
-            $this->logger->debug('Unable to split "' . $content . '" into tags.');
+            $this->logger->debug('Unable to split "{content}" into tags.', ['content' => $content]);
             $splittedContent = [];
         }
         // Reverse array if we are cropping from right.
@@ -3487,7 +3158,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
             array_splice($splittedContent, $croppedOffset + 1);
         }
         $splittedContent = array_merge($splittedContent, [
-            $croppedOffset !== null ? $replacementForEllipsis : ''
+            $croppedOffset !== null ? $replacementForEllipsis : '',
         ], $closingTags);
         // Reverse array once again if we are cropping from the end.
         if ($chars < 0) {
@@ -3547,37 +3218,36 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function splitObj($value, $conf)
     {
-        $conf['token'] = isset($conf['token.']) ? $this->stdWrap($conf['token'], $conf['token.']) : $conf['token'];
+        $conf['token'] = isset($conf['token.']) ? $this->stdWrap($conf['token'] ?? '', $conf['token.']) : $conf['token'] ?? '';
         if ($conf['token'] === '') {
             return $value;
         }
         $valArr = explode($conf['token'], $value);
 
         // return value directly by returnKey. No further processing
-        if (!empty($valArr) && (MathUtility::canBeInterpretedAsInteger($conf['returnKey'] ?? null) || ($conf['returnKey.'] ?? false))
-        ) {
-            $key = isset($conf['returnKey.']) ? (int)$this->stdWrap($conf['returnKey'], $conf['returnKey.']) : (int)$conf['returnKey'];
+        if (!empty($valArr) && (MathUtility::canBeInterpretedAsInteger($conf['returnKey'] ?? null) || ($conf['returnKey.'] ?? false))) {
+            $key = (int)$this->stdWrapValue('returnKey', $conf ?? []);
             return $valArr[$key] ?? '';
         }
 
         // return the amount of elements. No further processing
-        if (!empty($valArr) && ($conf['returnCount'] || $conf['returnCount.'])) {
-            $returnCount = isset($conf['returnCount.']) ? (bool)$this->stdWrap($conf['returnCount'], $conf['returnCount.']) : (bool)$conf['returnCount'];
+        if (!empty($valArr) && (($conf['returnCount'] ?? false) || ($conf['returnCount.'] ?? false))) {
+            $returnCount = (bool)$this->stdWrapValue('returnCount', $conf ?? []);
             return $returnCount ? count($valArr) : 0;
         }
 
         // calculate splitCount
         $splitCount = count($valArr);
-        $max = isset($conf['max.']) ? (int)$this->stdWrap($conf['max'], $conf['max.']) : (int)$conf['max'];
+        $max = (int)$this->stdWrapValue('max', $conf ?? []);
         if ($max && $splitCount > $max) {
             $splitCount = $max;
         }
-        $min = isset($conf['min.']) ? (int)$this->stdWrap($conf['min'], $conf['min.']) : (int)$conf['min'];
+        $min = (int)$this->stdWrapValue('min', $conf ?? []);
         if ($min && $splitCount < $min) {
             $splitCount = $min;
         }
-        $wrap = isset($conf['wrap.']) ? (string)$this->stdWrap($conf['wrap'], $conf['wrap.']) : (string)$conf['wrap'];
-        $cObjNumSplitConf = isset($conf['cObjNum.']) ? (string)$this->stdWrap($conf['cObjNum'], $conf['cObjNum.']) : (string)$conf['cObjNum'];
+        $wrap = (string)$this->stdWrapValue('wrap', $conf ?? []);
+        $cObjNumSplitConf = isset($conf['cObjNum.']) ? $this->stdWrap($conf['cObjNum'] ?? '', $conf['cObjNum.'] ?? []) : (string)($conf['cObjNum'] ?? '');
         $splitArr = [];
         if ($wrap !== '' || $cObjNumSplitConf !== '') {
             $splitArr['wrap'] = $wrap;
@@ -3590,13 +3260,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $this->getTypoScriptFrontendController()->register['SPLIT_COUNT'] = $a;
             $value = '' . $valArr[$a];
             $this->data[$this->currentValKey] = $value;
-            if ($splitArr[$a]['cObjNum']) {
+            if ($splitArr[$a]['cObjNum'] ?? false) {
                 $objName = (int)$splitArr[$a]['cObjNum'];
-                $value = isset($conf[$objName . '.'])
+                $value = (string)(isset($conf[$objName . '.'])
                     ? $this->stdWrap($this->cObjGet($conf[$objName . '.'], $objName . '.'), $conf[$objName . '.'])
-                    : $this->cObjGet($conf[$objName . '.'], $objName . '.');
+                    : '');
             }
-            $wrap = isset($splitArr[$a]['wrap.']) ? $this->stdWrap($splitArr[$a]['wrap'], $splitArr[$a]['wrap.']) : $splitArr[$a]['wrap'];
+            $wrap = (string)$this->stdWrapValue('wrap', $splitArr[$a] ?? []);
             if ($wrap) {
                 $value = $this->wrap($value, $wrap);
             }
@@ -3636,22 +3306,14 @@ class ContentObjectRenderer implements LoggerAwareInterface
     {
         if ((isset($configuration['search']) || isset($configuration['search.'])) && (isset($configuration['replace']) || isset($configuration['replace.']))) {
             // Gets the strings
-            $search = isset($configuration['search.']) ? $this->stdWrap($configuration['search'], $configuration['search.']) : $configuration['search'];
-            $replace = isset($configuration['replace.'])
-                ? $this->stdWrap($configuration['replace'] ?? null, $configuration['replace.'])
-                : $configuration['replace'] ?? null;
-            $useRegularExpression = false;
+            $search = (string)$this->stdWrapValue('search', $configuration ?? []);
+            $replace = (string)$this->stdWrapValue('replace', $configuration, null);
+
             // Determines whether regular expression shall be used
-            if (isset($configuration['useRegExp'])
-                || (isset($configuration['useRegExp.']) && $configuration['useRegExp.'])
-            ) {
-                $useRegularExpression = isset($configuration['useRegExp.']) ? (bool)$this->stdWrap($configuration['useRegExp'], $configuration['useRegExp.']) : (bool)$configuration['useRegExp'];
-            }
-            $useOptionSplitReplace = false;
+            $useRegularExpression = (bool)$this->stdWrapValue('useRegExp', $configuration, false);
+
             // Determines whether replace-pattern uses option-split
-            if (isset($configuration['useOptionSplitReplace']) || isset($configuration['useOptionSplitReplace.'])) {
-                $useOptionSplitReplace = isset($configuration['useOptionSplitReplace.']) ? (bool)$this->stdWrap($configuration['useOptionSplitReplace'], $configuration['useOptionSplitReplace.']) : (bool)$configuration['useOptionSplitReplace'];
-            }
+            $useOptionSplitReplace = (bool)$this->stdWrapValue('useOptionSplitReplace', $configuration, false);
 
             // Performs a replacement by preg_replace()
             if ($useRegularExpression) {
@@ -3671,7 +3333,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     $replaceArray = $typoScriptService->explodeConfigurationForOptionSplit([$replace], $splitCount);
                     $replaceCount = 0;
 
-                    $replaceCallback = function ($match) use ($replaceArray, $search, &$replaceCount) {
+                    $replaceCallback = static function ($match) use ($replaceArray, $search, &$replaceCount) {
                         $replaceCount++;
                         return preg_replace($search, $replaceArray[$replaceCount - 1][0], $match[0]);
                     };
@@ -3689,7 +3351,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 $replaceArray = $typoScriptService->explodeConfigurationForOptionSplit([$replace], $splitCount);
                 $replaceCount = 0;
 
-                $replaceCallback = function () use ($replaceArray, &$replaceCount) {
+                $replaceCallback = static function () use ($replaceArray, &$replaceCount) {
                     $replaceCount++;
                     return $replaceArray[$replaceCount - 1][0];
                 };
@@ -3711,12 +3373,8 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     protected function round($content, array $conf = [])
     {
-        $decimals = isset($conf['decimals.'])
-            ? $this->stdWrap($conf['decimals'] ?? '', $conf['decimals.'])
-            : ($conf['decimals'] ?? null);
-        $type = isset($conf['roundType.'])
-            ? $this->stdWrap($conf['roundType'] ?? '', $conf['roundType.'])
-            : ($conf['roundType'] ?? null);
+        $decimals = (int)$this->stdWrapValue('decimals', $conf, 0);
+        $type = $this->stdWrapValue('roundType', $conf ?? []);
         $floatVal = (float)$content;
         switch ($type) {
             case 'ceil':
@@ -3728,7 +3386,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
             case 'round':
 
             default:
-                $content = round($floatVal, (int)$decimals);
+                $content = round($floatVal, $decimals);
         }
         return $content;
     }
@@ -3743,15 +3401,9 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function numberFormat($content, $conf)
     {
-        $decimals = isset($conf['decimals.'])
-            ? (int)$this->stdWrap($conf['decimals'] ?? '', $conf['decimals.'])
-            : (int)($conf['decimals'] ?? 0);
-        $dec_point = isset($conf['dec_point.'])
-            ? $this->stdWrap($conf['dec_point'] ?? '', $conf['dec_point.'])
-            : ($conf['dec_point'] ?? null);
-        $thousands_sep = isset($conf['thousands_sep.'])
-            ? $this->stdWrap($conf['thousands_sep'] ?? '', $conf['thousands_sep.'])
-            : ($conf['thousands_sep'] ?? null);
+        $decimals = (int)$this->stdWrapValue('decimals', $conf, 0);
+        $dec_point = (string)$this->stdWrapValue('dec_point', $conf, '.');
+        $thousands_sep = (string)$this->stdWrapValue('thousands_sep', $conf, ',');
         return number_format((float)$content, $decimals, $dec_point, $thousands_sep);
     }
 
@@ -3780,7 +3432,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         if ($ref) {
             $temp_conf = [
                 'parseFunc' => $ref,
-                'parseFunc.' => $conf
+                'parseFunc.' => $conf,
             ];
             $temp_conf = $this->mergeTSRef($temp_conf, 'parseFunc');
             $conf = $temp_conf['parseFunc.'];
@@ -3815,11 +3467,17 @@ class ContentObjectRenderer implements LoggerAwareInterface
             if ($k % 2) {
                 // font:
                 $tagName = strtolower($htmlParser->getFirstTagName($v));
-                $cfg = $conf['externalBlocks.'][$tagName . '.'];
-                if ($cfg['stripNLprev'] || $cfg['stripNL']) {
+                $cfg = $conf['externalBlocks.'][$tagName . '.'] ?? [];
+                if ($cfg === []) {
+                    continue;
+                }
+                if (($cfg['stripNLprev'] ?? false) || ($cfg['stripNL'] ?? false)) {
                     $parts[$k - 1] = preg_replace('/' . CR . '?' . LF . '[ ]*$/', '', $parts[$k - 1]);
                 }
-                if ($cfg['stripNLnext'] || $cfg['stripNL']) {
+                if (($cfg['stripNLnext'] ?? false) || ($cfg['stripNL'] ?? false)) {
+                    if (!isset($parts[$k + 1])) {
+                        $parts[$k + 1] = '';
+                    }
                     $parts[$k + 1] = preg_replace('/^[ ]*' . CR . '?' . LF . '/', '', $parts[$k + 1]);
                 }
             }
@@ -3828,20 +3486,23 @@ class ContentObjectRenderer implements LoggerAwareInterface
             if ($k % 2) {
                 $tag = $htmlParser->getFirstTag($v);
                 $tagName = strtolower($htmlParser->getFirstTagName($v));
-                $cfg = $conf['externalBlocks.'][$tagName . '.'];
-                if ($cfg['callRecursive']) {
+                $cfg = $conf['externalBlocks.'][$tagName . '.'] ?? [];
+                if ($cfg === []) {
+                    continue;
+                }
+                if ($cfg['callRecursive'] ?? false) {
                     $parts[$k] = $this->parseFunc($htmlParser->removeFirstAndLastTag($v), $conf);
-                    if (!$cfg['callRecursive.']['dontWrapSelf']) {
-                        if ($cfg['callRecursive.']['alternativeWrap']) {
+                    if (!($cfg['callRecursive.']['dontWrapSelf'] ?? false)) {
+                        if ($cfg['callRecursive.']['alternativeWrap'] ?? false) {
                             $parts[$k] = $this->wrap($parts[$k], $cfg['callRecursive.']['alternativeWrap']);
                         } else {
-                            if (is_array($cfg['callRecursive.']['tagStdWrap.'])) {
+                            if (is_array($cfg['callRecursive.']['tagStdWrap.'] ?? false)) {
                                 $tag = $this->stdWrap($tag, $cfg['callRecursive.']['tagStdWrap.']);
                             }
                             $parts[$k] = $tag . $parts[$k] . '</' . $tagName . '>';
                         }
                     }
-                } elseif ($cfg['HTMLtableCells']) {
+                } elseif ($cfg['HTMLtableCells'] ?? false) {
                     $rowParts = $htmlParser->splitIntoBlock('tr', $parts[$k]);
                     foreach ($rowParts as $kk => $vv) {
                         if ($kk % 2) {
@@ -3853,21 +3514,26 @@ class ContentObjectRenderer implements LoggerAwareInterface
                                     $tag = $htmlParser->getFirstTag($vvv);
                                     $tagName = strtolower($htmlParser->getFirstTagName($vvv));
                                     $colParts[$kkk] = $htmlParser->removeFirstAndLastTag($vvv);
-                                    if ($cfg['HTMLtableCells.'][$cc . '.']['callRecursive'] || !isset($cfg['HTMLtableCells.'][$cc . '.']['callRecursive']) && $cfg['HTMLtableCells.']['default.']['callRecursive']) {
-                                        if ($cfg['HTMLtableCells.']['addChr10BetweenParagraphs']) {
-                                            $colParts[$kkk] = str_replace('</p><p>', '</p>' . LF . '<p>', $colParts[$kkk]);
+                                    if (($cfg['HTMLtableCells.'][$cc . '.']['callRecursive'] ?? false)
+                                        || (!isset($cfg['HTMLtableCells.'][$cc . '.']['callRecursive']) && ($cfg['HTMLtableCells.']['default.']['callRecursive'] ?? false))) {
+                                        if ($cfg['HTMLtableCells.']['addChr10BetweenParagraphs'] ?? false) {
+                                            $colParts[$kkk] = str_replace(
+                                                '</p><p>',
+                                                '</p>' . LF . '<p>',
+                                                $colParts[$kkk]
+                                            );
                                         }
                                         $colParts[$kkk] = $this->parseFunc($colParts[$kkk], $conf);
                                     }
-                                    $tagStdWrap = is_array($cfg['HTMLtableCells.'][$cc . '.']['tagStdWrap.'])
+                                    $tagStdWrap = is_array($cfg['HTMLtableCells.'][$cc . '.']['tagStdWrap.'] ?? false)
                                         ? $cfg['HTMLtableCells.'][$cc . '.']['tagStdWrap.']
-                                        : $cfg['HTMLtableCells.']['default.']['tagStdWrap.'];
+                                        : ($cfg['HTMLtableCells.']['default.']['tagStdWrap.'] ?? null);
                                     if (is_array($tagStdWrap)) {
                                         $tag = $this->stdWrap($tag, $tagStdWrap);
                                     }
-                                    $stdWrap = is_array($cfg['HTMLtableCells.'][$cc . '.']['stdWrap.'])
+                                    $stdWrap = is_array($cfg['HTMLtableCells.'][$cc . '.']['stdWrap.'] ?? false)
                                         ? $cfg['HTMLtableCells.'][$cc . '.']['stdWrap.']
-                                        : $cfg['HTMLtableCells.']['default.']['stdWrap.'];
+                                        : ($cfg['HTMLtableCells.']['default.']['stdWrap.'] ?? null);
                                     if (is_array($stdWrap)) {
                                         $colParts[$kkk] = $this->stdWrap($colParts[$kkk], $stdWrap);
                                     }
@@ -3879,7 +3545,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     }
                     $parts[$k] = implode('', $rowParts);
                 }
-                if (is_array($cfg['stdWrap.'])) {
+                if (is_array($cfg['stdWrap.'] ?? false)) {
                     $parts[$k] = $this->stdWrap($parts[$k], $cfg['stdWrap.']);
                 }
             } else {
@@ -3944,7 +3610,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         // If the previous tag was set to strip NewLines in the beginning of the next data-chunk.
                         $data = preg_replace('/^[ ]*' . CR . '?' . LF . '/', '', $data);
                         if ($data === null) {
-                            $this->logger->debug('Stripping new lines failed for "' . $data . '"');
+                            $this->logger->debug('Stripping new lines failed for "{data}"', ['data' => $data]);
                             $data = '';
                         }
                     }
@@ -3978,16 +3644,17 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         if ($conf['userFunc'] ?? false) {
                             $data = $this->callUserFunction($conf['userFunc'], $conf['userFunc.'] ?? [], $data);
                         }
-                        // Makelinks: (Before search-words as we need the links to be generated when searchwords go on...!)
-                        if ($conf['makelinks'] ?? false) {
-                            $data = $this->http_makelinks($data, $conf['makelinks.']['http.']);
-                            $data = $this->mailto_makelinks($data, $conf['makelinks.']['mailto.'] ?? []);
-                        }
                         // Search Words:
-                        if ($tsfe->no_cache && $conf['sword'] && is_array($tsfe->sWordList) && $tsfe->sWordRegEx) {
+                        // @deprecated since TYPO3 v11, will be removed in TYPO3 v12.0.
+                        if (($tsfe->no_cache ?? false) && ($conf['sword'] ?? false) && is_array($tsfe->sWordList) && $tsfe->sWordRegEx) {
+                            if ($conf['sword'] !== '<span class="ce-sword">|</span>') {
+                                trigger_error('Enabling lib.parseFunc.sword will stop working in TYPO3 v12.0. Consider creating your own parser logic in a custom extension (which ideally also works with active caching.', E_USER_DEPRECATED);
+                            }
                             $newstring = '';
                             do {
                                 $pregSplitMode = 'i';
+                                // @deprecated
+                                // @todo: ensure these options are removed from the TypoScript reference in TYPO3 v12.0.
                                 if (isset($tsfe->config['config']['sword_noMixedCase']) && !empty($tsfe->config['config']['sword_noMixedCase'])) {
                                     $pregSplitMode = '';
                                 }
@@ -3995,7 +3662,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                                 $newstring .= $pieces[0];
                                 $match_len = strlen($data) - (strlen($pieces[0]) + strlen($pieces[1]));
                                 $inTag = false;
-                                if (strpos($pieces[0], '<') !== false || strpos($pieces[0], '>') !== false) {
+                                if (str_contains($pieces[0], '<') || str_contains($pieces[0], '>')) {
                                     // Returns TRUE, if a '<' is closer to the string-end than '>'.
                                     // This is the case if we're INSIDE a tag (that could have been
                                     // made by makelinks...) and we must secure, that the inside of a tag is
@@ -4005,7 +3672,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                                 // The searchword:
                                 $match = substr($data, strlen($pieces[0]), $match_len);
                                 if (trim($match) && strlen($match) > 1 && !$inTag) {
-                                    $match = $this->wrap($match, $conf['sword']);
+                                    $match = $this->wrap($match, $conf['sword'] ?? '');
                                 }
                                 // Concatenate the Search Word again.
                                 $newstring .= $match;
@@ -4016,7 +3683,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     }
                     // Search for tags to process in current data and
                     // call this method recursively if found
-                    if (strpos($data, '<') !== false && isset($conf['tags.']) && is_array($conf['tags.'])) {
+                    if (str_contains($data, '<') && isset($conf['tags.']) && is_array($conf['tags.'])) {
                         foreach ($conf['tags.'] as $tag => $tagConfig) {
                             // only match tag `a` in `<a href"...">` but not in `<abbr>`
                             if (preg_match('#<' . $tag . '[\s/>]#', $data)) {
@@ -4024,6 +3691,10 @@ class ContentObjectRenderer implements LoggerAwareInterface
                                 break;
                             }
                         }
+                    }
+                    if (!is_array($currentTag) && ($conf['makelinks'] ?? false)) {
+                        $data = $this->http_makelinks($data, $conf['makelinks.']['http.'] ?? []);
+                        $data = $this->mailto_makelinks($data, $conf['makelinks.']['mailto.'] ?? []);
                     }
                     $contentAccum[$contentAccumP] = isset($contentAccum[$contentAccumP])
                         ? $contentAccum[$contentAccumP] . $data
@@ -4034,7 +3705,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 // tags
                 $len = strcspn(substr($theValue, $pointer), '>') + 1;
                 $data = substr($theValue, $pointer, $len);
-                if (StringUtility::endsWith($data, '/>') && strpos($data, '<link ') !== 0) {
+                if (str_ends_with($data, '/>') && strpos($data, '<link ') !== 0) {
                     $tagContent = substr($data, 1, -2);
                 } else {
                     $tagContent = substr($data, 1, -1);
@@ -4042,7 +3713,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 $tag = explode(' ', trim($tagContent), 2);
                 $tag[0] = strtolower($tag[0]);
                 // end tag like </li>
-                if ($tag[0][0] === '/') {
+                if (str_starts_with($tag[0], '/')) {
                     $tag[0] = substr($tag[0], 1);
                     $tag['out'] = 1;
                 }
@@ -4061,7 +3732,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         }
                     }
                     // out-tag
-                    if ($currentTag[0] === $tag[0] && isset($tag['out']) && $tag['out']) {
+                    if (isset($currentTag[0], $tag['out']) && $currentTag[0] === $tag[0] && $tag['out']) {
                         $theName = $conf['tags.'][$tag[0]];
                         $theConf = $conf['tags.'][$tag[0] . '.'];
                         // This flag indicates, that NL- (13-10-chars) should be stripped first and last.
@@ -4083,11 +3754,11 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         // Removes NL in the beginning and end of the tag-content AND at the end of the currentTagBuffer.
                         // $stripNL depends on the configuration of the current tag
                         if ($stripNL) {
-                            $contentAccum[$contentAccumP - 1] = preg_replace('/' . CR . '?' . LF . '[ ]*$/', '', $contentAccum[$contentAccumP - 1]);
-                            $contentAccum[$contentAccumP] = preg_replace('/^[ ]*' . CR . '?' . LF . '/', '', $contentAccum[$contentAccumP]);
-                            $contentAccum[$contentAccumP] = preg_replace('/' . CR . '?' . LF . '[ ]*$/', '', $contentAccum[$contentAccumP]);
+                            $contentAccum[$contentAccumP - 1] = preg_replace('/' . CR . '?' . LF . '[ ]*$/', '', $contentAccum[$contentAccumP - 1] ?? '');
+                            $contentAccum[$contentAccumP] = preg_replace('/^[ ]*' . CR . '?' . LF . '/', '', $contentAccum[$contentAccumP] ?? '');
+                            $contentAccum[$contentAccumP] = preg_replace('/' . CR . '?' . LF . '[ ]*$/', '', $contentAccum[$contentAccumP] ?? '');
                         }
-                        $this->data[$this->currentValKey] = $contentAccum[$contentAccumP];
+                        $this->data[$this->currentValKey] = $contentAccum[$contentAccumP] ?? null;
                         $newInput = $this->cObjGetSingle($theName, $theConf, '/parseFunc/.tags.' . $tag[0]);
                         // fetch the content object
                         $contentAccum[$contentAccumP] = $newInput;
@@ -4166,15 +3837,12 @@ class ContentObjectRenderer implements LoggerAwareInterface
             array_pop($lParts);
         }
 
-        $encapTags = GeneralUtility::trimExplode(',', strtolower($conf['encapsTagList']), true);
-        $nonWrappedTag = $conf['nonWrappedTag'];
-        $defaultAlign = isset($conf['defaultAlign.'])
-            ? trim($this->stdWrap($conf['defaultAlign'] ?? '', $conf['defaultAlign.']))
-            : trim($conf['defaultAlign'] ?? '');
+        $encapTags = GeneralUtility::trimExplode(',', strtolower($conf['encapsTagList'] ?? ''), true);
+        $defaultAlign = trim((string)$this->stdWrapValue('defaultAlign', $conf ?? []));
 
         $str_content = '';
         foreach ($lParts as $k => $l) {
-            $sameBeginEnd = 0;
+            $sameBeginEnd = false;
             $emptyTag = false;
             $l = trim($l);
             $attrib = [];
@@ -4188,7 +3856,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         $tagName = substr($tagName, 0, -1);
                     }
                     if (substr($fwParts[0], -1) === '/') {
-                        $sameBeginEnd = 1;
+                        $sameBeginEnd = true;
                         $emptyTag = true;
                         // decode HTML entities, they're encoded later again
                         $attrib = GeneralUtility::get_tag_attributes('<' . substr($fwParts[0], 0, -1) . '>', true);
@@ -4198,14 +3866,17 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     // decode HTML entities, they're encoded later again
                     $attrib = GeneralUtility::get_tag_attributes('<' . $fwParts[0] . '>', true);
                     $str_content = $backParts[0];
-                    $sameBeginEnd = substr(strtolower($backParts[1]), 1, strlen($tagName)) === strtolower($tagName);
+                    // Ensure that $backParts could be exploded into 2 items
+                    if (isset($backParts[1])) {
+                        $sameBeginEnd = strtolower(substr($backParts[1], 1, strlen($tagName))) === strtolower($tagName);
+                    }
                 }
             }
             if ($sameBeginEnd && in_array(strtolower($tagName), $encapTags)) {
                 $uTagName = strtoupper($tagName);
                 $uTagName = strtoupper($conf['remapTag.'][$uTagName] ?? $uTagName);
             } else {
-                $uTagName = strtoupper($nonWrappedTag);
+                $uTagName = strtoupper($conf['nonWrappedTag'] ?? '');
                 // The line will be wrapped: $uTagName should not be an empty tag
                 $emptyTag = false;
                 $str_content = $lParts[$k];
@@ -4213,19 +3884,19 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 $attrib = [];
             }
             // Wrapping all inner-content:
-            if (is_array($conf['innerStdWrap_all.'])) {
-                $str_content = $this->stdWrap($str_content, $conf['innerStdWrap_all.']);
+            if (is_array($conf['innerStdWrap_all.'] ?? null)) {
+                $str_content = (string)$this->stdWrap($str_content, $conf['innerStdWrap_all.']);
             }
             if ($uTagName) {
                 // Setting common attributes
                 if (isset($conf['addAttributes.'][$uTagName . '.']) && is_array($conf['addAttributes.'][$uTagName . '.'])) {
                     foreach ($conf['addAttributes.'][$uTagName . '.'] as $kk => $vv) {
                         if (!is_array($vv)) {
-                            if ((string)$conf['addAttributes.'][$uTagName . '.'][$kk . '.']['setOnly'] === 'blank') {
+                            if ((string)($conf['addAttributes.'][$uTagName . '.'][$kk . '.']['setOnly'] ?? '') === 'blank') {
                                 if ((string)($attrib[$kk] ?? '') === '') {
                                     $attrib[$kk] = $vv;
                                 }
-                            } elseif ((string)$conf['addAttributes.'][$uTagName . '.'][$kk . '.']['setOnly'] === 'exists') {
+                            } elseif ((string)($conf['addAttributes.'][$uTagName . '.'][$kk . '.']['setOnly'] ?? '') === 'exists') {
                                 if (!isset($attrib[$kk])) {
                                     $attrib[$kk] = $vv;
                                 }
@@ -4237,7 +3908,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 }
                 // Wrapping all inner-content:
                 if (isset($conf['encapsLinesStdWrap.'][$uTagName . '.']) && is_array($conf['encapsLinesStdWrap.'][$uTagName . '.'])) {
-                    $str_content = $this->stdWrap($str_content, $conf['encapsLinesStdWrap.'][$uTagName . '.']);
+                    $str_content = (string)$this->stdWrap($str_content, $conf['encapsLinesStdWrap.'][$uTagName . '.']);
                 }
                 // Default align
                 if ((!isset($attrib['align']) || !$attrib['align']) && $defaultAlign) {
@@ -4263,7 +3934,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     }
 
     /**
-     * Finds URLS in text and makes it to a real link.
+     * Finds URLs in text and makes it to a real link.
      * Will find all strings prefixed with "http://" and "https://" in the $data string and make them into a link,
      * linking to the URL we should have found.
      *
@@ -4275,65 +3946,47 @@ class ContentObjectRenderer implements LoggerAwareInterface
     public function http_makelinks($data, $conf)
     {
         $parts = [];
-        $aTagParams = $this->getATagParams($conf);
-        $textstr = '';
         foreach (['http://', 'https://'] as $scheme) {
             $textpieces = explode($scheme, $data);
             $pieces = count($textpieces);
             $textstr = $textpieces[0];
             for ($i = 1; $i < $pieces; $i++) {
                 $len = strcspn($textpieces[$i], chr(32) . "\t" . CRLF);
-                if (trim(substr($textstr, -1)) === '' && $len) {
-                    $lastChar = substr($textpieces[$i], $len - 1, 1);
-                    if (!preg_match('/[A-Za-z0-9\\/#_-]/', $lastChar)) {
-                        $len--;
-                    }
-                    // Included '\/' 3/12
-                    $parts[0] = substr($textpieces[$i], 0, $len);
-                    $parts[1] = substr($textpieces[$i], $len);
-                    $keep = $conf['keep'];
-                    $linkParts = parse_url($scheme . $parts[0]);
-                    $linktxt = '';
-                    if (strpos($keep, 'scheme') !== false) {
-                        $linktxt = $scheme;
-                    }
-                    $linktxt .= $linkParts['host'];
-                    if (strpos($keep, 'path') !== false) {
-                        $linktxt .= $linkParts['path'];
-                        // Added $linkParts['query'] 3/12
-                        if (strpos($keep, 'query') !== false && $linkParts['query']) {
-                            $linktxt .= '?' . $linkParts['query'];
-                        } elseif ($linkParts['path'] === '/') {
-                            $linktxt = substr($linktxt, 0, -1);
-                        }
-                    }
-                    if (isset($conf['extTarget'])) {
-                        if (isset($conf['extTarget.'])) {
-                            $target = $this->stdWrap($conf['extTarget'], $conf['extTarget.']);
-                        } else {
-                            $target = $conf['extTarget'];
-                        }
-                    } else {
-                        $target = $this->getTypoScriptFrontendController()->extTarget;
-                    }
-
-                    // check for jump URLs or similar
-                    $linkUrl = $this->processUrl(UrlProcessorInterface::CONTEXT_COMMON, $scheme . $parts[0], $conf) ?? '';
-
-                    $res = '<a href="' . htmlspecialchars($linkUrl) . '"'
-                        . ($target !== '' ? ' target="' . htmlspecialchars($target) . '"' : '')
-                        . $aTagParams . $this->extLinkATagParams('http://' . $parts[0], 'url') . '>';
-
-                    $wrap = isset($conf['wrap.']) ? $this->stdWrap($conf['wrap'], $conf['wrap.']) : $conf['wrap'];
-                    if ((string)$conf['ATagBeforeWrap'] !== '') {
-                        $res = $res . $this->wrap($linktxt, $wrap) . '</a>';
-                    } else {
-                        $res = $this->wrap($res . $linktxt . '</a>', $wrap);
-                    }
-                    $textstr .= $res . $parts[1];
-                } else {
+                if (!(trim(substr($textstr, -1)) === '' && $len)) {
                     $textstr .= $scheme . $textpieces[$i];
+                    continue;
                 }
+                $lastChar = substr($textpieces[$i], $len - 1, 1);
+                if (!preg_match('/[A-Za-z0-9\\/#_-]/', $lastChar)) {
+                    $len--;
+                }
+                // Included '\/' 3/12
+                $parts[0] = substr($textpieces[$i], 0, $len);
+                $parts[1] = substr($textpieces[$i], $len);
+                $keep = $conf['keep'] ?? '';
+                $linkParts = parse_url($scheme . $parts[0]);
+                // Check if link couldn't be parsed properly
+                if (!is_array($linkParts)) {
+                    $textstr .= $scheme . $textpieces[$i];
+                    continue;
+                }
+                $linktxt = '';
+                if (str_contains($keep, 'scheme')) {
+                    $linktxt = $scheme;
+                }
+                $linktxt .= $linkParts['host'] ?? '';
+                if (str_contains($keep, 'path')) {
+                    $linktxt .= ($linkParts['path'] ?? '');
+                    // Added $linkParts['query'] 3/12
+                    if (str_contains($keep, 'query') && $linkParts['query']) {
+                        $linktxt .= '?' . $linkParts['query'];
+                    } elseif (($linkParts['path'] ?? '') === '/') {
+                        $linktxt = substr($linktxt, 0, -1);
+                    }
+                }
+                $typolinkConfiguration = $conf;
+                $typolinkConfiguration['parameter'] = $scheme . $parts[0];
+                $textstr .= $this->typoLink($linktxt, $typolinkConfiguration) . $parts[1];
             }
             $data = $textstr;
         }
@@ -4353,12 +4006,10 @@ class ContentObjectRenderer implements LoggerAwareInterface
     {
         $conf = (array)$conf;
         $parts = [];
-        // http-split
-        $aTagParams = $this->getATagParams($conf);
+        // split by mailto logic
         $textpieces = explode('mailto:', $data);
         $pieces = count($textpieces);
         $textstr = $textpieces[0];
-        $tsfe = $this->getTypoScriptFrontendController();
         for ($i = 1; $i < $pieces; $i++) {
             $len = strcspn($textpieces[$i], chr(32) . "\t" . CRLF);
             if (trim(substr($textstr, -1)) === '' && $len) {
@@ -4369,16 +4020,9 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 $parts[0] = substr($textpieces[$i], 0, $len);
                 $parts[1] = substr($textpieces[$i], $len);
                 $linktxt = (string)preg_replace('/\\?.*/', '', $parts[0]);
-                [$mailToUrl, $linktxt] = $this->getMailTo($parts[0], $linktxt);
-                $mailToUrl = $tsfe->spamProtectEmailAddresses === 'ascii' ? $mailToUrl : htmlspecialchars($mailToUrl);
-                $res = '<a href="' . $mailToUrl . '"' . $aTagParams . '>';
-                $wrap = isset($conf['wrap.']) ? $this->stdWrap($conf['wrap'], $conf['wrap.']) : $conf['wrap'];
-                if ((string)$conf['ATagBeforeWrap'] !== '') {
-                    $res = $res . $this->wrap($linktxt, $wrap) . '</a>';
-                } else {
-                    $res = $this->wrap($res . $linktxt . '</a>', $wrap);
-                }
-                $textstr .= $res . $parts[1];
+                $typolinkConfiguration = $conf;
+                $typolinkConfiguration['parameter'] = 'mailto:' . $parts[0];
+                $textstr .= $this->typoLink($linktxt, $typolinkConfiguration) . $parts[1];
             } else {
                 $textstr .= 'mailto:' . $textpieces[$i];
             }
@@ -4414,6 +4058,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
     public function getImgResource($file, $fileArray)
     {
         $importedFile = null;
+        $fileReference = null;
         if (empty($file) && empty($fileArray)) {
             return null;
         }
@@ -4434,75 +4079,74 @@ class ContentObjectRenderer implements LoggerAwareInterface
             if ($file instanceof File) {
                 $fileObject = $file;
             } elseif ($file instanceof FileReference) {
+                $fileReference = $file;
                 $fileObject = $file->getOriginalFile();
             } else {
                 try {
                     if (isset($fileArray['import.']) && $fileArray['import.']) {
-                        $importedFile = trim($this->stdWrap('', $fileArray['import.']));
+                        $importedFile = trim((string)$this->stdWrap('', $fileArray['import.']));
                         if (!empty($importedFile)) {
                             $file = $importedFile;
                         }
                     }
 
                     if (MathUtility::canBeInterpretedAsInteger($file)) {
-                        $treatIdAsReference = isset($fileArray['treatIdAsReference.']) ? $this->stdWrap($fileArray['treatIdAsReference'], $fileArray['treatIdAsReference.']) : $fileArray['treatIdAsReference'];
+                        $treatIdAsReference = $this->stdWrapValue('treatIdAsReference', $fileArray ?? []);
                         if (!empty($treatIdAsReference)) {
-                            $file = $this->getResourceFactory()->getFileReferenceObject($file);
-                            $fileObject = $file->getOriginalFile();
+                            $fileReference = $this->getResourceFactory()->getFileReferenceObject($file);
+                            $fileObject = $fileReference->getOriginalFile();
                         } else {
                             $fileObject = $this->getResourceFactory()->getFileObject($file);
                         }
                     } elseif (preg_match('/^(0|[1-9][0-9]*):/', $file)) { // combined identifier
                         $fileObject = $this->getResourceFactory()->retrieveFileOrFolderObject($file);
                     } else {
-                        if (isset($importedFile) && !empty($importedFile) && !empty($fileArray['import'])) {
+                        if ($importedFile && !empty($fileArray['import'])) {
                             $file = $fileArray['import'] . $file;
                         }
                         $fileObject = $this->getResourceFactory()->retrieveFileOrFolderObject($file);
                     }
                 } catch (Exception $exception) {
-                    $this->logger->warning('The image "' . $file . '" could not be found and won\'t be included in frontend output', ['exception' => $exception]);
+                    $this->logger->warning('The image "{file}" could not be found and won\'t be included in frontend output', [
+                        'file' => $file,
+                        'exception' => $exception,
+                    ]);
                     return null;
                 }
             }
             if ($fileObject instanceof File) {
                 $processingConfiguration = [];
-                $processingConfiguration['width'] = isset($fileArray['width.']) ? $this->stdWrap($fileArray['width'], $fileArray['width.']) : $fileArray['width'];
-                $processingConfiguration['height'] = isset($fileArray['height.']) ? $this->stdWrap($fileArray['height'], $fileArray['height.']) : $fileArray['height'];
-                $processingConfiguration['fileExtension'] = isset($fileArray['ext.']) ? $this->stdWrap($fileArray['ext'], $fileArray['ext.']) : $fileArray['ext'];
-                $processingConfiguration['maxWidth'] = isset($fileArray['maxW.']) ? (int)$this->stdWrap($fileArray['maxW'], $fileArray['maxW.']) : (int)$fileArray['maxW'];
-                $processingConfiguration['maxHeight'] = isset($fileArray['maxH.']) ? (int)$this->stdWrap($fileArray['maxH'], $fileArray['maxH.']) : (int)$fileArray['maxH'];
-                $processingConfiguration['minWidth'] = isset($fileArray['minW.']) ? (int)$this->stdWrap($fileArray['minW'], $fileArray['minW.']) : (int)$fileArray['minW'];
-                $processingConfiguration['minHeight'] = isset($fileArray['minH.']) ? (int)$this->stdWrap($fileArray['minH'], $fileArray['minH.']) : (int)$fileArray['minH'];
-                $processingConfiguration['noScale'] = isset($fileArray['noScale.']) ? $this->stdWrap($fileArray['noScale'], $fileArray['noScale.']) : $fileArray['noScale'];
-                $processingConfiguration['additionalParameters'] = isset($fileArray['params.']) ? $this->stdWrap($fileArray['params'], $fileArray['params.']) : $fileArray['params'];
-                $processingConfiguration['frame'] = isset($fileArray['frame.']) ? (int)$this->stdWrap($fileArray['frame'], $fileArray['frame.']) : (int)$fileArray['frame'];
-                if ($file instanceof FileReference) {
-                    $processingConfiguration['crop'] = $this->getCropAreaFromFileReference($file, $fileArray);
+                $processingConfiguration['width'] = $this->stdWrapValue('width', $fileArray ?? []);
+                $processingConfiguration['height'] = $this->stdWrapValue('height', $fileArray ?? []);
+                $processingConfiguration['fileExtension'] = $this->stdWrapValue('ext', $fileArray ?? []);
+                $processingConfiguration['maxWidth'] = (int)$this->stdWrapValue('maxW', $fileArray ?? []);
+                $processingConfiguration['maxHeight'] = (int)$this->stdWrapValue('maxH', $fileArray ?? []);
+                $processingConfiguration['minWidth'] = (int)$this->stdWrapValue('minW', $fileArray ?? []);
+                $processingConfiguration['minHeight'] = (int)$this->stdWrapValue('minH', $fileArray ?? []);
+                $processingConfiguration['noScale'] = $this->stdWrapValue('noScale', $fileArray ?? []);
+                $processingConfiguration['additionalParameters'] = $this->stdWrapValue('params', $fileArray ?? []);
+                $processingConfiguration['frame'] = (int)$this->stdWrapValue('frame', $fileArray ?? []);
+                if ($fileReference instanceof FileReference) {
+                    $processingConfiguration['crop'] = $this->getCropAreaFromFileReference($fileReference, $fileArray);
                 } else {
                     $processingConfiguration['crop'] = $this->getCropAreaFromFromTypoScriptSettings($fileObject, $fileArray);
                 }
 
                 // Possibility to cancel/force profile extraction
-                // see $GLOBALS['TYPO3_CONF_VARS']['GFX']['processor_stripColorProfileCommand']
+                // see $GLOBALS['TYPO3_CONF_VARS']['GFX']['processor_stripColorProfileParameters']
                 if (isset($fileArray['stripProfile'])) {
                     $processingConfiguration['stripProfile'] = $fileArray['stripProfile'];
                 }
                 // Check if we can handle this type of file for editing
                 if ($fileObject->isImage()) {
-                    $maskArray = $fileArray['m.'];
+                    $maskArray = $fileArray['m.'] ?? false;
                     // Must render mask images and include in hash-calculating
                     // - otherwise we cannot be sure the filename is unique for the setup!
                     if (is_array($maskArray)) {
-                        $mask = $this->getImgResource($maskArray['mask'], $maskArray['mask.']);
-                        $bgImg = $this->getImgResource($maskArray['bgImg'], $maskArray['bgImg.']);
-                        $bottomImg = $this->getImgResource($maskArray['bottomImg'], $maskArray['bottomImg.']);
-                        $bottomImg_mask = $this->getImgResource($maskArray['bottomImg_mask'], $maskArray['bottomImg_mask.']);
-
-                        $processingConfiguration['maskImages']['maskImage'] = $mask['processedFile'];
-                        $processingConfiguration['maskImages']['backgroundImage'] = $bgImg['processedFile'];
-                        $processingConfiguration['maskImages']['maskBottomImage'] = $bottomImg['processedFile'];
-                        $processingConfiguration['maskImages']['maskBottomImageMask'] = $bottomImg_mask['processedFile'];
+                        $processingConfiguration['maskImages']['maskImage'] = $this->getImgResource($maskArray['mask'] ?? '', $maskArray['mask.'] ?? [])['processedFile'] ?? null;
+                        $processingConfiguration['maskImages']['backgroundImage'] = $this->getImgResource($maskArray['bgImg'] ?? '', $maskArray['bgImg.'] ?? [])['processedFile'] ?? null;
+                        $processingConfiguration['maskImages']['maskBottomImage'] = $this->getImgResource($maskArray['bottomImg'] ?? '', $maskArray['bottomImg.'] ?? [])['processedFile'] ?? null;
+                        $processingConfiguration['maskImages']['maskBottomImageMask'] = $this->getImgResource($maskArray['bottomImg_mask'] ?? '', $maskArray['bottomImg_mask.'] ?? [])['processedFile'] ?? null;
                     }
                     $processedFileObject = $fileObject->process(ProcessedFile::CONTEXT_IMAGECROPSCALEMASK, $processingConfiguration);
                     if ($processedFileObject->isProcessed()) {
@@ -4516,22 +4160,24 @@ class ContentObjectRenderer implements LoggerAwareInterface
                             // This is needed by \TYPO3\CMS\Frontend\Imaging\GifBuilder,
                             // in order for the setup-array to create a unique filename hash.
                             'originalFile' => $fileObject,
-                            'processedFile' => $processedFileObject
+                            'processedFile' => $processedFileObject,
                         ];
                     }
                 }
             }
         }
-        // If image was processed by GIFBUILDER:
-        // ($imageResource indicates that it was processed the regular way)
-        if (!isset($imageResource)) {
+        // Triggered when the resolved file object isn't considered as image, processing failed and likely other scenarios
+        // This code path dates back to pre FAL times and should be deprecated and removed eventually
+        if (!isset($imageResource) && is_string($file)) {
             try {
-                $theImage = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize((string)$file);
+                $theImage = GeneralUtility::makeInstance(FilePathSanitizer::class)->sanitize($file);
                 $info = GeneralUtility::makeInstance(GifBuilder::class)->imageMagickConvert($theImage, 'WEB');
-                $info['origFile'] = $theImage;
-                // This is needed by \TYPO3\CMS\Frontend\Imaging\GifBuilder, ln 100ff in order for the setup-array to create a unique filename hash.
-                $info['origFile_mtime'] = @filemtime($theImage);
-                $imageResource = $info;
+                if ($info !== null) {
+                    $info['origFile'] = $theImage;
+                    // This is needed by \TYPO3\CMS\Frontend\Imaging\GifBuilder, ln 100ff in order for the setup-array to create a unique filename hash.
+                    $info['origFile_mtime'] = @filemtime($theImage);
+                    $imageResource = $info;
+                }
             } catch (Exception $e) {
                 // do nothing in case the file path is invalid
             }
@@ -4590,7 +4236,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         $cropArea = null;
         // Resolve TypoScript configured cropping.
         $cropSettings = isset($fileArray['crop.'])
-            ? $this->stdWrap($fileArray['crop'], $fileArray['crop.'])
+            ? $this->stdWrap($fileArray['crop'] ?? '', $fileArray['crop.'])
             : ($fileArray['crop'] ?? null);
 
         if (is_string($cropSettings)) {
@@ -4643,12 +4289,12 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function getFieldVal($field)
     {
-        if (strpos($field, '//') === false) {
+        if (!str_contains($field, '//')) {
             return $this->data[trim($field)] ?? null;
         }
         $sections = GeneralUtility::trimExplode('//', $field, true);
         foreach ($sections as $k) {
-            if ((string)$this->data[$k] !== '') {
+            if ((string)($this->data[$k] ?? '') !== '') {
                 return $this->data[$k];
             }
         }
@@ -4671,7 +4317,9 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $fieldArray = $tsfe->page;
         }
         $retVal = '';
-        $sections = explode('//', $string);
+        // @todo: getData should not be called with non-string as $string. example trigger:
+        //        SecureHtmlRenderingTest htmlViewHelperAvoidsCrossSiteScripting set #07 PHP 8
+        $sections = is_string($string) ? explode('//', $string) : [];
         foreach ($sections as $secKey => $secVal) {
             if ($retVal) {
                 break;
@@ -4704,7 +4352,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         $retVal = $this->getFileDataKey($key);
                         break;
                     case 'parameters':
-                        $retVal = $this->parameters[$key];
+                        $retVal = $this->parameters[$key] ?? null;
                         break;
                     case 'register':
                         $retVal = $tsfe->register[$key] ?? null;
@@ -4762,7 +4410,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         $retVal = date($key, $GLOBALS['EXEC_TIME']);
                         break;
                     case 'page':
-                        $retVal = $tsfe->page[$key];
+                        $retVal = $tsfe->page[$key] ?? '';
                         break;
                     case 'pagelayout':
                         $retVal = GeneralUtility::makeInstance(PageLayoutResolver::class)
@@ -4772,10 +4420,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         $retVal = $this->data[$this->currentValKey] ?? null;
                         break;
                     case 'db':
-                        $selectParts = GeneralUtility::trimExplode(':', $key);
-                        $db_rec = $tsfe->sys_page->getRawRecord($selectParts[0], $selectParts[1]);
-                        if (is_array($db_rec) && $selectParts[2]) {
-                            $retVal = $db_rec[$selectParts[2]];
+                        $selectParts = GeneralUtility::trimExplode(':', $key, true);
+                        if (!isset($selectParts[1])) {
+                            break;
+                        }
+                        $dbRecord = $tsfe->sys_page->getRawRecord($selectParts[0], $selectParts[1]);
+                        if (is_array($dbRecord) && isset($selectParts[2])) {
+                            $retVal = $dbRecord[$selectParts[2]] ?? '';
                         }
                         break;
                     case 'lll':
@@ -4866,15 +4517,19 @@ class ContentObjectRenderer implements LoggerAwareInterface
                             try {
                                 $retVal = ArrayUtility::getValueByPath($site->getConfiguration(), $key, '.');
                             } catch (MissingArrayPathException $exception) {
-                                $this->logger->warning(sprintf('getData() with "%s" failed', $key), ['exception' => $exception]);
+                                $this->logger->notice('Configuration "{key}" is not defined for site "{site}"', ['key' => $key, 'site' => $site->getIdentifier(), 'exception' => $exception]);
                             }
                         }
                         break;
                     case 'sitelanguage':
                         $siteLanguage = $this->getTypoScriptFrontendController()->getLanguage();
                         $config = $siteLanguage->toArray();
+                        // Harmonizing the namings from the site configuration value with the TypoScript setting
+                        if ($key === 'flag') {
+                            $key = 'flagIdentifier';
+                        }
                         if (isset($config[$key])) {
-                            $retVal = $config[$key];
+                            $retVal = $config[$key] ?? '';
                         }
                         break;
                 }
@@ -4908,14 +4563,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
             if ($fileUidOrCurrentKeyword === 'current') {
                 $fileObject = $this->getCurrentFile();
             } elseif (MathUtility::canBeInterpretedAsInteger($fileUidOrCurrentKeyword)) {
-                /** @var ResourceFactory $fileFactory */
                 $fileFactory = GeneralUtility::makeInstance(ResourceFactory::class);
                 $fileObject = $fileFactory->getFileObject($fileUidOrCurrentKeyword);
             } else {
                 $fileObject = null;
             }
         } catch (Exception $exception) {
-            $this->logger->warning('The file "' . $fileUidOrCurrentKeyword . '" could not be found and won\'t be included in frontend output', ['exception' => $exception]);
+            $this->logger->warning('The file "{uid}" could not be found and won\'t be included in frontend output', ['uid' => $fileUidOrCurrentKeyword, 'exception' => $exception]);
             $fileObject = null;
         }
 
@@ -4971,10 +4625,10 @@ class ContentObjectRenderer implements LoggerAwareInterface
     {
         $rootLine = is_array($altRootLine) ? $altRootLine : $this->getTypoScriptFrontendController()->tmpl->rootLine;
         if (!$slideBack) {
-            return $rootLine[$key][$field];
+            return $rootLine[$key][$field] ?? '';
         }
         for ($a = $key; $a >= 0; $a--) {
-            $val = $rootLine[$a][$field];
+            $val = $rootLine[$a][$field] ?? '';
             if ($val) {
                 return $val;
             }
@@ -4997,13 +4651,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
         $keys = explode('|', $keyString);
         $numberOfLevels = count($keys);
         $rootKey = trim($keys[0]);
-        $value = isset($source) ? $source[$rootKey] : $GLOBALS[$rootKey];
+        $value = isset($source) ? ($source[$rootKey] ?? '') : ($GLOBALS[$rootKey] ?? '');
         for ($i = 1; $i < $numberOfLevels && isset($value); $i++) {
             $currentKey = trim($keys[$i]);
             if (is_object($value)) {
                 $value = $value->{$currentKey};
             } elseif (is_array($value)) {
-                $value = $value[$currentKey];
+                $value = $value[$currentKey] ?? '';
             } else {
                 $value = '';
                 break;
@@ -5060,43 +4714,30 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     protected function resolveMixedLinkParameter($linkText, $mixedLinkParameter, &$configuration = [])
     {
-        $linkParameter = null;
-
         // Link parameter value = first part
         $linkParameterParts = GeneralUtility::makeInstance(TypoLinkCodecService::class)->decode($mixedLinkParameter);
 
         // Check for link-handler keyword
         $linkHandlerExploded = explode(':', $linkParameterParts['url'], 2);
         $linkHandlerKeyword = (string)($linkHandlerExploded[0] ?? '');
-        $linkHandlerValue = (string)($linkHandlerExploded[1] ?? '');
-        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['typolinkLinkHandler'][$linkHandlerKeyword])
-            && $linkHandlerValue !== ''
-        ) {
-            trigger_error('The hook $TYPO3_CONF_VARS[SC_OPTIONS][tslib/class.tslib_content.php][typolinkLinkHandler] will be removed in TYPO3 v11.0. Use a custom LinkHandler instead. The used link handler keyword was: ' . $linkHandlerKeyword, E_USER_DEPRECATED);
-            $linkHandlerObj = GeneralUtility::makeInstance($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['typolinkLinkHandler'][$linkHandlerKeyword]);
-            if (method_exists($linkHandlerObj, 'main')) {
-                return $linkHandlerObj->main($linkText, $configuration, $linkHandlerKeyword, $linkHandlerValue, $mixedLinkParameter, $this);
-            }
-        }
 
         if (in_array(strtolower((string)preg_replace('#\s|[[:cntrl:]]#', '', $linkHandlerKeyword)), ['javascript', 'data'], true)) {
             // Disallow insecure scheme's like javascript: or data:
             return $linkText;
         }
-        $linkParameter = $linkParameterParts['url'];
 
         // additional parameters that need to be set
         if ($linkParameterParts['additionalParams'] !== '') {
             $forceParams = $linkParameterParts['additionalParams'];
             // params value
-            $configuration['additionalParams'] .= $forceParams[0] === '&' ? $forceParams : '&' . $forceParams;
+            $configuration['additionalParams'] = ($configuration['additionalParams'] ?? '') . $forceParams[0] === '&' ? $forceParams : '&' . $forceParams;
         }
 
         return [
-            'href'   => $linkParameter,
+            'href'   => $linkParameterParts['url'],
             'target' => $linkParameterParts['target'],
             'class'  => $linkParameterParts['class'],
-            'title'  => $linkParameterParts['title']
+            'title'  => $linkParameterParts['title'],
         ];
     }
 
@@ -5120,15 +4761,24 @@ class ContentObjectRenderer implements LoggerAwareInterface
         $linkText = (string)$linkText;
         $tsfe = $this->getTypoScriptFrontendController();
 
-        $linkParameter = trim(
-            (isset($conf['parameter.']))
-            ? $this->stdWrap($conf['parameter'] ?? '', $conf['parameter.'])
-            : ($conf['parameter'] ?? '')
-        );
+        if (isset($conf['parameter.'])) {
+            // Evaluate "parameter." stdWrap but keep additional information (like target, class and title)
+            $typoLinkCodecService = GeneralUtility::makeInstance(TypoLinkCodecService::class);
+            $linkParameterParts = $typoLinkCodecService->decode($conf['parameter'] ?? '');
+            $modifiedLinkParameterString = $this->stdWrap($linkParameterParts['url'], $conf['parameter.'] ?? []);
+            // As the stdWrap result might contain target etc. as well again (".field = header_link")
+            // the result is then taken from the stdWrap and overridden if the value is not empty.
+            $modifiedLinkParameterParts = $typoLinkCodecService->decode($modifiedLinkParameterString ?? '');
+            $linkParameterParts = array_replace($linkParameterParts, array_filter($modifiedLinkParameterParts, 'trim'));
+            $linkParameter = $typoLinkCodecService->encode($linkParameterParts);
+        } else {
+            $linkParameter = trim(($conf['parameter'] ?? ''));
+        }
         $this->lastTypoLinkUrl = '';
         $this->lastTypoLinkTarget = '';
 
         $resolvedLinkParameters = $this->resolveMixedLinkParameter($linkText, $linkParameter, $conf);
+
         // check if the link handler hook has resolved the link completely already
         if (!is_array($resolvedLinkParameters)) {
             return $resolvedLinkParameters;
@@ -5137,17 +4787,27 @@ class ContentObjectRenderer implements LoggerAwareInterface
         $target = $resolvedLinkParameters['target'];
         $title = $resolvedLinkParameters['title'];
 
+        $linkDetails = [];
         if (!$linkParameter) {
-            return $this->resolveAnchorLink($linkText, $conf ?? []);
-        }
-
-        // Detecting kind of link and resolve all necessary parameters
-        $linkService = GeneralUtility::makeInstance(LinkService::class);
-        try {
-            $linkDetails = $linkService->resolve($linkParameter);
-        } catch (UnknownLinkHandlerException | InvalidPathException $exception) {
-            $this->logger->warning('The link could not be generated', ['exception' => $exception]);
-            return $linkText;
+            // Support anchors without href value if id or name attribute is present.
+            $aTagParams = (string)$this->stdWrapValue('ATagParams', $conf ?? []);
+            $aTagParams = GeneralUtility::get_tag_attributes($aTagParams);
+            // If it looks like an anchor tag, render it anyway
+            if (isset($aTagParams['id']) || isset($aTagParams['name'])) {
+                $linkDetails = [
+                    'type' => 'inpage',
+                    'url' => '',
+                ];
+            }
+        } else {
+            // Detecting kind of link and resolve all necessary parameters
+            $linkService = GeneralUtility::makeInstance(LinkService::class);
+            try {
+                $linkDetails = $linkService->resolve($linkParameter);
+            } catch (UnknownLinkHandlerException | InvalidPathException $exception) {
+                $this->logger->warning('The link could not be generated', ['exception' => $exception]);
+                return $linkText;
+            }
         }
 
         $linkDetails['typoLinkParameter'] = $linkParameter;
@@ -5156,34 +4816,68 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $linkBuilder = GeneralUtility::makeInstance(
                 $GLOBALS['TYPO3_CONF_VARS']['FE']['typolinkBuilder'][$linkDetails['type']],
                 $this,
-                $tsfe
+                // AbstractTypolinkBuilder type hints an optional dependency to TypoScriptFrontendController.
+                // Some core parts however "fake" $GLOBALS['TSFE'] to stdCLass() due to its long list of
+                // dependencies. f:html view helper is such a scenario. This of course crashes if given to typolink builder
+                // classes. For now, we check the instance and hand over 'null', giving the link builders the option
+                // to take care of tsfe themselfs. This scenario is for instance triggered when in BE login when sys_news
+                // records set links.
+                $tsfe instanceof TypoScriptFrontendController ? $tsfe : null
             );
             try {
-                [$this->lastTypoLinkUrl, $linkText, $target] = $linkBuilder->build($linkDetails, $linkText, $target, $conf);
-                $this->lastTypoLinkTarget = htmlspecialchars($target);
-                $this->lastTypoLinkLD['target'] = htmlspecialchars($target);
-                $this->lastTypoLinkLD['totalUrl'] = $this->lastTypoLinkUrl;
+                $linkedResult = $linkBuilder->build($linkDetails, $linkText, $target, $conf);
+                // Legacy layer, can be removed in TYPO3 v12.0.
+                if (!($linkedResult instanceof LinkResultInterface)) {
+                    if (is_array($linkedResult)) {
+                        [$url, $linkText, $target] = $linkedResult;
+                    } else {
+                        $url = '';
+                    }
+                    $linkedResult = new LinkResult($linkDetails['type'], $url);
+                    $linkedResult = $linkedResult
+                        ->withTarget($target)
+                        ->withLinkConfiguration($conf)
+                        ->withLinkText($linkText);
+                }
             } catch (UnableToLinkException $e) {
-                $this->logger->debug(sprintf('Unable to link "%s": %s', $e->getLinkText(), $e->getMessage()), ['exception' => $e]);
+                $this->logger->debug('Unable to link "{text}"', [
+                    'text' => $e->getLinkText(),
+                    'exception' => $e,
+                ]);
 
                 // Only return the link text directly
                 return $e->getLinkText();
             }
         } elseif (isset($linkDetails['url'])) {
-            $this->lastTypoLinkUrl = $linkDetails['url'];
-            $this->lastTypoLinkTarget = htmlspecialchars($target);
-            $this->lastTypoLinkLD['target'] = htmlspecialchars($target);
-            $this->lastTypoLinkLD['totalUrl'] = $this->lastTypoLinkUrl;
+            $linkedResult = new LinkResult($linkDetails['type'], $linkDetails['url']);
+            $linkedResult = $linkedResult
+                ->withTarget($target)
+                ->withLinkConfiguration($conf)
+                ->withLinkText($linkText);
         } else {
             return $linkText;
         }
 
+        $this->lastTypoLinkResult = $linkedResult;
+        $this->lastTypoLinkTarget = $linkedResult->getTarget();
+        $this->lastTypoLinkUrl = $linkedResult->getUrl();
+        $this->lastTypoLinkLD['target'] = htmlspecialchars($linkedResult->getTarget());
+        $this->lastTypoLinkLD['totalUrl'] = $linkedResult->getUrl();
+        $this->lastTypoLinkLD['type'] = $linkedResult->getType();
+
         // We need to backup the URL because ATagParams might call typolink again and change the last URL.
         $url = $this->lastTypoLinkUrl;
+        $linkResultAttrs = array_filter(
+            $linkedResult->getAttributes(),
+            static function (string $name): bool {
+                return !in_array($name, ['href', 'target']);
+            },
+            ARRAY_FILTER_USE_KEY
+        );
         $finalTagParts = [
-            'aTagParams' => $this->getATagParams($conf) . $this->extLinkATagParams($this->lastTypoLinkUrl, $linkDetails['type']),
+            'aTagParams' => rtrim($this->getATagParams($conf) . ' ' . GeneralUtility::implodeAttributes($linkResultAttrs, true)),
             'url'        => $url,
-            'TYPE'       => $linkDetails['type']
+            'TYPE'       => $linkedResult->getType(),
         ];
 
         // Ensure "href" is not in the list of aTagParams to avoid double tags, usually happens within buggy parseFunc settings
@@ -5209,7 +4903,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         // Check, if the target is coded as a JS open window link:
         $JSwindowParts = [];
         $JSwindowParams = '';
-        if ($target && preg_match('/^([0-9]+)x([0-9]+)(:(.*)|.*)$/', $target, $JSwindowParts)) {
+        if ($this->lastTypoLinkResult->getTarget() && preg_match('/^([0-9]+)x([0-9]+)(:(.*)|.*)$/', $this->lastTypoLinkResult->getTarget(), $JSwindowParts)) {
             // Take all pre-configured and inserted parameters and compile parameter list, including width+height:
             $JSwindow_tempParamsArr = GeneralUtility::trimExplode(',', strtolower(($conf['JSwindow_params'] ?? '') . ',' . ($JSwindowParts[4] ?? '')), true);
             $JSwindow_paramsArr = [];
@@ -5223,6 +4917,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     $JSwindow_paramsArr[$JSp] = $JSp . '=' . $JSv;
                 }
             }
+            $this->lastTypoLinkResult = $this->lastTypoLinkResult->withAttribute('target', $target);
             // Add width/height:
             $JSwindow_paramsArr['width'] = 'width=' . $JSwindowParts[1];
             $JSwindow_paramsArr['height'] = 'height=' . $JSwindowParts[2];
@@ -5230,65 +4925,82 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $JSwindowParams = implode(',', $JSwindow_paramsArr);
         }
 
-        if (!$JSwindowParams && $linkDetails['type'] === LinkService::TYPE_EMAIL && $tsfe->spamProtectEmailAddresses === 'ascii') {
+        if (!$JSwindowParams && $linkedResult->getType() === LinkService::TYPE_EMAIL && $tsfe instanceof TypoScriptFrontendController && $tsfe->spamProtectEmailAddresses === 'ascii') {
             $tagAttributes['href'] = $finalTagParts['url'];
         } else {
             $tagAttributes['href'] = htmlspecialchars($finalTagParts['url']);
         }
         if (!empty($title)) {
             $tagAttributes['title'] = htmlspecialchars($title);
+            $this->lastTypoLinkResult = $this->lastTypoLinkResult->withAttribute('title', $title);
         }
 
         // Target attribute
-        if (!empty($target)) {
-            $tagAttributes['target'] = htmlspecialchars($target);
+        if (!empty($this->lastTypoLinkResult->getTarget())) {
+            $tagAttributes['target'] = htmlspecialchars($this->lastTypoLinkResult->getTarget());
         }
-        if ($JSwindowParams && in_array($tsfe->xhtmlDoctype, ['xhtml_strict', 'xhtml_11'], true)) {
+        if ($JSwindowParams && $tsfe instanceof TypoScriptFrontendController && in_array($tsfe->xhtmlDoctype, ['xhtml_strict', 'xhtml_11'], true)) {
             // Create TARGET-attribute only if the right doctype is used
             unset($tagAttributes['target']);
         }
 
         if ($JSwindowParams) {
-            $onClick = 'openPic(' . GeneralUtility::quoteJSvalue($tsfe->baseUrlWrap($finalTagParts['url']))
-                . ',' . GeneralUtility::quoteJSvalue($target) . ','
-                . GeneralUtility::quoteJSvalue($JSwindowParams)
-                . ');return false;';
-            $tagAttributes['onclick'] = htmlspecialchars($onClick);
-            GeneralUtility::makeInstance(AssetCollector::class)->addInlineJavaScript('openPic', 'function openPic(url, winName, winParams) { var theWindow = window.open(url, winName, winParams); if (theWindow) { theWindow.focus(); } }');
+            $JSwindowAttrs = [
+                'data-window-url' => $tsfe instanceof TypoScriptFrontendController ? $tsfe->baseUrlWrap($finalTagParts['url']) : $finalTagParts['url'],
+                'data-window-target' => $this->lastTypoLinkResult->getTarget(),
+                'data-window-features' => $JSwindowParams,
+            ];
+            $tagAttributes = array_merge($tagAttributes, array_map('htmlspecialchars', $JSwindowAttrs));
+            $this->lastTypoLinkResult = $this->lastTypoLinkResult->withAttributes($JSwindowAttrs);
+            $this->addDefaultFrontendJavaScript();
         }
 
         if (!empty($resolvedLinkParameters['class'])) {
             $tagAttributes['class'] = htmlspecialchars($resolvedLinkParameters['class']);
+            $this->lastTypoLinkResult = $this->lastTypoLinkResult->withAttribute('class', $tagAttributes['class']);
         }
 
         // Prevent trouble with double and missing spaces between attributes and merge params before implode
         // (skip decoding HTML entities, since `$tagAttributes` are expected to be encoded already)
         $finalTagAttributes = array_merge($tagAttributes, GeneralUtility::get_tag_attributes($finalTagParts['aTagParams']));
-        $finalTagAttributes = $this->addSecurityRelValues($finalTagAttributes, $target, $tagAttributes['href']);
+        $finalTagAttributes = $this->addSecurityRelValues($finalTagAttributes, $this->lastTypoLinkResult->getTarget(), $tagAttributes['href']);
+        $this->lastTypoLinkResult = $this->lastTypoLinkResult->withAttributes($finalTagAttributes);
         $finalAnchorTag = '<a ' . GeneralUtility::implodeAttributes($finalTagAttributes) . '>';
 
+        $this->lastTypoLinkTarget = $this->lastTypoLinkResult->getTarget();
         // kept for backwards-compatibility in hooks
-        $finalTagParts['targetParams'] = !empty($tagAttributes['target']) ? ' target="' . $tagAttributes['target'] . '"' : '';
-        $this->lastTypoLinkTarget = $target;
+        $finalTagParts['targetParams'] = $this->lastTypoLinkResult->getTarget() ? 'target="' . htmlspecialchars($this->lastTypoLinkResult->getTarget()) . '"' : '';
 
         // Call user function:
         if ($conf['userFunc'] ?? false) {
             $finalTagParts['TAG'] = $finalAnchorTag;
             $finalAnchorTag = $this->callUserFunction($conf['userFunc'], $conf['userFunc.'] ?? [], $finalTagParts);
+            // Ensure to keep the result object up-to-date even after the user func was called
+            $finalAnchorTagParts = GeneralUtility::get_tag_attributes($finalAnchorTag, true);
+            $this->lastTypoLinkResult = $this->lastTypoLinkResult->withAttributes($finalAnchorTagParts, true);
         }
 
         // Hook: Call post processing function for link rendering:
-        $_params = [
-            'conf' => &$conf,
-            'linktxt' => &$linkText,
-            'finalTag' => &$finalAnchorTag,
-            'finalTagParts' => &$finalTagParts,
-            'linkDetails' => &$linkDetails,
-            'tagAttributes' => &$finalTagAttributes
-        ];
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['typoLink_PostProc'] ?? [] as $_funcRef) {
-            $ref = $this; // introduced for phpstan to not lose type information when passing $this into callUserFunction
-            GeneralUtility::callUserFunction($_funcRef, $_params, $ref);
+        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['typoLink_PostProc'])) {
+            $lastTypoLinkText = $this->lastTypoLinkResult->getLinkText();
+            $_params = [
+                'conf' => &$conf,
+                'originalLinktxt' => &$linkText,
+                'linktxt' => &$lastTypoLinkText,
+                'finalTag' => &$finalAnchorTag,
+                'finalTagParts' => &$finalTagParts,
+                'linkDetails' => &$linkDetails,
+                'tagAttributes' => &$finalTagAttributes,
+            ];
+            foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['tslib/class.tslib_content.php']['typoLink_PostProc'] ?? [] as $_funcRef) {
+                $ref = $this; // introduced for phpstan to not lose type information when passing $this into callUserFunction
+                GeneralUtility::callUserFunction($_funcRef, $_params, $ref);
+            }
+            // Ensure to keep the result object up-to-date even after the user func was called
+            $finalAnchorTagParts = GeneralUtility::get_tag_attributes($finalAnchorTag, true);
+            $this->lastTypoLinkResult = $this->lastTypoLinkResult
+                ->withAttributes($finalAnchorTagParts)
+                ->withLinkText((string)$_params['linktxt']);
         }
 
         // If flag "returnLastTypoLinkUrl" set, then just return the latest URL made:
@@ -5298,17 +5010,17 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     return $this->lastTypoLinkUrl;
                 case 'target':
                     return $this->lastTypoLinkTarget;
+                case 'result':
+                    return $this->lastTypoLinkResult;
             }
         }
 
-        $wrap = isset($conf['wrap.'])
-            ? $this->stdWrap($conf['wrap'] ?? '', $conf['wrap.'])
-            : $conf['wrap'] ?? '';
+        $wrap = (string)$this->stdWrapValue('wrap', $conf ?? []);
 
         if ($conf['ATagBeforeWrap'] ?? false) {
-            return $finalAnchorTag . $this->wrap($linkText, $wrap) . '</a>';
+            return $finalAnchorTag . $this->wrap((string)$this->lastTypoLinkResult->getLinkText(), $wrap) . '</a>';
         }
-        return $this->wrap($finalAnchorTag . $linkText . '</a>', $wrap);
+        return $this->wrap($finalAnchorTag . $this->lastTypoLinkResult->getLinkText() . '</a>', $wrap);
     }
 
     protected function addSecurityRelValues(array $tagAttributes, ?string $target, string $url): array
@@ -5408,10 +5120,10 @@ class ContentObjectRenderer implements LoggerAwareInterface
         }
         if (is_array($urlParameters)) {
             if (!empty($urlParameters)) {
-                $conf['additionalParams'] .= HttpUtility::buildQueryString($urlParameters, '&');
+                $conf['additionalParams'] = ($conf['additionalParams'] ?? '') . HttpUtility::buildQueryString($urlParameters, '&');
             }
         } else {
-            $conf['additionalParams'] .= $urlParameters;
+            $conf['additionalParams'] = ($conf['additionalParams'] ?? '') . $urlParameters;
         }
         $out = $this->typoLink($label, $conf);
         return $out;
@@ -5432,8 +5144,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $conf['addQueryString'] = '1';
             $linkVars = implode(',', array_keys(GeneralUtility::explodeUrl2Array($this->getTypoScriptFrontendController()->linkVars)));
             $conf['addQueryString.'] = [
-                'method' => 'GET',
-                'exclude' => 'id,type,cHash' . ($linkVars ? ',' . $linkVars : '')
+                'exclude' => 'id,type,cHash' . ($linkVars ? ',' . $linkVars : ''),
             ];
         }
 
@@ -5500,9 +5211,14 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * The function uses spamProtectEmailAddresses for encoding the mailto statement.
      * If spamProtectEmailAddresses is disabled, it'll just return a string like "mailto:user@example.tld".
      *
+     * Returns an array with three items (numeric index)
+     *   #0: $mailToUrl (string), ready to be inserted into the href attribute of the <a> tag
+     *   #1: $linktxt (string), content between starting and ending `<a>` tag
+     *   #2: $attributes (array<string, string>), additional attributes for `<a>` tag
+     *
      * @param string $mailAddress Email address
      * @param string $linktxt Link text, default will be the email address.
-     * @return array A numerical array with two elements: 1) $mailToUrl, string ready to be inserted into the href attribute of the <a> tag, b) $linktxt: The string between starting and ending <a> tag.
+     * @return array{0: string, 1: string, 2: array<string, string>} A numerical array with three items
      */
     public function getMailTo($mailAddress, $linktxt)
     {
@@ -5513,32 +5229,40 @@ class ContentObjectRenderer implements LoggerAwareInterface
 
         $originalMailToUrl = 'mailto:' . $mailAddress;
         $mailToUrl = $this->processUrl(UrlProcessorInterface::CONTEXT_MAIL, $originalMailToUrl);
+        $attributes = [];
 
         // no processing happened, therefore, the default processing kicks in
         if ($mailToUrl === $originalMailToUrl) {
             $tsfe = $this->getTypoScriptFrontendController();
-            if ($tsfe->spamProtectEmailAddresses) {
+            if ($tsfe instanceof TypoScriptFrontendController && $tsfe->spamProtectEmailAddresses) {
                 $mailToUrl = $this->encryptEmail($mailToUrl, $tsfe->spamProtectEmailAddresses);
                 if ($tsfe->spamProtectEmailAddresses !== 'ascii') {
-                    $encodedForJsAndHref = rawurlencode(GeneralUtility::quoteJSvalue($mailToUrl));
-                    $mailToUrl = 'javascript:linkTo_UnCryptMailto(' . $encodedForJsAndHref . ');';
+                    $attributes = [
+                        'data-mailto-token' => $mailToUrl,
+                        'data-mailto-vector' => (int)$tsfe->spamProtectEmailAddresses,
+                    ];
+                    $mailToUrl = '#';
                 }
-                $atLabel = trim($tsfe->config['config']['spamProtectEmailAddresses_atSubst']) ?: '(at)';
+                $atLabel = '(at)';
+                if (($atLabelFromConfig = trim($tsfe->config['config']['spamProtectEmailAddresses_atSubst'] ?? '')) !== '') {
+                    $atLabel = $atLabelFromConfig;
+                }
                 $spamProtectedMailAddress = str_replace('@', $atLabel, htmlspecialchars($mailAddress));
-                if ($tsfe->config['config']['spamProtectEmailAddresses_lastDotSubst']) {
+                if ($tsfe->config['config']['spamProtectEmailAddresses_lastDotSubst'] ?? false) {
                     $lastDotLabel = trim($tsfe->config['config']['spamProtectEmailAddresses_lastDotSubst']);
                     $lastDotLabel = $lastDotLabel ?: '(dot)';
                     $spamProtectedMailAddress = preg_replace('/\\.([^\\.]+)$/', $lastDotLabel . '$1', $spamProtectedMailAddress);
                     if ($spamProtectedMailAddress === null) {
-                        $this->logger->debug('Error replacing the last dot in email address "' . $spamProtectedMailAddress . '"');
+                        $this->logger->debug('Error replacing the last dot in email address "{email}"', ['email' => $spamProtectedMailAddress]);
                         $spamProtectedMailAddress = '';
                     }
                 }
                 $linktxt = str_ireplace($mailAddress, $spamProtectedMailAddress, $linktxt);
+                $this->addDefaultFrontendJavaScript();
             }
         }
 
-        return [$mailToUrl, $linktxt];
+        return [$mailToUrl, $linktxt, $attributes];
     }
 
     /**
@@ -5605,39 +5329,19 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * Arguments may be removed or set, depending on configuration.
      *
      * @param array $conf Configuration
-     * @param array $overruleQueryArguments Multidimensional key/value pairs that overrule incoming query arguments
-     * @param bool $forceOverruleArguments If set, key/value pairs not in the query but the overrule array will be set
      * @return string The URL query part (starting with a &)
      */
-    public function getQueryArguments($conf, $overruleQueryArguments = [], $forceOverruleArguments = false)
+    public function getQueryArguments($conf)
     {
-        $exclude = [];
-        $method = (string)($conf['method'] ?? '');
-        if ($method === 'POST') {
-            trigger_error('Assigning typolink.addQueryString.method = POST is not supported anymore since TYPO3 v10.0.', E_USER_WARNING);
-            return '';
-        }
-        if ($method === 'GET,POST' || $method === 'POST,GET') {
-            trigger_error('Assigning typolink.addQueryString.method = GET,POST or POST,GET is not supported anymore since TYPO3 v10.0 - falling back to GET.', E_USER_WARNING);
-            $method = 'GET';
-        }
-        if ($method === 'GET') {
-            $currentQueryArray = GeneralUtility::_GET();
-        } else {
-            $currentQueryArray = [];
-            parse_str($this->getEnvironmentVariable('QUERY_STRING'), $currentQueryArray);
-        }
+        $currentQueryArray = GeneralUtility::_GET();
         if ($conf['exclude'] ?? false) {
             $excludeString = str_replace(',', '&', $conf['exclude']);
             $excludedQueryParts = [];
             parse_str($excludeString, $excludedQueryParts);
-            // never repeat id
-            $exclude['id'] = 0;
             $newQueryArray = ArrayUtility::arrayDiffKeyRecursive($currentQueryArray, $excludedQueryParts);
         } else {
             $newQueryArray = $currentQueryArray;
         }
-        ArrayUtility::mergeRecursiveWithOverrule($newQueryArray, $overruleQueryArguments, $forceOverruleArguments);
         return HttpUtility::buildQueryString($newQueryArray, '&');
     }
 
@@ -5682,7 +5386,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
             // expects to be wrapped with (at least) 3 characters (before, middle, after)
             // anything else is not taken into account
             $wrapArr = explode($char, $wrap, 4);
-            $content = $wrapArr[1] . $content . $wrapArr[2];
+            $content = ($wrapArr[1] ?? '') . $content . ($wrapArr[2] ?? '');
         }
         return $content;
     }
@@ -5713,22 +5417,33 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 }
                 $methodName = (string)$parts[1];
                 $callable = [$classObj, $methodName];
+
                 if (is_object($classObj) && method_exists($classObj, $parts[1]) && is_callable($callable)) {
-                    $classObj->cObj = $this;
-                    $content = call_user_func_array($callable, [
-                        $content,
-                        $conf
-                    ]);
+                    if (method_exists($classObj, 'setContentObjectRenderer') && is_callable([$classObj, 'setContentObjectRenderer'])) {
+                        $classObj->setContentObjectRenderer($this);
+                    } elseif (property_exists($classObj, 'cObj')) {
+                        trigger_error(
+                            'Setting public property "cObj" on "' . $parts[0] . '" is deprecated since v11 and will be removed in v12. Use explicit setter'
+                            . ' "public function setContentObjectRenderer(ContentObjectRenderer $cObj)" if your plugin needs an instance of ContentObjectRenderer instead.',
+                            E_USER_DEPRECATED
+                        );
+                        // Note this will still fatal if that property is protected. There is no way to
+                        // detect property visibility in PHP without reflection, so we'll deal with this in v11.
+                        // Extensions should either drop the property altogether if they don't need current instance
+                        // of ContentObjectRenderer, or set the property to protected and use the setter above.
+                        $classObj->cObj = $this;
+                    }
+                    $content = $callable($content, $conf, $this->getRequest());
                 } else {
-                    $this->getTimeTracker()->setTSlogMessage('Method "' . $parts[1] . '" did not exist in class "' . $parts[0] . '"', 3);
+                    $this->getTimeTracker()->setTSlogMessage('Method "' . $parts[1] . '" did not exist in class "' . $parts[0] . '"', LogLevel::ERROR);
                 }
             } else {
-                $this->getTimeTracker()->setTSlogMessage('Class "' . $parts[0] . '" did not exist', 3);
+                $this->getTimeTracker()->setTSlogMessage('Class "' . $parts[0] . '" did not exist', LogLevel::ERROR);
             }
         } elseif (function_exists($funcName)) {
             $content = $funcName($content, $conf);
         } else {
-            $this->getTimeTracker()->setTSlogMessage('Function "' . $funcName . '" did not exist', 3);
+            $this->getTimeTracker()->setTSlogMessage('Function "' . $funcName . '" did not exist', LogLevel::ERROR);
         }
         return $content;
     }
@@ -5859,64 +5574,6 @@ class ContentObjectRenderer implements LoggerAwareInterface
     }
 
     /**
-     * Sends a notification email
-     *
-     * @param string $message The message content. If blank, no email is sent.
-     * @param string $recipients Comma list of recipient email addresses
-     * @param string $cc Email address of recipient of an extra mail. The same mail will be sent ONCE more; not using a CC header but sending twice.
-     * @param string $senderAddress "From" email address
-     * @param string $senderName Optional "From" name
-     * @param string $replyTo Optional "Reply-To" header email address.
-     * @return bool Returns TRUE if sent
-     * @deprecated ContentObjectRenderer::sendNotifyEmail is deprecated and will be removed in TYPO3 v11. Consider using the mail API directly
-     */
-    public function sendNotifyEmail($message, $recipients, $cc, $senderAddress, $senderName = '', $replyTo = '')
-    {
-        trigger_error('ContentObjectRenderer::sendNotifyEmail is deprecated and will be removed in TYPO3 v11. Consider using the mail API directly.', E_USER_DEPRECATED);
-        /** @var MailMessage $mail */
-        $mail = GeneralUtility::makeInstance(MailMessage::class);
-        $senderName = trim($senderName);
-        $senderAddress = trim($senderAddress);
-        if ($senderAddress !== '') {
-            $mail->from(new Address($senderAddress, $senderName));
-        }
-        $parsedReplyTo = MailUtility::parseAddresses($replyTo);
-        if (!empty($parsedReplyTo)) {
-            $mail->replyTo($parsedReplyTo);
-        }
-        $message = trim($message);
-        if ($message !== '') {
-            // First line is subject
-            $messageParts = explode(LF, $message, 2);
-            $subject = trim($messageParts[0]);
-            $plainMessage = trim($messageParts[1]);
-            $parsedRecipients = MailUtility::parseAddresses($recipients);
-            if (!empty($parsedRecipients)) {
-                $mail->to(...$parsedRecipients)
-                    ->subject($subject)
-                    ->text($plainMessage);
-                $mail->send();
-            }
-            $parsedCc = MailUtility::parseAddresses($cc);
-            if (!empty($parsedCc)) {
-                $from = $mail->getFrom();
-                /** @var MailMessage $mail */
-                $mail = GeneralUtility::makeInstance(MailMessage::class);
-                if (!empty($parsedReplyTo)) {
-                    $mail->replyTo($parsedReplyTo);
-                }
-                $mail->from($from)
-                    ->to(...$parsedCc)
-                    ->subject($subject)
-                    ->text($plainMessage);
-                $mail->send();
-            }
-            return true;
-        }
-        return false;
-    }
-
-    /**
      * Resolves a TypoScript reference value to the full set of properties BUT overridden with any local properties set.
      * So the reference is resolved but overlaid with local TypoScript properties of the reference value.
      *
@@ -5930,10 +5587,18 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $key = trim(substr($confArr[$prop], 1));
             $cF = GeneralUtility::makeInstance(TypoScriptParser::class);
             // $name and $conf is loaded with the referenced values.
-            $old_conf = $confArr[$prop . '.'];
-            [, $conf] = $cF->getVal($key, $this->getTypoScriptFrontendController()->tmpl->setup);
+            $old_conf = $confArr[$prop . '.'] ?? null;
+            $setupArray = [];
+            $tsfe = $this->getTypoScriptFrontendController();
+            if ($tsfe instanceof TypoScriptFrontendController
+                && $tsfe->tmpl instanceof TemplateService
+                && is_array($tsfe->tmpl->setup)
+            ) {
+                $setupArray = $tsfe->tmpl->setup;
+            }
+            $conf = $cF->getVal($key, $setupArray)[1];
             if (is_array($old_conf) && !empty($old_conf)) {
-                $conf = is_array($conf) ? array_replace_recursive($conf, $old_conf) : $old_conf;
+                $conf = array_replace_recursive($conf, $old_conf);
             }
             $confArr[$prop . '.'] = $conf;
         }
@@ -6000,7 +5665,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 $addSelectFields,
                 $moreWhereClauses,
                 $prevId_array,
-                GeneralUtility::makeInstance(Context::class)->getPropertyFromAspect('frontend.user', 'groupIds', [0, -1])
+                GeneralUtility::makeInstance(Context::class)->getPropertyFromAspect('frontend.user', 'groupIds', [0, -1]),
             ];
             $requestHash = md5(serialize($parameters));
             $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
@@ -6010,19 +5675,19 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'md5hash',
-                        $queryBuilder->createNamedParameter($requestHash, \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter($requestHash, Connection::PARAM_STR)
                     ),
                     $queryBuilder->expr()->orX(
                         $queryBuilder->expr()->gt(
                             'expires',
-                            $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], Connection::PARAM_INT)
                         ),
-                        $queryBuilder->expr()->eq('expires', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                        $queryBuilder->expr()->eq('expires', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT))
                     )
                 )
                 ->setMaxResults(1)
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
             if (is_array($cacheEntry)) {
                 // Cache hit
@@ -6063,7 +5728,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'pid',
-                        $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)
                     ),
                     // tree is only built by language=0 pages
                     $queryBuilder->expr()->eq('sys_language_uid', 0)
@@ -6074,9 +5739,8 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 $queryBuilder->andWhere(QueryHelper::stripLogicalOperatorPrefix($moreWhereClauses));
             }
 
-            $result = $queryBuilder->execute();
-            while ($row = $result->fetch()) {
-                /** @var VersionState $versionState */
+            $result = $queryBuilder->executeQuery();
+            while ($row = $result->fetchAssociative()) {
                 $versionState = VersionState::cast($row['t3ver_state']);
                 $tsfe->sys_page->versionOL('pages', $row);
                 if ($row === false
@@ -6107,7 +5771,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         ->where(
                             $queryBuilder->expr()->eq(
                                 'uid',
-                                $queryBuilder->createNamedParameter($next_id, \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($next_id, Connection::PARAM_INT)
                             )
                         )
                         ->orderBy('sorting')
@@ -6117,7 +5781,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         $queryBuilder->andWhere(QueryHelper::stripLogicalOperatorPrefix($moreWhereClauses));
                     }
 
-                    $row = $queryBuilder->execute()->fetch();
+                    $row = $queryBuilder->executeQuery()->fetchAssociative();
                     $tsfe->sys_page->versionOL('pages', $row);
                     if ((int)$row['doktype'] === PageRepository::DOKTYPE_RECYCLER
                         || (int)$row['doktype'] === PageRepository::DOKTYPE_BE_USER_SECTION
@@ -6146,6 +5810,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                         // Call recursively, if the id is not in prevID_array:
                         if (!in_array($next_id, $prevId_array)) {
                             $theList = array_merge(
+                                $theList,
                                 GeneralUtility::intExplode(
                                     ',',
                                     $this->getTreeList(
@@ -6159,8 +5824,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                                         $recursionLevel + 1
                                     ),
                                     true
-                                ),
-                                $theList
+                                )
                             );
                         }
                     }
@@ -6188,7 +5852,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
             if (!$this->getFrontendBackendUser() instanceof AbstractUserAuthentication) {
                 $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('cache_treelist');
                 try {
-                    $connection->transactional(function ($connection) use ($cacheEntry) {
+                    $connection->transactional(static function ($connection) use ($cacheEntry) {
                         $connection->insert('cache_treelist', $cacheEntry);
                     });
                 } catch (\Throwable $e) {
@@ -6253,7 +5917,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      *
      * @param string $table The table name
      * @param array $conf The TypoScript configuration properties
-     * @return Statement
+     * @return Result
      * @see getQuery()
      */
     public function exec_getQuery($table, $conf)
@@ -6280,7 +5944,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         $statement = $this->exec_getQuery($tableName, $queryConfiguration);
 
         $tsfe = $this->getTypoScriptFrontendController();
-        while ($row = $statement->fetch()) {
+        while ($row = $statement->fetchAssociative()) {
             // Versioning preview:
             $tsfe->sys_page->versionOL($tableName, $row, true);
 
@@ -6328,13 +5992,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
             'leftjoin',
             'rightjoin',
             'recursive',
-            'where'
+            'where',
         ];
         foreach ($properties as $property) {
             $conf[$property] = trim(
                 isset($conf[$property . '.'])
-                    ? $this->stdWrap($conf[$property], $conf[$property . '.'])
-                    : $conf[$property]
+                    ? (string)$this->stdWrap($conf[$property] ?? '', $conf[$property . '.'] ?? [])
+                    : (string)($conf[$property] ?? '')
             );
             if ($conf[$property] === '') {
                 unset($conf[$property]);
@@ -6360,10 +6024,10 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 'orderBy',
                 'join',
                 'leftjoin',
-                'rightjoin'
+                'rightjoin',
             ];
             foreach ($properties as $property) {
-                if ($conf[$property]) {
+                if ($conf[$property] ?? false) {
                     $conf[$property] = str_replace('###' . $marker . '###', $markerValue, $conf[$property]);
                 }
             }
@@ -6379,7 +6043,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     if ($storagePid === 'this') {
                         $storagePid = $this->getTypoScriptFrontendController()->id;
                     }
-                    if ($storagePid > 0) {
+                    if (MathUtility::canBeInterpretedAsInteger($storagePid) && $storagePid > 0) {
                         $storagePid = -$storagePid;
                     }
                 });
@@ -6395,7 +6059,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 $conf['pidInList'] = implode(',', $expandedPidList);
             }
         }
-        if ((string)$conf['pidInList'] === '') {
+        if ((string)($conf['pidInList'] ?? '') === '') {
             $conf['pidInList'] = 'this';
         }
 
@@ -6407,30 +6071,30 @@ class ContentObjectRenderer implements LoggerAwareInterface
         $queryBuilder->getRestrictions()->removeAll();
         $queryBuilder->select('*')->from($table);
 
-        if ($queryParts['where']) {
+        if ($queryParts['where'] ?? false) {
             $queryBuilder->where($queryParts['where']);
         }
 
-        if ($queryParts['groupBy']) {
+        if ($queryParts['groupBy'] ?? false) {
             $queryBuilder->groupBy(...$queryParts['groupBy']);
         }
 
-        if (is_array($queryParts['orderBy'])) {
+        if (is_array($queryParts['orderBy'] ?? false)) {
             foreach ($queryParts['orderBy'] as $orderBy) {
                 $queryBuilder->addOrderBy(...$orderBy);
             }
         }
 
         // Fields:
-        if ($conf['selectFields']) {
+        if ($conf['selectFields'] ?? false) {
             $queryBuilder->selectLiteral($this->sanitizeSelectPart($conf['selectFields'], $table));
         }
 
         // Setting LIMIT:
         $error = false;
-        if ($conf['max'] || $conf['begin']) {
+        if (($conf['max'] ?? false) || ($conf['begin'] ?? false)) {
             // Finding the total number of records, if used:
-            if (strpos(strtolower($conf['begin'] . $conf['max']), 'total') !== false) {
+            if (str_contains(strtolower(($conf['begin'] ?? '') . ($conf['max'] ?? '')), 'total')) {
                 $countQueryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
                 $countQueryBuilder->getRestrictions()->removeAll();
                 $countQueryBuilder->count('*')
@@ -6442,9 +6106,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 }
 
                 try {
-                    $count = $countQueryBuilder->execute()->fetchColumn(0);
-                    $conf['max'] = str_ireplace('total', $count, $conf['max']);
-                    $conf['begin'] = str_ireplace('total', $count, $conf['begin']);
+                    $count = $countQueryBuilder->executeQuery()->fetchOne();
+                    if (isset($conf['max'])) {
+                        $conf['max'] = str_ireplace('total', $count, (string)$conf['max']);
+                    }
+                    if (isset($conf['begin'])) {
+                        $conf['begin'] = str_ireplace('total', $count, (string)$conf['begin']);
+                    }
                 } catch (DBALException $e) {
                     $this->getTimeTracker()->setTSlogMessage($e->getPrevious()->getMessage());
                     $error = true;
@@ -6452,18 +6120,20 @@ class ContentObjectRenderer implements LoggerAwareInterface
             }
 
             if (!$error) {
-                $conf['begin'] = MathUtility::forceIntegerInRange((int)ceil($this->calc($conf['begin'])), 0);
-                $conf['max'] = MathUtility::forceIntegerInRange((int)ceil($this->calc($conf['max'])), 0);
-                if ($conf['begin'] > 0) {
+                if (isset($conf['begin']) && $conf['begin'] > 0) {
+                    $conf['begin'] = MathUtility::forceIntegerInRange((int)ceil($this->calc($conf['begin'])), 0);
                     $queryBuilder->setFirstResult($conf['begin']);
                 }
-                $queryBuilder->setMaxResults($conf['max'] ?: 100000);
+                if (isset($conf['max'])) {
+                    $conf['max'] = MathUtility::forceIntegerInRange((int)ceil($this->calc($conf['max'])), 0);
+                    $queryBuilder->setMaxResults($conf['max'] ?: 100000);
+                }
             }
         }
 
         if (!$error) {
             // Setting up tablejoins:
-            if ($conf['join']) {
+            if ($conf['join'] ?? false) {
                 $joinParts = QueryHelper::parseJoin($conf['join']);
                 $queryBuilder->join(
                     $table,
@@ -6471,7 +6141,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     $joinParts['tableAlias'],
                     $joinParts['joinCondition']
                 );
-            } elseif ($conf['leftjoin']) {
+            } elseif ($conf['leftjoin'] ?? false) {
                 $joinParts = QueryHelper::parseJoin($conf['leftjoin']);
                 $queryBuilder->leftJoin(
                     $table,
@@ -6479,7 +6149,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     $joinParts['tableAlias'],
                     $joinParts['joinCondition']
                 );
-            } elseif ($conf['rightjoin']) {
+            } elseif ($conf['rightjoin'] ?? false) {
                 $joinParts = QueryHelper::parseJoin($conf['rightjoin']);
                 $queryBuilder->rightJoin(
                     $table,
@@ -6497,10 +6167,6 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 // @todo Ugly hack that needs to be cleaned up, with the current architecture
                 // @todo for exec_Query / getQuery it's the best we can do.
                 $query = str_replace('###' . $marker . '###', $markerValue, $query);
-                foreach ($queryParts as $queryPartKey => &$queryPartValue) {
-                    $queryPartValue = str_replace('###' . $marker . '###', $markerValue, $queryPartValue);
-                }
-                unset($queryPartValue);
             }
 
             return $returnQueryArray ? $this->getQueryArray($queryBuilder) : $query;
@@ -6615,24 +6281,24 @@ class ContentObjectRenderer implements LoggerAwareInterface
         ];
 
         $isInWorkspace = GeneralUtility::makeInstance(Context::class)->getPropertyFromAspect('workspace', 'isOffline');
-        $considerMovePlaceholders = (
+        $considerMovePointers = (
             $isInWorkspace && $table !== 'pages'
             && !empty($GLOBALS['TCA'][$table]['ctrl']['versioningWS'])
         );
 
-        if (trim($conf['uidInList'])) {
+        if (trim($conf['uidInList'] ?? '')) {
             $listArr = GeneralUtility::intExplode(',', str_replace('this', (string)$tsfe->contentPid, $conf['uidInList']));
 
-            // If move placeholder shall be considered, select via t3ver_move_id
-            if ($considerMovePlaceholders) {
+            // If moved records shall be considered, select via t3ver_oid
+            if ($considerMovePointers) {
                 $constraints[] = (string)$expressionBuilder->orX(
                     $expressionBuilder->in($table . '.uid', $listArr),
                     $expressionBuilder->andX(
                         $expressionBuilder->eq(
                             $table . '.t3ver_state',
-                            (int)(string)VersionState::cast(VersionState::MOVE_PLACEHOLDER)
+                            (int)(string)VersionState::cast(VersionState::MOVE_POINTER)
                         ),
-                        $expressionBuilder->in($table . '.t3ver_move_id', $listArr)
+                        $expressionBuilder->in($table . '.t3ver_oid', $listArr)
                     )
                 );
             } else {
@@ -6671,7 +6337,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $constraints[] = $expressionBuilder->eq($table . '.uid', 0);
         }
 
-        $where = isset($conf['where.']) ? trim($this->stdWrap($conf['where'], $conf['where.'])) : trim($conf['where']);
+        $where = trim((string)$this->stdWrapValue('where', $conf ?? []));
         if ($where) {
             $constraints[] = QueryHelper::stripLogicalOperatorPrefix($where);
         }
@@ -6696,19 +6362,14 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $queryParts['where'] = $expressionBuilder->andX(...$constraints);
         }
         // GROUP BY
-        if (trim($conf['groupBy'])) {
-            $groupBy = isset($conf['groupBy.'])
-                ? trim($this->stdWrap($conf['groupBy'], $conf['groupBy.']))
-                : trim($conf['groupBy']);
+        $groupBy = trim((string)$this->stdWrapValue('groupBy', $conf ?? []));
+        if ($groupBy) {
             $queryParts['groupBy'] = QueryHelper::parseGroupBy($groupBy);
         }
 
         // ORDER BY
-        if (trim($conf['orderBy'])) {
-            $orderByString = isset($conf['orderBy.'])
-                ? trim($this->stdWrap($conf['orderBy'], $conf['orderBy.']))
-                : trim($conf['orderBy']);
-
+        $orderByString = trim((string)$this->stdWrapValue('orderBy', $conf ?? []));
+        if ($orderByString) {
             $queryParts['orderBy'] = QueryHelper::parseOrderBy($orderByString);
         }
 
@@ -6768,9 +6429,10 @@ class ContentObjectRenderer implements LoggerAwareInterface
             $languageQuery = $expressionBuilder->in($languageField, [0, -1]);
             // Use this option to include records that don't have a default language counterpart ("free mode")
             // (originalpointerfield is 0 and the language field contains the requested language)
-            if (isset($conf['includeRecordsWithoutDefaultTranslation']) || $conf['includeRecordsWithoutDefaultTranslation.']) {
-                $includeRecordsWithoutDefaultTranslation = isset($conf['includeRecordsWithoutDefaultTranslation.']) ?
-                    $this->stdWrap($conf['includeRecordsWithoutDefaultTranslation'], $conf['includeRecordsWithoutDefaultTranslation.']) : $conf['includeRecordsWithoutDefaultTranslation'];
+            if (isset($conf['includeRecordsWithoutDefaultTranslation']) || !empty($conf['includeRecordsWithoutDefaultTranslation.'])) {
+                $includeRecordsWithoutDefaultTranslation = isset($conf['includeRecordsWithoutDefaultTranslation.'])
+                    ? $this->stdWrap($conf['includeRecordsWithoutDefaultTranslation'], $conf['includeRecordsWithoutDefaultTranslation.'])
+                    : $conf['includeRecordsWithoutDefaultTranslation'];
                 $includeRecordsWithoutDefaultTranslation = trim($includeRecordsWithoutDefaultTranslation) !== '';
             } else {
                 // Option was not explicitly set, check what's in for the language overlay type.
@@ -6812,6 +6474,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         $matchEnd = '(\\s*,|\\s*$)/';
         $necessaryFields = ['uid', 'pid'];
         $wsFields = ['t3ver_state'];
+        $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? false;
         if (isset($GLOBALS['TCA'][$table]) && !preg_match($matchStart . '\\*' . $matchEnd, $selectPart) && !preg_match('/(count|max|min|avg|sum)\\([^\\)]+\\)|distinct/i', $selectPart)) {
             foreach ($necessaryFields as $field) {
                 $match = $matchStart . $field . $matchEnd;
@@ -6819,7 +6482,13 @@ class ContentObjectRenderer implements LoggerAwareInterface
                     $selectPart .= ', ' . $connection->quoteIdentifier($table . '.' . $field) . ' AS ' . $connection->quoteIdentifier($field);
                 }
             }
-            if ($GLOBALS['TCA'][$table]['ctrl']['versioningWS']) {
+            if (is_string($languageField)) {
+                $match = $matchStart . $languageField . $matchEnd;
+                if (!preg_match($match, $selectPart)) {
+                    $selectPart .= ', ' . $connection->quoteIdentifier($table . '.' . $languageField) . ' AS ' . $connection->quoteIdentifier($languageField);
+                }
+            }
+            if ($GLOBALS['TCA'][$table]['ctrl']['versioningWS'] ?? false) {
                 foreach ($wsFields as $field) {
                     $match = $matchStart . $field . $matchEnd;
                     if (!preg_match($match, $selectPart)) {
@@ -6863,7 +6532,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     public function getQueryMarkers($table, $conf)
     {
-        if (!is_array($conf['markers.'])) {
+        if (!isset($conf['markers.']) || !is_array($conf['markers.'])) {
             return [];
         }
         // Parse markers and prepare their values
@@ -6875,8 +6544,9 @@ class ContentObjectRenderer implements LoggerAwareInterface
                 continue;
             }
             // Parse definition
+            // todo else value is always null
             $tempValue = isset($conf['markers.'][$dottedMarker])
-                ? $this->stdWrap($conf['markers.'][$dottedMarker]['value'], $conf['markers.'][$dottedMarker])
+                ? $this->stdWrap($conf['markers.'][$dottedMarker]['value'] ?? '', $conf['markers.'][$dottedMarker])
                 : $conf['markers.'][$dottedMarker]['value'];
             // Quote/escape if needed
             if (is_numeric($tempValue)) {
@@ -6942,6 +6612,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * @param string $currentRecord The "table:uid" of the record being shown. If empty string then $this->currentRecord is used. For new records (set by $conf['newRecordFromTable']) it's auto-generated to "[tablename]:NEW
      * @param array $dataArray Alternative data array to use. Default is $this->data
      * @return string The input content string with the editPanel appended. This function returns only an edit panel appended to the content string if a backend user is logged in (and has the correct permissions). Otherwise the content string is directly returned.
+     * @deprecated since v11, will be removed with v12. Drop together with other editPanel removals.
      */
     public function editPanel($content, $conf, $currentRecord = '', $dataArray = [])
     {
@@ -6987,6 +6658,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         if ($table && $this->getFrontendBackendUser()->allowedToEdit($table, $dataArray, $conf, $checkEditAccessInternals) && $this->getFrontendBackendUser()->allowedToEditLanguage($table, $dataArray)) {
             $editClass = $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/classes/class.frontendedit.php']['edit'];
             if ($editClass) {
+                trigger_error('Hook "typo3/classes/class.frontendedit.php" is deprecated together with stdWrap.editPanel and will be removed in TYPO3 12.0.', E_USER_DEPRECATED);
                 $edit = GeneralUtility::makeInstance($editClass);
                 $allowedActions = $this->getFrontendBackendUser()->getAllowedEditActions($table, $conf, $dataArray['pid']);
                 $content = $edit->editPanel($content, $conf, $currentRecord, $dataArray, $table, $allowedActions, $newUid, []);
@@ -7006,6 +6678,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * @param array $dataArray Alternative data array to use. Default is $this->data
      * @param string $addUrlParamStr Additional URL parameters for the link pointing to FormEngine
      * @return string The input content string, possibly with edit icons added (not necessarily in the end but just after the last string of normal content.
+     * @deprecated since v11, will be removed with v12. Drop together with other editIcons removals.
      */
     public function editIcons($content, $params, array $conf = [], $currentRecord = '', $dataArray = [], $addUrlParamStr = '')
     {
@@ -7032,7 +6705,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
             return $content;
         }
 
-        $editUid = $dataArray['_LOCALIZED_UID'] ?: $currentRecordUID;
+        $editUid = $dataArray['_LOCALIZED_UID'] ?? $currentRecordUID;
         // Edit icons imply that the editing action is generally allowed, assuming page and content element permissions permit it.
         if (!array_key_exists('allow', $conf)) {
             $conf['allow'] = 'edit';
@@ -7040,6 +6713,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         if ($table && $this->getFrontendBackendUser()->allowedToEdit($table, $dataArray, $conf, true) && $fieldList && $this->getFrontendBackendUser()->allowedToEditLanguage($table, $dataArray)) {
             $editClass = $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/classes/class.frontendedit.php']['edit'];
             if ($editClass) {
+                trigger_error('Hook "typo3/classes/class.frontendedit.php" is deprecated together with stdWrap.editIcons and will be removed in TYPO3 12.0.', E_USER_DEPRECATED);
                 $edit = GeneralUtility::makeInstance($editClass);
                 $content = $edit->editIcons($content, $params, $conf, $currentRecord, $dataArray, $addUrlParamStr, $table, $editUid, $fieldList);
             }
@@ -7054,10 +6728,11 @@ class ContentObjectRenderer implements LoggerAwareInterface
      * @param array $row The data record
      * @return bool
      * @internal
-     * @see editPanelPreviewBorder()
+     * @deprecated since v11, will be removed with v12. Unused.
      */
     public function isDisabled($table, $row)
     {
+        trigger_error('Method ' . __METHOD__ . ' is deprecated and will be removed in TYPO3 12.0.', E_USER_DEPRECATED);
         $tsfe = $this->getTypoScriptFrontendController();
         $enablecolumns = $GLOBALS['TCA'][$table]['ctrl']['enablecolumns'];
         return $enablecolumns['disabled'] && $row[$enablecolumns['disabled']]
@@ -7085,6 +6760,9 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     protected function getEnvironmentVariable($key)
     {
+        if ($key === 'REQUEST_URI') {
+            return $this->getRequest()->getAttribute('normalizedParams')->getRequestUri();
+        }
         return GeneralUtility::getIndpEnv($key);
     }
 
@@ -7104,9 +6782,7 @@ class ContentObjectRenderer implements LoggerAwareInterface
         }
         $cacheKey = $this->calculateCacheKey($configuration);
         if (!empty($cacheKey)) {
-            /** @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface $cacheFrontend */
-            $cacheFrontend = GeneralUtility::makeInstance(CacheManager::class)
-                ->getCache('hash');
+            $cacheFrontend = GeneralUtility::makeInstance(CacheManager::class)->getCache('hash');
             $content = $cacheFrontend->get($cacheKey);
         }
         return $content;
@@ -7120,10 +6796,8 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     protected function calculateCacheLifetime(array $configuration)
     {
-        $lifetimeConfiguration = $configuration['lifetime'] ?? '';
-        $lifetimeConfiguration = isset($configuration['lifetime.'])
-            ? $this->stdWrap($lifetimeConfiguration, $configuration['lifetime.'])
-            : $lifetimeConfiguration;
+        $configuration['lifetime'] = $configuration['lifetime'] ?? '';
+        $lifetimeConfiguration = (string)$this->stdWrapValue('lifetime', $configuration);
 
         $lifetime = null; // default lifetime
         if (strtolower($lifetimeConfiguration) === 'unlimited') {
@@ -7142,10 +6816,8 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     protected function calculateCacheTags(array $configuration)
     {
-        $tags = $configuration['tags'] ?? '';
-        $tags = isset($configuration['tags.'])
-            ? $this->stdWrap($tags, $configuration['tags.'])
-            : $tags;
+        $configuration['tags'] = $configuration['tags'] ?? '';
+        $tags = (string)$this->stdWrapValue('tags', $configuration);
         return empty($tags) ? [] : GeneralUtility::trimExplode(',', $tags);
     }
 
@@ -7157,10 +6829,8 @@ class ContentObjectRenderer implements LoggerAwareInterface
      */
     protected function calculateCacheKey(array $configuration)
     {
-        $key = $configuration['key'] ?? '';
-        return isset($configuration['key.'])
-            ? $this->stdWrap($key, $configuration['key.'])
-            : $key;
+        $configuration['key'] = $configuration['key'] ?? '';
+        return $this->stdWrapValue('key', $configuration);
     }
 
     /**
@@ -7182,32 +6852,12 @@ class ContentObjectRenderer implements LoggerAwareInterface
     }
 
     /**
-     * @return \TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController
+     * @return TypoScriptFrontendController|null
+     * @internal for reducing usage of global TSFE objects and to avoid conflicts when different frontend environments are used
      */
-    protected function getTypoScriptFrontendController()
+    public function getTypoScriptFrontendController()
     {
-        return $this->typoScriptFrontendController ?: $GLOBALS['TSFE'];
-    }
-
-    /**
-     * Support anchors without href value
-     * Changes ContentObjectRenderer::typolink to render a tag without href,
-     * if id or name attribute is present.
-     *
-     * @param string $linkText
-     * @param array $conf Typolink configuration decoded as array
-     * @return string Full a-Tag or just the linktext if id or name are not set.
-     */
-    protected function resolveAnchorLink(string $linkText, array $conf): string
-    {
-        $anchorTag = '<a ' . $this->getATagParams($conf) . '>';
-        $aTagParams = GeneralUtility::get_tag_attributes($anchorTag);
-        // If it looks like a anchor tag, render it anyway
-        if (isset($aTagParams['id']) || isset($aTagParams['name'])) {
-            return $anchorTag . $linkText . '</a>';
-        }
-        // Otherwise just return the link text
-        return $linkText;
+        return $this->typoScriptFrontendController ?: $GLOBALS['TSFE'] ?? null;
     }
 
     /**
@@ -7266,5 +6916,18 @@ class ContentObjectRenderer implements LoggerAwareInterface
             return (bool)($tsfe->config['config']['debug']);
         }
         return !empty($GLOBALS['TYPO3_CONF_VARS']['FE']['debug']);
+    }
+
+    public function getRequest(): ServerRequestInterface
+    {
+        if ($this->request instanceof ServerRequestInterface) {
+            return $this->request;
+        }
+
+        if (isset($GLOBALS['TYPO3_REQUEST']) && $GLOBALS['TYPO3_REQUEST'] instanceof ServerRequestInterface) {
+            return $GLOBALS['TYPO3_REQUEST'];
+        }
+
+        throw new ContentRenderingException('PSR-7 request is missing in ContentObjectRenderer. Inject with start(), setRequest() or provide via $GLOBALS[\'TYPO3_REQUEST\'].', 1607172972);
     }
 }

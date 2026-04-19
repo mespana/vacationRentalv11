@@ -17,9 +17,9 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\ExpressionLanguage;
 
-use TYPO3\CMS\Core\Cache\CacheManager;
+use TYPO3\CMS\Core\Cache\Event\CacheWarmupEvent;
+use TYPO3\CMS\Core\Cache\Frontend\PhpFrontend;
 use TYPO3\CMS\Core\Package\PackageManager;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
  * Class ProviderConfigurationLoader
@@ -27,27 +27,35 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class ProviderConfigurationLoader
 {
-    /**
-     * @var string
-     */
-    protected $cacheIdentifier = 'expressionLanguageProviders';
+    protected PackageManager $packageManager;
+
+    protected PhpFrontend $cache;
+
+    protected string $cacheIdentifier;
+
+    public function __construct(PackageManager $packageManager, PhpFrontend $coreCache, string $cacheIdentifier)
+    {
+        $this->packageManager = $packageManager;
+        $this->cache = $coreCache;
+        $this->cacheIdentifier = $cacheIdentifier;
+    }
 
     /**
      * @return array
-     * @throws \TYPO3\CMS\Core\Cache\Exception\NoSuchCacheException
      */
     public function getExpressionLanguageProviders(): array
     {
-        $packageManager = GeneralUtility::makeInstance(PackageManager::class);
-        $cache = GeneralUtility::makeInstance(CacheManager::class)->getCache('core');
-
-        /** @noinspection PhpUndefinedMethodInspection the method require() will be added to the interface in TYPO3 v10.0 */
-        $providers = $cache->require($this->cacheIdentifier);
+        $providers = $this->cache->require($this->cacheIdentifier);
         if ($providers !== false) {
             return $providers;
         }
 
-        $packages = $packageManager->getActivePackages();
+        return $this->createCache();
+    }
+
+    private function createCache(): array
+    {
+        $packages = $this->packageManager->getActivePackages();
         $providers = [];
         foreach ($packages as $package) {
             $packageConfiguration = $package->getPackagePath() . 'Configuration/ExpressionLanguage.php';
@@ -59,7 +67,17 @@ class ProviderConfigurationLoader
             }
         }
         $providers = count($providers) > 0 ? array_merge_recursive(...$providers) : $providers;
-        $cache->set($this->cacheIdentifier, 'return ' . var_export($providers, true) . ';');
-        return $providers ?? [];
+        $this->cache->set($this->cacheIdentifier, 'return ' . var_export($providers, true) . ';');
+        return $providers;
+    }
+
+    /**
+     * @internal
+     */
+    public function warmupCaches(CacheWarmupEvent $event): void
+    {
+        if ($event->hasGroup('system')) {
+            $this->createCache();
+        }
     }
 }

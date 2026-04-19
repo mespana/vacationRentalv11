@@ -1,4 +1,4 @@
-.. include:: ../Includes.txt
+.. include:: /Includes.rst.txt
 
 
 .. _config-quickstart:
@@ -16,8 +16,9 @@ To familiarize yourself with the configuration, look at the existing configurati
 in your TYPO3 website:
 
 To view the existing RTE presets in the "Global Configuration", go to
-:guilabel:`SYSTEM > Configuration` in the backend, choose
-:guilabel:`$GLOBALS['TYPO3_CONF_VARS'] (Global Configuration)` and select RTE:
+:guilabel:`System > Configuration` in the backend, choose
+:guilabel:`$GLOBALS['TYPO3_CONF_VARS'] (Global Configuration)` and select
+:guilabel:`RTE`:
 
 .. figure:: images/global-configuration-rte.png
    :class: with-shadow
@@ -45,12 +46,10 @@ Override the configuration preset "default" by adding this in :file:`<my_extensi
    $GLOBALS['TYPO3_CONF_VARS']['RTE']['Presets']['default'] = 'EXT:my_extension/Configuration/RTE/Default.yaml';
 
 Add the file :file:`Configuration/RTE/Default.yaml` to your extension, use the file
-:file:`EXT:rte_ckeditor/Configuration/RTE/Full.yaml` as example (see latest 10.4
+:file:`EXT:rte_ckeditor/Configuration/RTE/Full.yaml` as example (see latest
 `Full.yaml <https://github.com/typo3/typo3/blob/main/typo3/sysext/rte_ckeditor/Configuration/RTE/Full.yaml>`__)
 
-.. todo: change url to Full.yaml after branching main to 10.4
-
-We explain the example :file:`Minimal.yaml` from the core:
+We explain the example :file:`Minimal.yaml` from the Core:
 
 .. code-block:: yaml
    :linenos:

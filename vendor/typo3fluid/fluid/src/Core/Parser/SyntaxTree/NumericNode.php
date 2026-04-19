@@ -1,20 +1,24 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser\SyntaxTree;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\Parser\SyntaxTree;
+
+use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
 use TYPO3Fluid\Fluid\Core\Parser;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 
 /**
  * Numeric Syntax Tree Node - is a container for numeric values.
+ *
+ * @internal
+ * @todo Make class final.
  */
 class NumericNode extends AbstractNode
 {
-
     /**
      * Contents of the numeric node
      * @var number
@@ -61,10 +65,17 @@ class NumericNode extends AbstractNode
      *
      * @param NodeInterface $childNode The sub node to add
      * @throws Parser\Exception
-     * @return void
      */
     public function addChildNode(NodeInterface $childNode)
     {
         throw new Parser\Exception('Numeric nodes may not contain child nodes, tried to add "' . get_class($childNode) . '".');
+    }
+
+    public function convert(TemplateCompiler $templateCompiler): array
+    {
+        return [
+            'initialization' => '',
+            'execution' => $this->value,
+        ];
     }
 }

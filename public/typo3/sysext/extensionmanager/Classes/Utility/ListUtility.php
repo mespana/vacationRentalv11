@@ -22,7 +22,6 @@ use TYPO3\CMS\Core\Package\PackageInterface;
 use TYPO3\CMS\Core\Package\PackageManager;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
 use TYPO3\CMS\Core\Utility\VersionNumberUtility;
 use TYPO3\CMS\Extensionmanager\Domain\Model\Extension;
@@ -50,17 +49,12 @@ class ListUtility implements SingletonInterface
     protected $extensionRepository;
 
     /**
-     * @var InstallUtility
-     */
-    protected $installUtility;
-
-    /**
      * @var PackageManager
      */
     protected $packageManager;
 
     /**
-     * @var array
+     * @var ?array<string, array<string, scalar>>
      */
     protected $availableExtensions;
 
@@ -68,6 +62,11 @@ class ListUtility implements SingletonInterface
      * @var EventDispatcherInterface
      */
     protected $eventDispatcher;
+
+    /**
+     * @var DependencyUtility
+     */
+    protected $dependencyUtility;
 
     public function injectEventDispatcher(EventDispatcherInterface $eventDispatcher)
     {
@@ -91,19 +90,19 @@ class ListUtility implements SingletonInterface
     }
 
     /**
-     * @param InstallUtility $installUtility
-     */
-    public function injectInstallUtility(InstallUtility $installUtility)
-    {
-        $this->installUtility = $installUtility;
-    }
-
-    /**
      * @param PackageManager $packageManager
      */
     public function injectPackageManager(PackageManager $packageManager)
     {
         $this->packageManager = $packageManager;
+    }
+
+    /**
+     * @param DependencyUtility $dependencyUtility
+     */
+    public function injectDependencyUtility(DependencyUtility $dependencyUtility)
+    {
+        $this->dependencyUtility = $dependencyUtility;
     }
 
     /**
@@ -118,14 +117,23 @@ class ListUtility implements SingletonInterface
             $this->availableExtensions = [];
             $this->eventDispatcher->dispatch(new PackagesMayHaveChangedEvent());
             foreach ($this->packageManager->getAvailablePackages() as $package) {
+                if (!$package->getPackageMetaData()->isExtensionType()) {
+                    continue;
+                }
                 $installationType = $this->getInstallTypeForPackage($package);
                 if ($filter === '' || $filter === $installationType) {
-                    $this->availableExtensions[$package->getPackageKey()] = [
-                        'siteRelPath' => str_replace(Environment::getPublicPath() . '/', '', $package->getPackagePath()),
+                    $version = $package->getPackageMetaData()->getVersion();
+                    $icon = ExtensionManagementUtility::getExtensionIcon($package->getPackagePath());
+                    $extensionData = [
+                        'packagePath' => $package->getPackagePath(),
                         'type' => $installationType,
                         'key' => $package->getPackageKey(),
-                        'icon' => PathUtility::getAbsoluteWebPath($package->getPackagePath() . ExtensionManagementUtility::getExtensionIcon($package->getPackagePath())),
+                        'version' => $version,
+                        'state' => str_starts_with($version, 'dev-') ? 'alpha' : 'stable',
+                        'icon' => $icon ? PathUtility::getAbsoluteWebPath($package->getPackagePath() . $icon) : '',
+                        'title' => $package->getPackageMetaData()->getTitle(),
                     ];
+                    $this->availableExtensions[$package->getPackageKey()] = $extensionData;
                 }
             }
         }
@@ -161,8 +169,11 @@ class ListUtility implements SingletonInterface
      */
     protected function getInstallTypeForPackage(PackageInterface $package)
     {
+        if (Environment::isComposerMode()) {
+            return $package->getPackageMetaData()->isFrameworkType() ? 'System' : 'Local';
+        }
         foreach (Extension::returnInstallPaths() as $installType => $installPath) {
-            if (GeneralUtility::isFirstPartOfStr($package->getPackagePath(), $installPath)) {
+            if (str_starts_with($package->getPackagePath(), $installPath)) {
                 return $installType;
             }
         }
@@ -194,12 +205,12 @@ class ListUtility implements SingletonInterface
     public function enrichExtensionsWithEmConfInformation(array $extensions)
     {
         foreach ($extensions as $extensionKey => $properties) {
-            $emconf = $this->emConfUtility->includeEmConf($extensionKey, $properties);
-            if (is_array($emconf)) {
-                $extensions[$extensionKey] = array_merge($emconf, $properties);
-            } else {
-                unset($extensions[$extensionKey]);
+            $emConf = $this->emConfUtility->includeEmConf($extensionKey, $properties['packagePath'] ?? '');
+            if (!is_array($emConf)) {
+                continue;
             }
+            $extensions[$extensionKey] = array_merge($emConf, $properties);
+            $extensions[$extensionKey]['state'] = $emConf['state'] ?? $extensions[$extensionKey]['state'] ?? 'stable';
         }
         return $extensions;
     }
@@ -215,12 +226,13 @@ class ListUtility implements SingletonInterface
         $extensions = $this->enrichExtensionsWithEmConfInformation($extensions);
         foreach ($extensions as $extensionKey => $properties) {
             $terObject = $this->getExtensionTerData($extensionKey, $extensions[$extensionKey]['version'] ?? '');
-            if ($terObject !== null) {
+            if ($terObject instanceof Extension) {
                 $extensions[$extensionKey]['terObject'] = $terObject;
+                $extensions[$extensionKey]['remote'] = $terObject->getRemoteIdentifier();
                 $extensions[$extensionKey]['updateAvailable'] = false;
                 $extensions[$extensionKey]['updateToVersion'] = null;
-                $extensionToUpdate = $this->installUtility->getUpdateableVersion($terObject);
-                if ($extensionToUpdate !== false) {
+                $extensionToUpdate = $this->getUpdateableVersion($terObject);
+                if ($extensionToUpdate instanceof Extension) {
                     $extensions[$extensionKey]['updateAvailable'] = true;
                     $extensions[$extensionKey]['updateToVersion'] = $extensionToUpdate;
                 }
@@ -238,7 +250,7 @@ class ListUtility implements SingletonInterface
      * @param string $version String representation of version number
      * @return Extension|null Extension TER object or NULL if nothing found
      */
-    protected function getExtensionTerData($extensionKey, $version)
+    protected function getExtensionTerData($extensionKey, $version): ?Extension
     {
         $terObject = $this->extensionRepository->findOneByExtensionKeyAndVersion($extensionKey, $version);
         if (!$terObject instanceof Extension) {
@@ -272,5 +284,33 @@ class ListUtility implements SingletonInterface
         $availableExtensions = $this->getAvailableExtensions($filter);
         $availableAndInstalledExtensions = $this->getAvailableAndInstalledExtensions($availableExtensions);
         return $this->enrichExtensionsWithEmConfAndTerInformation($availableAndInstalledExtensions);
+    }
+
+    /**
+     * Returns the updateable version for an extension which also resolves dependencies.
+     *
+     * @param Extension $extensionData
+     * @return Extension|null null if no update available otherwise latest possible update
+     */
+    protected function getUpdateableVersion(Extension $extensionData): ?Extension
+    {
+        // Only check for update for TER extensions
+        $version = $extensionData->getIntegerVersion();
+        $extensionUpdates = $this->extensionRepository->findByVersionRangeAndExtensionKeyOrderedByVersion(
+            $extensionData->getExtensionKey(),
+            $version,
+            0,
+            false
+        );
+        if ($extensionUpdates->count() > 0) {
+            foreach ($extensionUpdates as $extensionUpdate) {
+                /** @var Extension $extensionUpdate */
+                $this->dependencyUtility->checkDependencies($extensionUpdate);
+                if (!$this->dependencyUtility->hasDependencyErrors()) {
+                    return $extensionUpdate;
+                }
+            }
+        }
+        return null;
     }
 }

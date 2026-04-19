@@ -16,10 +16,11 @@
 namespace TYPO3\CMS\Core\Resource\Service;
 
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Resource\Exception\InvalidUidException;
 use TYPO3\CMS\Core\Resource\Index\MetaDataRepository;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Utility\LocalizationUtility;
 
 /**
  * User file inline label service
@@ -44,43 +45,80 @@ class UserFileInlineLabelService
         }
 
         // In case of a group field uid_local is a resolved array
-        $fileRecord = $params['row']['uid_local'][0]['row'];
+        $fileRecord = $params['row']['uid_local'][0]['row'] ?? null;
+
+        if ($fileRecord === null) {
+            // no file record so nothing more to do
+            $params['title'] = $params['row']['uid'];
+            return;
+        }
 
         // Configuration
-        $title = [];
-        foreach ($sysFileFields as $field) {
-            $value = '';
-            if ($field === 'title') {
-                if (isset($params['row']['title'])) {
-                    $fullTitle = $params['row']['title'];
-                } else {
-                    try {
-                        $metaDataRepository = GeneralUtility::makeInstance(MetaDataRepository::class);
-                        $metaData = $metaDataRepository->findByFileUid($fileRecord['uid']);
-                        $fullTitle = $metaData['title'];
-                    } catch (InvalidUidException $e) {
-                        /**
-                         * We just catch the exception here
-                         * Reasoning: There is nothing an editor or even admin could do
-                         */
-                        $fullTitle = '';
-                    }
-                }
+        $value = '';
+        $recordTitle = $this->getTitleForRecord($params['row'], $fileRecord);
+        $recordName = $this->getLabelFieldForRecord($params['row'], $fileRecord, 'name');
 
-                $value = BackendUtility::getRecordTitlePrep($fullTitle);
-            } else {
-                if (isset($params['row'][$field])) {
-                    $value = htmlspecialchars($params['row'][$field]);
-                } elseif (isset($fileRecord[$field])) {
-                    $value = BackendUtility::getRecordTitlePrep($fileRecord[$field]);
-                }
-            }
-            if ((string)$value === '') {
-                continue;
-            }
-            $labelText = (string)LocalizationUtility::translate('LLL:EXT:core/Resources/Private/Language/locallang_tca.xlf:sys_file.' . $field, 'lang');
-            $title[] = '<dt>' . htmlspecialchars($labelText) . '</dt><dd>' . $value . '</dd>';
+        $labelField = !empty($recordTitle) ? 'title' : 'name';
+
+        if (!empty($recordTitle)) {
+            $value .= $recordTitle . ' (' . $recordName . ')';
+        } else {
+            $value .= $recordName;
         }
-        $params['title'] = '<dl>' . implode('', $title) . '</dl>';
+
+        $title = '
+            <dt class="col-1">
+                ' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_tca.xlf:sys_file.' . $labelField)) . '
+            </dt>
+            <dd class="col text-truncate">
+                ' . $value . '
+            </dd>
+            <div class="w-100"></div>';
+
+        // In debug mode, add the table name to the record title
+        if ($this->getBackendUserAuthentication()->shallDisplayDebugInformation()) {
+            $title .= '<div class="col"><code class="m-0">[' . htmlspecialchars($params['table']) . ']</code></div>';
+        }
+
+        $params['title'] = '<dl class="row row-cols-auto">' . $title . '</dl>';
+    }
+
+    protected function getTitleForRecord(array $databaseRow, array $fileRecord): string
+    {
+        $fullTitle = '';
+        if (isset($databaseRow['title'])) {
+            $fullTitle = $databaseRow['title'];
+        } else {
+            try {
+                $metaDataRepository = GeneralUtility::makeInstance(MetaDataRepository::class);
+                $metaData = $metaDataRepository->findByFileUid($fileRecord['uid']);
+                $fullTitle = $metaData['title'] ?? '';
+            } catch (InvalidUidException $e) {
+            }
+        }
+
+        return BackendUtility::getRecordTitlePrep($fullTitle);
+    }
+
+    protected function getLabelFieldForRecord(array $databaseRow, array $fileRecord, string $field): string
+    {
+        $value = '';
+        if (isset($databaseRow[$field])) {
+            $value = htmlspecialchars($databaseRow[$field]);
+        } elseif (isset($fileRecord[$field])) {
+            $value = BackendUtility::getRecordTitlePrep($fileRecord[$field]);
+        }
+
+        return $value;
+    }
+
+    protected function getBackendUserAuthentication(): BackendUserAuthentication
+    {
+        return $GLOBALS['BE_USER'];
+    }
+
+    protected function getLanguageService(): LanguageService
+    {
+        return $GLOBALS['LANG'];
     }
 }

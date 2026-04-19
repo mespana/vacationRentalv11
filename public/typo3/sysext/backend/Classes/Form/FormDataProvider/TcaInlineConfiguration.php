@@ -103,20 +103,22 @@ class TcaInlineConfiguration implements FormDataProviderInterface
             // Init appearance if not set
             $config['appearance'] = [];
         }
-        // Set the position/appearance of the "Create new record" link
-        if (isset($config['foreign_selector']) && $config['foreign_selector']
-            && (!isset($config['appearance']['useCombination']) || !$config['appearance']['useCombination'])
-        ) {
-            $config['appearance']['levelLinksPosition'] = 'none';
-        } elseif (!isset($config['appearance']['levelLinksPosition'])
-            || !in_array($config['appearance']['levelLinksPosition'], ['top', 'bottom', 'both', 'none'], true)
+        // Initialize position of the level links
+        if (!isset($config['appearance']['levelLinksPosition'])
+            || !in_array($config['appearance']['levelLinksPosition'], ['top', 'bottom', 'both'], true)
         ) {
             $config['appearance']['levelLinksPosition'] = 'top';
         }
+        // Hide level links (no matter the defined position) for "use combination"
+        if (isset($config['foreign_selector']) && $config['foreign_selector']
+            && (!isset($config['appearance']['useCombination']) || !$config['appearance']['useCombination'])
+        ) {
+            $config['appearance']['showAllLocalizationLink'] = false;
+            $config['appearance']['showSynchronizationLink'] = false;
+            $config['appearance']['showNewRecordLink'] = false;
+        }
         $config['appearance']['showPossibleLocalizationRecords']
             = isset($config['appearance']['showPossibleLocalizationRecords']) && $config['appearance']['showPossibleLocalizationRecords'];
-        $config['appearance']['showRemovedLocalizationRecords']
-            = isset($config['appearance']['showRemovedLocalizationRecords']) && $config['appearance']['showRemovedLocalizationRecords'];
         // Defines which controls should be shown in header of each record
         $enabledControls = [
             'info' => true,
@@ -168,10 +170,10 @@ class TcaInlineConfiguration implements FormDataProviderInterface
         ) {
             if (is_array($result['databaseRow'][$parentLanguageField])) {
                 $result['processedTca']['columns'][$fieldName]['config']['inline']['parentSysLanguageUid']
-                    = (int)$result['databaseRow'][$parentLanguageField][0];
+                    = (int)($result['databaseRow'][$parentLanguageField][0] ?? 0);
             } else {
                 $result['processedTca']['columns'][$fieldName]['config']['inline']['parentSysLanguageUid']
-                    = (int)$result['databaseRow'][$parentLanguageField];
+                    = (int)($result['databaseRow'][$parentLanguageField] ?? 0);
             }
         }
 
@@ -235,14 +237,15 @@ class TcaInlineConfiguration implements FormDataProviderInterface
             'config' => $GLOBALS['TCA'][$config['foreign_table']]['columns'][$fieldNameInChildConfiguration]['config'],
         ];
 
-        // Throw if field is type group, but not internal_type db
+        // Throw exception if field is of type "group", but "internal_type" is either not set nor "internal_type" is set to "db"
         if ($selectorOrUniqueConfiguration['config']['type'] === 'group'
-            && (!isset($selectorOrUniqueConfiguration['config']['internal_type']) || $selectorOrUniqueConfiguration['config']['internal_type'] !== 'db')
+            && isset($selectorOrUniqueConfiguration['config']['internal_type'])
+            && $selectorOrUniqueConfiguration['config']['internal_type'] !== 'db'
         ) {
             throw new \UnexpectedValueException(
                 'Table ' . $result['tableName'] . ' field ' . $fieldName . ' points in foreign_selector or foreign_unique'
                 . ' to field ' . $fieldNameInChildConfiguration . ' of table ' . $config['foreign_table'] . '. This field'
-                . ' is of type group and must be of internal_type db, which is not the case',
+                . ' is of type group and must have no internal_type set, or set to \'db\'',
                 1444999130
             );
         }

@@ -16,9 +16,7 @@
 namespace TYPO3\CMS\Extensionmanager\Task;
 
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
-use TYPO3\CMS\Extbase\Persistence\Generic\PersistenceManager;
-use TYPO3\CMS\Extensionmanager\Utility\Repository\Helper;
+use TYPO3\CMS\Extensionmanager\Remote\RemoteRegistry;
 use TYPO3\CMS\Scheduler\Task\AbstractTask;
 
 /**
@@ -32,12 +30,13 @@ class UpdateExtensionListTask extends AbstractTask
      *
      * @return bool TRUE on success
      */
-    public function execute()
+    public function execute(): bool
     {
         // Throws exceptions if something went wrong
-        $objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        $objectManager->get(Helper::class)->updateExtList();
-        $objectManager->get(PersistenceManager::class)->persistAll();
+        $remoteRegistry = GeneralUtility::makeInstance(RemoteRegistry::class);
+        foreach ($remoteRegistry->getListableRemotes() as $remote) {
+            $remote->getAvailablePackages();
+        }
         return true;
     }
 }

@@ -17,9 +17,13 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Backend\View\BackendLayout\Grid;
 
+use Psr\EventDispatcher\EventDispatcherInterface;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Backend\View\Event\AfterSectionMarkupGeneratedEvent;
+use TYPO3\CMS\Backend\View\Event\BeforeSectionMarkupGeneratedEvent;
 use TYPO3\CMS\Backend\View\PageLayoutContext;
+use TYPO3\CMS\Backend\View\PageLayoutView;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
@@ -69,14 +73,31 @@ class GridColumn extends AbstractGridObject
      */
     protected $rowSpan = 1;
 
-    public function __construct(PageLayoutContext $context, array $columnDefinition)
+    /**
+     * @var array<string, mixed>
+     */
+    protected $definition;
+
+    private EventDispatcherInterface $eventDispatcher;
+
+    public function __construct(PageLayoutContext $context, array $definition)
     {
         parent::__construct($context);
-        $this->columnNumber = isset($columnDefinition['colPos']) ? (int)$columnDefinition['colPos'] : $this->columnNumber;
-        $this->columnName = $columnDefinition['name'] ?? $this->columnName;
-        $this->icon = $columnDefinition['icon'] ?? $this->icon;
-        $this->colSpan = (int)($columnDefinition['colspan'] ?? $this->colSpan);
-        $this->rowSpan = (int)($columnDefinition['rowspan'] ?? $this->rowSpan);
+        $this->definition = $definition;
+        $this->columnNumber = isset($definition['colPos']) ? (int)$definition['colPos'] : null;
+        $this->columnName = $definition['name'] ?? $this->columnName;
+        $this->icon = $definition['icon'] ?? $this->icon;
+        $this->colSpan = (int)($definition['colspan'] ?? $this->colSpan);
+        $this->rowSpan = (int)($definition['rowspan'] ?? $this->rowSpan);
+        $this->eventDispatcher = GeneralUtility::makeInstance(EventDispatcherInterface::class);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getDefinition(): array
+    {
+        return $this->definition;
     }
 
     public function isActive(): bool
@@ -155,7 +176,7 @@ class GridColumn extends AbstractGridObject
         );
         $editParam = '&edit[tt_content][' . implode(',', $this->getAllContainedItemUids()) . ']=edit' . $pageTitleParamForAltDoc;
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        return $uriBuilder->buildUriFromRoute('record_edit') . $editParam . '&returnUrl=' . rawurlencode(GeneralUtility::getIndpEnv('REQUEST_URI'));
+        return $uriBuilder->buildUriFromRoute('record_edit') . $editParam . '&returnUrl=' . rawurlencode($GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri());
     }
 
     public function getNewContentUrl(): string
@@ -169,7 +190,7 @@ class GridColumn extends AbstractGridObject
                 'sys_language_uid' => $this->context->getSiteLanguage()->getLanguageId(),
                 'colPos' => $this->getColumnNumber(),
                 'uid_pid' => $pageId,
-                'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
             ];
             $routeName = BackendUtility::getPagesTSconfig($pageId)['mod.']['newContentElementWizard.']['override']
                 ?? 'new_content_element_wizard';
@@ -177,16 +198,16 @@ class GridColumn extends AbstractGridObject
             $urlParameters = [
                 'edit' => [
                     'tt_content' => [
-                        $pageId => 'new'
-                    ]
+                        $pageId => 'new',
+                    ],
                 ],
                 'defVals' => [
                     'tt_content' => [
                         'colPos' => $this->getColumnNumber(),
-                        'sys_language_uid' => $this->context->getSiteLanguage()->getLanguageId()
-                    ]
+                        'sys_language_uid' => $this->context->getSiteLanguage()->getLanguageId(),
+                    ],
                 ],
-                'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
             ];
             $routeName = 'record_edit';
         }
@@ -213,12 +234,43 @@ class GridColumn extends AbstractGridObject
 
     public function getTitleUnassigned(): string
     {
-        return $this->getTitle() . ' (' . $this->getLanguageService()->getLL('notAssigned') . ')';
+        return $this->getLanguageService()->sL($this->columnName) . ' (' . $this->getLanguageService()->getLL('notAssigned') . ')';
+    }
+
+    public function getBeforeSectionMarkup(): string
+    {
+        $event = new BeforeSectionMarkupGeneratedEvent(
+            PageLayoutView::createFromPageLayoutContext($this->context),
+            $this->context->getSiteLanguage()->getLanguageId(),
+            $this->definition,
+            $this->context,
+            $this->getRecords()
+        );
+        $this->eventDispatcher->dispatch($event);
+        return $event->getContent();
+    }
+
+    public function getAfterSectionMarkup(): string
+    {
+        $event = new AfterSectionMarkupGeneratedEvent(
+            PageLayoutView::createFromPageLayoutContext($this->context),
+            $this->context->getSiteLanguage()->getLanguageId(),
+            $this->definition,
+            $this->context,
+            $this->getRecords()
+        );
+        $this->eventDispatcher->dispatch($event);
+        return $event->getContent();
     }
 
     public function isUnassigned(): bool
     {
-        return $this->columnNumber === null;
+        return $this->columnName !== 'unused' && $this->columnNumber === null;
+    }
+
+    public function isUnused(): bool
+    {
+        return $this->columnName === 'unused' && $this->columnNumber === null;
     }
 
     public function isContentEditable(): bool
@@ -233,5 +285,24 @@ class GridColumn extends AbstractGridObject
         return !$pageRecord['editlock']
             && $this->getBackendUser()->doesUserHaveAccess($pageRecord, Permission::CONTENT_EDIT)
             && $this->getBackendUser()->checkLanguageAccess($this->context->getSiteLanguage()->getLanguageId());
+    }
+
+    /**
+     * Get the raw records for the current column
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function getRecords(): array
+    {
+        if ($this->items === []) {
+            return [];
+        }
+
+        $records = [];
+        foreach ($this->items as $item) {
+            $record = $item->getRecord();
+            $records[(int)$record['uid']] = $record;
+        }
+        return $records;
     }
 }

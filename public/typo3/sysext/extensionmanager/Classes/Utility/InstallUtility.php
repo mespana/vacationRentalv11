@@ -20,8 +20,10 @@ use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
 use Symfony\Component\Finder\Finder;
 use TYPO3\CMS\Core\Cache\CacheManager;
+use TYPO3\CMS\Core\Configuration\Exception\SiteConfigurationWriteException;
 use TYPO3\CMS\Core\Configuration\ExtensionConfiguration;
 use TYPO3\CMS\Core\Configuration\SiteConfiguration;
+use TYPO3\CMS\Core\Core\BootService;
 use TYPO3\CMS\Core\Core\Bootstrap;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Database\Schema\SchemaMigrator;
@@ -35,9 +37,9 @@ use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Site\Entity\Site;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Utility\PathUtility;
 use TYPO3\CMS\Extbase\Utility\LocalizationUtility;
 use TYPO3\CMS\Extensionmanager\Domain\Model\Extension;
-use TYPO3\CMS\Extensionmanager\Domain\Repository\ExtensionRepository;
 use TYPO3\CMS\Extensionmanager\Event\AfterExtensionDatabaseContentHasBeenImportedEvent;
 use TYPO3\CMS\Extensionmanager\Event\AfterExtensionFilesHaveBeenImportedEvent;
 use TYPO3\CMS\Extensionmanager\Event\AfterExtensionSiteFilesHaveBeenImportedEvent;
@@ -45,7 +47,6 @@ use TYPO3\CMS\Extensionmanager\Event\AfterExtensionStaticDatabaseContentHasBeenI
 use TYPO3\CMS\Extensionmanager\Exception\ExtensionManagerException;
 use TYPO3\CMS\Impexp\Import;
 use TYPO3\CMS\Impexp\Utility\ImportExportUtility;
-use TYPO3\CMS\Install\Service\LateBootService;
 
 /**
  * Extension Manager Install Utility
@@ -56,11 +57,6 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
     use LoggerAwareTrait;
 
     /**
-     * @var \TYPO3\CMS\Extensionmanager\Utility\DependencyUtility
-     */
-    protected $dependencyUtility;
-
-    /**
      * @var \TYPO3\CMS\Extensionmanager\Utility\FileHandlingUtility
      */
     protected $fileHandlingUtility;
@@ -69,11 +65,6 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
      * @var \TYPO3\CMS\Extensionmanager\Utility\ListUtility
      */
     protected $listUtility;
-
-    /**
-     * @var \TYPO3\CMS\Extensionmanager\Domain\Repository\ExtensionRepository
-     */
-    public $extensionRepository;
 
     /**
      * @var \TYPO3\CMS\Core\Package\PackageManager
@@ -96,21 +87,13 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
     protected $eventDispatcher;
 
     /**
-     * @var LateBootService
+     * @var BootService
      */
-    protected $lateBootService;
+    protected $bootService;
 
     public function injectEventDispatcher(EventDispatcherInterface $eventDispatcher)
     {
         $this->eventDispatcher = $eventDispatcher;
-    }
-
-    /**
-     * @param \TYPO3\CMS\Extensionmanager\Utility\DependencyUtility $dependencyUtility
-     */
-    public function injectDependencyUtility(DependencyUtility $dependencyUtility)
-    {
-        $this->dependencyUtility = $dependencyUtility;
     }
 
     /**
@@ -127,14 +110,6 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
     public function injectListUtility(ListUtility $listUtility)
     {
         $this->listUtility = $listUtility;
-    }
-
-    /**
-     * @param \TYPO3\CMS\Extensionmanager\Domain\Repository\ExtensionRepository $extensionRepository
-     */
-    public function injectExtensionRepository(ExtensionRepository $extensionRepository)
-    {
-        $this->extensionRepository = $extensionRepository;
     }
 
     /**
@@ -162,11 +137,11 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
     }
 
     /**
-     * @param  LateBootService $lateBootService
+     * @param  BootService $bootService
      */
-    public function injectLateBootService(LateBootService $lateBootService)
+    public function injectBootService(BootService $bootService)
     {
-        $this->lateBootService = $lateBootService;
+        $this->bootService = $bootService;
     }
 
     /**
@@ -195,8 +170,8 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
         }
 
         // Load a new container as reloadCaches will load ext_localconf
-        $container = $this->lateBootService->getContainer();
-        $backup = $this->lateBootService->makeCurrent($container);
+        $container = $this->bootService->getContainer(false);
+        $backup = $this->bootService->makeCurrent($container);
 
         $this->reloadCaches();
         $this->updateDatabase();
@@ -207,7 +182,7 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
         }
 
         // Reset to the original container instance
-        $this->lateBootService->makeCurrent(null, $backup);
+        $this->bootService->makeCurrent(null, $backup);
     }
 
     /**
@@ -215,11 +190,11 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
      */
     public function processExtensionSetup(string $extensionKey): void
     {
-        $extension = $this->enrichExtensionWithDetails($extensionKey, false);
-        $this->importInitialFiles($extension['siteRelPath'] ?? '', $extensionKey);
-        $this->importStaticSqlFile($extensionKey, $extension['siteRelPath']);
-        $import = $this->importT3DFile($extensionKey, $extension['siteRelPath']);
-        $this->importSiteConfiguration($extensionKey, $extension['siteRelPath'], $import);
+        $packagePath = $this->packageManager->getPackage($extensionKey)->getPackagePath();
+        $this->importInitialFiles($packagePath, $extensionKey);
+        $this->importStaticSqlFile($extensionKey, $packagePath);
+        $import = $this->importT3DFile($extensionKey, $packagePath);
+        $this->importSiteConfiguration($extensionKey, $packagePath, $import);
     }
 
     /**
@@ -230,8 +205,8 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
      */
     public function uninstall($extensionKey)
     {
-        $dependentExtensions = $this->dependencyUtility->findInstalledExtensionsThatDependOnMe($extensionKey);
-        if (is_array($dependentExtensions) && !empty($dependentExtensions)) {
+        $dependentExtensions = $this->findInstalledExtensionsThatDependOnExtension((string)$extensionKey);
+        if (!empty($dependentExtensions)) {
             throw new ExtensionManagerException(
                 LocalizationUtility::translate(
                     'extensionList.uninstall.dependencyError',
@@ -245,14 +220,25 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
     }
 
     /**
-     * Wrapper function to check for loaded extensions
+     * Find installed extensions which depend on the given extension.
+     * This is used at extension uninstall to stop the process if an installed
+     * extension depends on the extension to be uninstalled.
      *
      * @param string $extensionKey
-     * @return bool TRUE if extension is loaded
+     * @return array
      */
-    public function isLoaded($extensionKey)
+    protected function findInstalledExtensionsThatDependOnExtension(string $extensionKey): array
     {
-        return $this->packageManager->isPackageActive($extensionKey);
+        $availableAndInstalledExtensions = $this->listUtility->getAvailableAndInstalledExtensionsWithAdditionalInformation();
+        $dependentExtensions = [];
+        foreach ($availableAndInstalledExtensions as $availableAndInstalledExtensionKey => $availableAndInstalledExtension) {
+            if (isset($availableAndInstalledExtension['installed']) && $availableAndInstalledExtension['installed'] === true) {
+                if (is_array($availableAndInstalledExtension['constraints'] ?? false) && is_array($availableAndInstalledExtension['constraints']['depends']) && array_key_exists($extensionKey, $availableAndInstalledExtension['constraints']['depends'])) {
+                    $dependentExtensions[] = $availableAndInstalledExtensionKey;
+                }
+            }
+        }
+        return $dependentExtensions;
     }
 
     /**
@@ -377,8 +363,9 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
     /**
      * Executes all safe database statements.
      * Tables and fields are created and altered. Nothing gets deleted or renamed here.
+     * @internal
      */
-    protected function updateDatabase()
+    public function updateDatabase()
     {
         $sqlReader = GeneralUtility::makeInstance(SqlReader::class);
         $schemaMigrator = GeneralUtility::makeInstance(SchemaMigrator::class);
@@ -438,8 +425,8 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
      */
     public function removeExtension($extension)
     {
-        $absolutePath = $this->fileHandlingUtility->getAbsoluteExtensionPath($extension);
-        if ($this->fileHandlingUtility->isValidExtensionPath($absolutePath)) {
+        $absolutePath = $this->enrichExtensionWithDetails($extension)['packagePath'];
+        if ($this->isValidExtensionPath($absolutePath)) {
             if ($this->packageManager->isPackageAvailable($extension)) {
                 // Package manager deletes the extension and removes the entry from PackageStates.php
                 $this->packageManager->deletePackage($extension);
@@ -453,48 +440,16 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
     }
 
     /**
-     * Returns the updateable version for an extension which also resolves dependencies.
-     *
-     * @param Extension $extensionData
-     * @return bool|Extension FALSE if no update available otherwise latest possible update
-     * @internal
-     */
-    public function getUpdateableVersion(Extension $extensionData)
-    {
-        // Only check for update for TER extensions
-        $version = $extensionData->getIntegerVersion();
-
-        $extensionUpdates = $this->extensionRepository->findByVersionRangeAndExtensionKeyOrderedByVersion(
-            $extensionData->getExtensionKey(),
-            $version,
-            0,
-            false
-        );
-        if ($extensionUpdates->count() > 0) {
-            foreach ($extensionUpdates as $extensionUpdate) {
-                /** @var \TYPO3\CMS\Extensionmanager\Domain\Model\Extension $extensionUpdate */
-                try {
-                    $this->dependencyUtility->checkDependencies($extensionUpdate);
-                    if (!$this->dependencyUtility->hasDependencyErrors()) {
-                        return $extensionUpdate;
-                    }
-                } catch (ExtensionManagerException $e) {
-                }
-            }
-        }
-        return false;
-    }
-
-    /**
      * Uses the export import extension to import a T3D or XML file to PID 0
      * Execution state is saved in the this->registry, so it only happens once
      *
      * @param string $extensionKey
-     * @param string $extensionSiteRelPath
+     * @param string $packagePath
      * @return Import|null
      */
-    protected function importT3DFile($extensionKey, $extensionSiteRelPath): ?Import
+    protected function importT3DFile($extensionKey, $packagePath): ?Import
     {
+        $extensionSiteRelPath = PathUtility::stripPathSitePrefix($packagePath);
         $registryKeysToCheck = [
             $extensionSiteRelPath . 'Initialisation/data.t3d',
             $extensionSiteRelPath . 'Initialisation/dataImported',
@@ -507,11 +462,11 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
         }
         $importFileToUse = null;
         $possibleImportFiles = [
-            $extensionSiteRelPath . 'Initialisation/data.t3d',
-            $extensionSiteRelPath . 'Initialisation/data.xml'
+            $packagePath . 'Initialisation/data.t3d',
+            $packagePath . 'Initialisation/data.xml',
         ];
         foreach ($possibleImportFiles as $possibleImportFile) {
-            if (!file_exists(Environment::getPublicPath() . '/' . $possibleImportFile)) {
+            if (!file_exists($possibleImportFile)) {
                 continue;
             }
             $importFileToUse = $possibleImportFile;
@@ -519,7 +474,7 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
         if ($importFileToUse !== null) {
             $importExportUtility = GeneralUtility::makeInstance(ImportExportUtility::class);
             try {
-                $importResult = $importExportUtility->importT3DFile(Environment::getPublicPath() . '/' . $importFileToUse, 0);
+                $importResult = $importExportUtility->importT3DFile($importFileToUse, 0);
                 $this->registry->set('extensionDataImport', $extensionSiteRelPath . 'Initialisation/dataImported', 1);
                 $this->eventDispatcher->dispatch(new AfterExtensionDatabaseContentHasBeenImportedEvent($extensionKey, $importFileToUse, $importResult, $this));
                 return $importExportUtility->getImport();
@@ -535,13 +490,13 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
      * Execution state is saved in the this->registry, so it only happens once
      *
      * @param string $extensionKey
-     * @param string $extensionSiteRelPath
+     * @param string $packagePath
      */
-    protected function importStaticSqlFile(string $extensionKey, $extensionSiteRelPath)
+    protected function importStaticSqlFile(string $extensionKey, $packagePath)
     {
-        $extTablesStaticSqlRelFile = $extensionSiteRelPath . 'ext_tables_static+adt.sql';
+        $extTablesStaticSqlFile = $packagePath . 'ext_tables_static+adt.sql';
+        $extTablesStaticSqlRelFile = PathUtility::stripPathSitePrefix($extTablesStaticSqlFile);
         if (!$this->registry->get('extensionDataImport', $extTablesStaticSqlRelFile)) {
-            $extTablesStaticSqlFile = Environment::getPublicPath() . '/' . $extTablesStaticSqlRelFile;
             $shortFileHash = '';
             if (file_exists($extTablesStaticSqlFile)) {
                 $extTablesStaticSqlContent = (string)file_get_contents($extTablesStaticSqlFile);
@@ -549,7 +504,7 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
                 $this->importStaticSql($extTablesStaticSqlContent);
             }
             $this->registry->set('extensionDataImport', $extTablesStaticSqlRelFile, $shortFileHash);
-            $this->eventDispatcher->dispatch(new AfterExtensionStaticDatabaseContentHasBeenImportedEvent($extensionKey, $extTablesStaticSqlRelFile, $this));
+            $this->eventDispatcher->dispatch(new AfterExtensionStaticDatabaseContentHasBeenImportedEvent($extensionKey, $extTablesStaticSqlFile, $this));
         }
     }
 
@@ -557,23 +512,22 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
      * Imports files from Initialisation/Files to fileadmin
      * via lowlevel copy directory method
      *
-     * @param string $extensionSiteRelPath relative path to extension dir
+     * @param string $packagePath absolute path to extension dir
      * @param string $extensionKey
      */
-    protected function importInitialFiles($extensionSiteRelPath, $extensionKey)
+    protected function importInitialFiles($packagePath, $extensionKey)
     {
-        $importRelFolder = $extensionSiteRelPath . 'Initialisation/Files';
+        $importFolder = $packagePath . 'Initialisation/Files';
+        $importRelFolder = PathUtility::stripPathSitePrefix($importFolder);
         if (!$this->registry->get('extensionDataImport', $importRelFolder)) {
-            $importFolder = Environment::getPublicPath() . '/' . $importRelFolder;
             if (file_exists($importFolder)) {
-                $destinationRelPath = $GLOBALS['TYPO3_CONF_VARS']['BE']['fileadminDir'] . $extensionKey;
-                $destinationAbsolutePath = Environment::getPublicPath() . '/' . $destinationRelPath;
+                $destinationAbsolutePath = GeneralUtility::getFileAbsFileName($GLOBALS['TYPO3_CONF_VARS']['BE']['fileadminDir'] . $extensionKey);
                 if (!file_exists($destinationAbsolutePath) &&
                     GeneralUtility::isAllowedAbsPath($destinationAbsolutePath)
                 ) {
                     GeneralUtility::mkdir($destinationAbsolutePath);
                 }
-                GeneralUtility::copyDirectory($importRelFolder, $destinationRelPath);
+                GeneralUtility::copyDirectory($importFolder, $destinationAbsolutePath);
                 $this->registry->set('extensionDataImport', $importRelFolder, 1);
                 $this->eventDispatcher->dispatch(new AfterExtensionFilesHaveBeenImportedEvent($extensionKey, $destinationAbsolutePath, $this));
             }
@@ -582,13 +536,12 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
 
     /**
      * @param string $extensionKey
-     * @param string $extensionSiteRelPath
+     * @param string $packagePath
      * @param Import|null $import
      */
-    protected function importSiteConfiguration(string $extensionKey, string $extensionSiteRelPath, Import $import = null): void
+    protected function importSiteConfiguration(string $extensionKey, string $packagePath, ?Import $import = null): void
     {
-        $importRelFolder = $extensionSiteRelPath . 'Initialisation/Site';
-        $importAbsFolder = Environment::getPublicPath() . '/' . $importRelFolder;
+        $importAbsFolder = $packagePath . 'Initialisation/Site';
         $destinationFolder = Environment::getConfigPath() . '/sites';
 
         if (!is_dir($importAbsFolder)) {
@@ -605,13 +558,10 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
             foreach ($finder as $siteConfigDirectory) {
                 $siteIdentifier = $siteConfigDirectory->getBasename();
                 if (isset($existingSites[$siteIdentifier])) {
-                    $this->logger->warning(
-                        sprintf(
-                            'Skipped importing site configuration from %s due to existing site identifier %s',
-                            $extensionSiteRelPath,
-                            $siteIdentifier
-                        )
-                    );
+                    $this->logger->warning('Skipped importing site configuration from {key} due to existing site identifier {site}', [
+                        'key' => $extensionKey,
+                        'site' => $siteIdentifier,
+                    ]);
                     continue;
                 }
                 $targetDir = $destinationFolder . '/' . $siteIdentifier;
@@ -626,8 +576,8 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
         /** @var Site[] $newSites */
         $newSites = array_diff_key($siteConfiguration->resolveAllExistingSites(false), $existingSites);
         $importedPages = [];
-        if ($import instanceof Import && !empty($import->import_mapId['pages'])) {
-            $importedPages = $import->import_mapId['pages'];
+        if ($import instanceof Import) {
+            $importedPages = $import->getImportMapId()['pages'] ?? null;
         }
 
         $newSiteIdentifierList = [];
@@ -637,18 +587,43 @@ class InstallUtility implements SingletonInterface, LoggerAwareInterface
             $newSiteIdentifierList[] = $siteIdentifier;
             $importedPageId = $importedPages[$exportedPageId] ?? null;
             if ($importedPageId === null) {
-                $this->logger->warning(
-                    sprintf(
-                        'Imported site configuration with identifier %s could not be mapped to imported page id',
-                        $siteIdentifier
-                    )
-                );
+                $this->logger->warning('Imported site configuration with identifier {site} could not be mapped to imported page id', [
+                    'site' => $siteIdentifier,
+                ]);
                 continue;
             }
             $configuration = $siteConfiguration->load($siteIdentifier);
             $configuration['rootPageId'] = $importedPageId;
-            $siteConfiguration->write($siteIdentifier, $configuration);
+            try {
+                $siteConfiguration->write($siteIdentifier, $configuration);
+            } catch (SiteConfigurationWriteException $e) {
+                $this->logger->warning(
+                    sprintf(
+                        'Imported site configuration with identifier %s could not be written: %s',
+                        $newSite->getIdentifier(),
+                        $e->getMessage()
+                    )
+                );
+                continue;
+            }
         }
         $this->eventDispatcher->dispatch(new AfterExtensionSiteFilesHaveBeenImportedEvent($extensionKey, $newSiteIdentifierList));
+    }
+
+    /**
+     * Is the given path a valid path for extension installation
+     *
+     * @param string $path the absolute (!) path in question
+     * @return bool
+     */
+    protected function isValidExtensionPath($path): bool
+    {
+        $allowedPaths = Extension::returnAllowedInstallPaths();
+        foreach ($allowedPaths as $allowedPath) {
+            if (str_starts_with($path, $allowedPath)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

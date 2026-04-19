@@ -47,28 +47,14 @@ class FilesContentObject extends AbstractContentObject
         $splitConf = GeneralUtility::makeInstance(TypoScriptService::class)
             ->explodeConfigurationForOptionSplit($conf, $availableFileObjectCount);
 
-        $start = 0;
-        if (!empty($conf['begin'])) {
-            $start = (int)$conf['begin'];
-        }
-        if (!empty($conf['begin.'])) {
-            $start = (int)$this->cObj->stdWrap($start, $conf['begin.']);
-        }
+        $start = (int)$this->cObj->stdWrapValue('begin', $conf, 0);
         $start = MathUtility::forceIntegerInRange($start, 0, $availableFileObjectCount);
 
-        $limit = $availableFileObjectCount;
-        if (!empty($conf['maxItems'])) {
-            $limit = (int)$conf['maxItems'];
-        }
-        if (!empty($conf['maxItems.'])) {
-            $limit = (int)$this->cObj->stdWrap($limit, $conf['maxItems.']);
-        }
-
+        $limit = (int)$this->cObj->stdWrapValue('maxItems', $conf, $availableFileObjectCount);
         $end = MathUtility::forceIntegerInRange($start + $limit, $start, $availableFileObjectCount);
 
-        if (isset($GLOBALS['TSFE'])) {
-            $GLOBALS['TSFE']->register['FILES_COUNT'] = min($limit, $availableFileObjectCount);
-        }
+        $frontendController = $this->getTypoScriptFrontendController();
+        $frontendController->register['FILES_COUNT'] = min($limit, $availableFileObjectCount);
         $fileObjectCounter = 0;
         $keys = array_keys($fileObjects);
 
@@ -77,9 +63,7 @@ class FilesContentObject extends AbstractContentObject
             $key = $keys[$i];
             $fileObject = $fileObjects[$key];
 
-            if (isset($GLOBALS['TSFE'])) {
-                $GLOBALS['TSFE']->register['FILE_NUM_CURRENT'] = $fileObjectCounter;
-            }
+            $frontendController->register['FILE_NUM_CURRENT'] = $fileObjectCounter;
             $this->cObj->setCurrentFile($fileObject);
             $content .= $this->cObj->cObjGetSingle($splitConf[$key]['renderObj'], $splitConf[$key]['renderObj.'], 'renderObj');
             $fileObjectCounter++;
@@ -116,7 +100,7 @@ class FilesContentObject extends AbstractContentObject
             # or: sys_file_references with uid 27:
             references = 27
              */
-            $referencesUidList = $this->cObj->stdWrapValue('references', $conf);
+            $referencesUidList = (string)$this->cObj->stdWrapValue('references', $conf ?? []);
             $referencesUids = GeneralUtility::intExplode(',', $referencesUidList, true);
             $fileCollector->addFileReferences($referencesUids);
 
@@ -132,30 +116,24 @@ class FilesContentObject extends AbstractContentObject
             files = 12,14,15# using stdWrap:
             files.field = some_field
              */
-            $fileUids = GeneralUtility::intExplode(',', $this->cObj->stdWrapValue('files', $conf), true);
+            $fileUids = GeneralUtility::intExplode(',', (string)$this->cObj->stdWrapValue('files', $conf ?? []), true);
             $fileCollector->addFiles($fileUids);
         }
 
         if ((isset($conf['collections']) && $conf['collections']) || (isset($conf['collections.']) && $conf['collections.'])) {
-            $collectionUids = GeneralUtility::intExplode(',', $this->cObj->stdWrapValue('collections', $conf), true);
+            $collectionUids = GeneralUtility::intExplode(',', (string)$this->cObj->stdWrapValue('collections', $conf ?? []), true);
             $fileCollector->addFilesFromFileCollections($collectionUids);
         }
 
         if ((isset($conf['folders']) && $conf['folders']) || (isset($conf['folders.']) && $conf['folders.'])) {
-            $folderIdentifiers = GeneralUtility::trimExplode(',', $this->cObj->stdWrapValue('folders', $conf));
+            $folderIdentifiers = GeneralUtility::trimExplode(',', (string)$this->cObj->stdWrapValue('folders', $conf ?? []));
             $fileCollector->addFilesFromFolders($folderIdentifiers, !empty($conf['folders.']['recursive']));
         }
 
         // Enable sorting for multiple fileObjects
-        $sortingProperty = '';
-        if ((isset($conf['sorting']) && $conf['sorting']) || (isset($conf['sorting.']) && $conf['sorting.'])) {
-            $sortingProperty = $this->cObj->stdWrapValue('sorting', $conf);
-        }
+        $sortingProperty = (string)$this->cObj->stdWrapValue('sorting', $conf ?? []);
         if ($sortingProperty !== '') {
-            $sortingDirection = $conf['sorting.']['direction'] ?? '';
-            if (isset($conf['sorting.']['direction.'])) {
-                $sortingDirection = $this->cObj->stdWrap($sortingDirection, $conf['sorting.']['direction.']);
-            }
+            $sortingDirection = $this->cObj->stdWrapValue('direction', $conf['sorting.'] ?? []);
             $fileCollector->sort($sortingProperty, $sortingDirection);
         }
 
@@ -171,9 +149,8 @@ class FilesContentObject extends AbstractContentObject
      */
     protected function addFileReferences(array $configuration, array $element, FileCollector $fileCollector)
     {
-
         // It's important that this always stays "fieldName" and not be renamed to "field" as it would otherwise collide with the stdWrap key of that name
-        $referencesFieldName = $this->cObj->stdWrapValue('fieldName', $configuration['references.']);
+        $referencesFieldName = $this->cObj->stdWrapValue('fieldName', $configuration['references.'] ?? []);
 
         // If no reference fieldName is set, there's nothing to do
         if (empty($referencesFieldName)) {
@@ -184,12 +161,15 @@ class FilesContentObject extends AbstractContentObject
         $tableName = $this->cObj->getCurrentTable();
 
         // Fetch the references of the default element
-        $referencesForeignTable = $this->cObj->stdWrapValue('table', $configuration['references.'], $tableName);
-        $referencesForeignUid = $this->cObj->stdWrapValue('uid', $configuration['references.'], $currentId);
+        $referencesForeignTable = (string)$this->cObj->stdWrapValue('table', $configuration['references.'], $tableName);
+        $referencesForeignUid = (int)$this->cObj->stdWrapValue('uid', $configuration['references.'], $currentId);
 
         $pageRepository = $this->getPageRepository();
         // Fetch element if definition has been modified via TypoScript
-        if ($referencesForeignTable !== $tableName || $referencesForeignUid !== $currentId) {
+        if (
+            ($referencesForeignTable !== '' && $referencesForeignTable !== $tableName)
+            || ($referencesForeignUid !== 0 && $referencesForeignUid !== $currentId)
+        ) {
             $element = $pageRepository->getRawRecord($referencesForeignTable, $referencesForeignUid);
 
             $pageRepository->versionOL($referencesForeignTable, $element, true);
@@ -199,16 +179,8 @@ class FilesContentObject extends AbstractContentObject
         }
 
         if (is_array($element)) {
-            $fileCollector->addFilesFromRelation($referencesForeignTable, $referencesFieldName, $element);
+            $fileCollector->addFilesFromRelation($referencesForeignTable ?: $tableName, $referencesFieldName, $element);
         }
-    }
-
-    /**
-     * @return \TYPO3\CMS\Core\Domain\Repository\PageRepository
-     */
-    protected function getPageRepository()
-    {
-        return $GLOBALS['TSFE']->sys_page;
     }
 
     /**

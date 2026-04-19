@@ -153,18 +153,18 @@ class SuggestWizardDefaultReceiver
         $start = $recursionCounter * $maxQueryResults;
         $this->prepareSelectStatement();
         $this->prepareOrderByStatement();
-        $result = $this->queryBuilder->select('*')
+        $result = $this->queryBuilder->select($this->table . '.*')
             ->from($this->table)
             ->setFirstResult($start)
             ->setMaxResults($maxQueryResults)
-            ->execute();
+            ->executeQuery();
         $allRowsCount = $this->queryBuilder
-            ->count('uid')
+            ->count($this->table . '.uid')
             ->resetQueryPart('orderBy')
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
         if ($allRowsCount) {
-            while ($row = $result->fetch()) {
+            while ($row = $result->fetchAssociative()) {
                 // check if we already have collected the maximum number of records
                 if (count($rows) > $this->maxItems) {
                     break;
@@ -176,7 +176,7 @@ class SuggestWizardDefaultReceiver
                     continue;
                 }
                 $spriteIcon = $this->iconFactory->getIconForRecord($this->table, $row, Icon::SIZE_SMALL)->render();
-                $uid = $row['t3ver_oid'] > 0 ? $row['t3ver_oid'] : $row['uid'];
+                $uid = ($row['t3ver_oid'] ?? 0) > 0 ? $row['t3ver_oid'] : $row['uid'];
                 $path = $this->getRecordPath($row, $uid);
                 if (mb_strlen($path, 'utf-8') > 30) {
                     $croppedPath = '<abbr title="' . htmlspecialchars($path) . '">' .
@@ -199,7 +199,7 @@ class SuggestWizardDefaultReceiver
                     'uid' => $uid,
                     'style' => '',
                     'class' => $this->config['cssClass'] ?? '',
-                    'sprite' => $spriteIcon
+                    'sprite' => $spriteIcon,
                 ];
                 $rows[$this->table . '_' . $uid] = $this->renderRecord($row, $entry);
             }
@@ -261,7 +261,7 @@ class SuggestWizardDefaultReceiver
         $searchWholePhrase = !isset($this->config['searchWholePhrase']) || $this->config['searchWholePhrase'];
         $likeCondition = ($searchWholePhrase ? '%' : '') . $this->queryBuilder->escapeLikeWildcards($searchString) . '%';
         // Search in all fields given by label or label_alt
-        $selectFieldsList = ($GLOBALS['TCA'][$this->table]['ctrl']['label'] ?? '') . ',' . ($GLOBALS['TCA'][$this->table]['ctrl']['label_alt'] ?? '') . ',' . $this->config['additionalSearchFields'];
+        $selectFieldsList = ($GLOBALS['TCA'][$this->table]['ctrl']['label'] ?? '') . ',' . ($GLOBALS['TCA'][$this->table]['ctrl']['label_alt'] ?? '') . ',' . ($this->config['additionalSearchFields'] ?? '');
         $selectFields = GeneralUtility::trimExplode(',', $selectFieldsList, true);
         $selectFields = array_unique($selectFields);
         foreach ($selectFields as $field) {
@@ -281,7 +281,7 @@ class SuggestWizardDefaultReceiver
      */
     protected function splitSearchString(string $searchString): array
     {
-        return str_getcsv($searchString, ' ');
+        return str_getcsv($searchString, ' ', '"', '\\');
     }
 
     /**
@@ -326,9 +326,7 @@ class SuggestWizardDefaultReceiver
      *
      * @param array $row
      */
-    protected function manipulateRecord(&$row)
-    {
-    }
+    protected function manipulateRecord(&$row) {}
 
     /**
      * Selects whether the logged in Backend User is allowed to read a specific record
@@ -380,7 +378,7 @@ class SuggestWizardDefaultReceiver
      */
     protected function getRecordPath(&$row, $uid)
     {
-        $titleLimit = max($this->config['maxPathTitleLength'], 0);
+        $titleLimit = max($this->config['maxPathTitleLength'] ?? 0, 0);
         if (($this->mmForeignTable ?: $this->table) === 'pages') {
             $path = BackendUtility::getRecordPath($uid, '', $titleLimit);
             // For pages we only want the first (n-1) parts of the path,
@@ -415,12 +413,12 @@ class SuggestWizardDefaultReceiver
     protected function renderRecord($row, $entry)
     {
         // Call renderlet if available (normal pages etc. usually don't have one)
-        if ($this->config['renderFunc'] != '') {
+        if (($this->config['renderFunc'] ?? '') != '') {
             $params = [
                 'table' => $this->table,
                 'uid' => $row['uid'],
                 'row' => $row,
-                'entry' => &$entry
+                'entry' => &$entry,
             ];
             GeneralUtility::callUserFunction($this->config['renderFunc'], $params, $this);
         }

@@ -22,32 +22,32 @@ use TYPO3\CMS\Core\Type\Enumeration;
  */
 final class InformationStatus extends Enumeration
 {
-    const __default = self::STATUS_INFO;
+    public const __default = self::STATUS_INFO;
 
     /**
      * @var string
      */
-    const STATUS_NOTICE = '';
+    public const STATUS_NOTICE = '';
 
     /**
      * @var string
      */
-    const STATUS_INFO = 'info';
+    public const STATUS_INFO = 'info';
 
     /**
      * @var string
      */
-    const STATUS_OK = 'success';
+    public const STATUS_OK = 'success';
 
     /**
      * @var string
      */
-    const STATUS_WARNING = 'warning';
+    public const STATUS_WARNING = 'warning';
 
     /**
      * @var string
      */
-    const STATUS_ERROR = 'danger';
+    public const STATUS_ERROR = 'danger';
 
     /**
      * @var int[]
@@ -57,7 +57,7 @@ final class InformationStatus extends Enumeration
         self::STATUS_INFO => -1,
         self::STATUS_OK => 0,
         self::STATUS_WARNING => 1,
-        self::STATUS_ERROR => 2
+        self::STATUS_ERROR => 2,
     ];
 
     /**
@@ -68,6 +68,6 @@ final class InformationStatus extends Enumeration
      */
     public function isGreaterThan(InformationStatus $status)
     {
-        return static::$statusIntegerMap[(string)$this] > static::$statusIntegerMap[(string)$status];
+        return self::$statusIntegerMap[(string)$this] > self::$statusIntegerMap[(string)$status];
     }
 }

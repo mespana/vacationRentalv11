@@ -19,16 +19,20 @@ namespace TYPO3\CMS\Backend\Controller;
 
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Backend\Clipboard\Clipboard;
+use TYPO3\CMS\Backend\Domain\Model\Element\ImmediateActionElement;
 use TYPO3\CMS\Backend\Module\ModuleLoader;
+use TYPO3\CMS\Backend\Routing\PreviewUriBuilder;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Template\Components\ButtonBar;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Backend\View\BackendLayoutView;
+use TYPO3\CMS\Backend\View\Drawing\BackendLayoutRenderer;
 use TYPO3\CMS\Backend\View\PageLayoutContext;
-use TYPO3\CMS\Backend\View\PageLayoutView;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
-use TYPO3\CMS\Core\Configuration\Features;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
@@ -37,6 +41,7 @@ use TYPO3\CMS\Core\Http\HtmlResponse;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Site\Entity\SiteInterface;
 use TYPO3\CMS\Core\Site\Entity\SiteLanguage;
@@ -86,7 +91,7 @@ class PageLayoutController
      *
      * @var string
      */
-    protected $colPosList;
+    protected $colPosList = '';
 
     /**
      * Currently selected language for editing content elements
@@ -119,11 +124,6 @@ class PageLayoutController
     protected $activeColPosList;
 
     /**
-     * @var IconFactory
-     */
-    protected $iconFactory;
-
-    /**
      * The name of the module
      *
      * @var string
@@ -151,20 +151,29 @@ class PageLayoutController
     protected $availableLanguages;
 
     /**
-     * @var PageRenderer
-     */
-    protected $pageRenderer;
-
-    /**
-     * @var UriBuilder
-     */
-    protected $uriBuilder;
-
-    /**
      * @var PageLayoutContext|null
      */
     protected $context;
 
+    protected IconFactory $iconFactory;
+    protected PageRenderer $pageRenderer;
+    protected UriBuilder $uriBuilder;
+    protected PageRepository $pageRepository;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
+
+    public function __construct(
+        IconFactory $iconFactory,
+        PageRenderer $pageRenderer,
+        UriBuilder $uriBuilder,
+        PageRepository $pageRepository,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
+        $this->iconFactory = $iconFactory;
+        $this->pageRenderer = $pageRenderer;
+        $this->uriBuilder = $uriBuilder;
+        $this->pageRepository = $pageRepository;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
+    }
     /**
      * Injects the request object for the current request or subrequest
      * As this controller goes only through the main() method, it is rather simple for now
@@ -174,11 +183,7 @@ class PageLayoutController
      */
     public function mainAction(ServerRequestInterface $request): ResponseInterface
     {
-        $GLOBALS['SOBE'] = $this;
-        $this->moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
-        $this->pageRenderer = $this->moduleTemplate->getPageRenderer();
-        $this->iconFactory = $this->moduleTemplate->getIconFactory();
-        $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
+        $this->moduleTemplate = $this->moduleTemplateFactory->create($request);
         $this->buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
         $this->getLanguageService()->includeLLFile('EXT:backend/Resources/Private/Language/locallang_layout.xlf');
         // Setting module configuration / page select clause
@@ -207,8 +212,18 @@ class PageLayoutController
         $this->menuConfig($request);
         // Setting sys language from session var
         $this->current_sys_language = (int)$this->MOD_SETTINGS['language'];
+        // Create LanguageMenu
+        $this->makeLanguageMenu();
+        // Make action menu from available actions
+        $this->makeActionMenu();
 
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/ClearCache');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/NewContentElementWizardButton');
+
+        $this->moduleTemplate->setTitle(
+            $this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_mod.xlf:mlang_tabs_tab'),
+            $this->pageinfo['title'] ?? ''
+        );
 
         $this->main($request);
         return new HtmlResponse($this->moduleTemplate->renderContent());
@@ -225,11 +240,11 @@ class PageLayoutController
             'tt_content_showHidden' => '',
             'function' => [
                 1 => $this->getLanguageService()->getLL('m_function_1'),
-                2 => $this->getLanguageService()->getLL('m_function_2')
+                2 => $this->getLanguageService()->getLL('m_function_2'),
             ],
             'language' => [
-                0 => $this->getLanguageService()->getLL('m_default')
-            ]
+                0 => $this->getLanguageService()->getLL('m_default'),
+            ],
         ];
 
         // First, select all localized page records on the current page.
@@ -246,10 +261,10 @@ class PageLayoutController
                 ->where(
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'],
-                        $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)
                     )
-                )->execute();
-            while ($pageTranslation = $statement->fetch()) {
+                )->executeQuery();
+            while ($pageTranslation = $statement->fetchAssociative()) {
                 $languageId = $pageTranslation[$GLOBALS['TCA']['pages']['ctrl']['languageField']];
                 if (isset($this->availableLanguages[$languageId])) {
                     $this->MOD_MENU['language'][$languageId] = $this->availableLanguages[$languageId]->getTitle();
@@ -259,9 +274,18 @@ class PageLayoutController
             if (isset($this->availableLanguages[0])) {
                 $this->MOD_MENU['language'][0] = $this->availableLanguages[0]->getTitle();
             }
+
+            // Add special "-1" in case translations of the current page exist
+            if (count($this->MOD_MENU['language']) > 1) {
+                // We need to add -1 (all) here so a possible -1 value in &SET['language'] will be respected
+                // by BackendUtility::getModuleData. Actually, this is only relevant if we are dealing with the
+                // "languages" mode, which however can only be determined, after the MOD_SETTINGS have been calculated
+                // by BackendUtility::getModuleData => chicken and egg problem. We therefore remove the -1 item from
+                // the menu again, as soon as we are able to determine the requested mode.
+                // @todo Replace the whole "mode" handling with some more robust solution
+                $this->MOD_MENU['language'][-1] = $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:multipleLanguages');
+            }
         }
-        // Initialize the available actions
-        $actions = $this->initActions();
         // Clean up settings
         $this->MOD_SETTINGS = BackendUtility::getModuleData($this->MOD_MENU, $request->getParsedBody()['SET'] ?? $request->getQueryParams()['SET'] ?? [], $this->moduleName);
         // For all elements to be shown in draft workspaces & to also show hidden elements by default if user hasn't disabled the option
@@ -271,8 +295,15 @@ class PageLayoutController
         ) {
             $this->MOD_SETTINGS['tt_content_showHidden'] = 1;
         }
-        // Make action menu from available actions
-        $this->makeActionMenu($actions);
+        if ((int)$this->MOD_SETTINGS['function'] !== 2) {
+            // Remove -1 (all) from the module menu if not "languages" mode
+            unset($this->MOD_MENU['language'][-1]);
+            // In case -1 (all) is still set as language, but we are no longer in
+            // "languages" mode, we fall back to the default, preventing an empty grid.
+            if ((int)$this->MOD_SETTINGS['language'] === -1) {
+                $this->MOD_SETTINGS['language'] = 0;
+            }
+        }
     }
 
     /**
@@ -283,15 +314,13 @@ class PageLayoutController
     protected function initActions(): array
     {
         $actions = [
-            1 => $this->getLanguageService()->getLL('m_function_1')
+            1 => $this->getLanguageService()->getLL('m_function_1'),
         ];
         // Find if there are ANY languages at all (and if not, do not show the language option from function menu).
         // The second check is for an edge case: Only two languages in the site and the default is not allowed.
         if (count($this->availableLanguages) > 1 || (int)array_key_first($this->availableLanguages) > 0) {
             $actions[2] = $this->getLanguageService()->getLL('m_function_2');
         }
-
-        $this->makeLanguageMenu();
         // Page / user TSconfig blinding of menu-items
         $blindActions = $this->modTSconfig['properties']['menu.']['functions.'] ?? [];
         foreach ($blindActions as $key => $value) {
@@ -305,12 +334,11 @@ class PageLayoutController
 
     /**
      * This creates the dropdown menu with the different actions this module is able to provide.
-     * For now they are Columns, Quick Edit and Languages.
-     *
-     * @param array $actions array with the available actions
+     * For now they are Columns and Languages.
      */
-    protected function makeActionMenu(array $actions): void
+    protected function makeActionMenu(): void
     {
+        $actions = $this->initActions();
         $actionMenu = $this->moduleTemplate->getDocHeaderComponent()->getMenuRegistry()->makeMenu();
         $actionMenu->setIdentifier('actionMenu');
         $actionMenu->setLabel('');
@@ -321,7 +349,7 @@ class PageLayoutController
             $menuItem = $actionMenu
                 ->makeMenuItem()
                 ->setTitle($action)
-                ->setHref((string)$this->uriBuilder->buildUriFromRoute($this->moduleName) . '&id=' . $this->id . '&SET[function]=' . $key);
+                ->setHref((string)$this->uriBuilder->buildUriFromRoute($this->moduleName, ['id' => $this->id, 'SET' => ['function' => $key]]));
 
             if (!$foundDefaultKey) {
                 $defaultKey = $key;
@@ -340,11 +368,11 @@ class PageLayoutController
     }
 
     /**
-     * Generate the flashmessages for current pid
+     * Generate various messages (rendered as callouts) for the current page record (such as if the page has a special doktype).
      *
-     * @return string HTML content with flashmessages
+     * @return string HTML content with messages
      */
-    protected function getHeaderFlashMessagesForCurrentPid(): string
+    protected function generateMessagesForCurrentPage(): string
     {
         $content = '';
         $lang = $this->getLanguageService();
@@ -356,42 +384,48 @@ class PageLayoutController
         if ($this->pageinfo['doktype'] == PageRepository::DOKTYPE_SYSFOLDER) {
             $moduleLoader = GeneralUtility::makeInstance(ModuleLoader::class);
             $moduleLoader->load($GLOBALS['TBE_MODULES']);
-            $modules = $moduleLoader->modules;
-            if (is_array($modules['web']['sub']['list'])) {
+            $modules = $moduleLoader->getModules();
+            if (is_array($modules['web']['sub']['list'] ?? null)) {
                 $title = $lang->getLL('goToListModule');
                 $message = '<p>' . $lang->getLL('goToListModuleMessage') . '</p>';
-                $message .= '<a class="btn btn-info" href="javascript:top.goToModule(\'web_list\',1);">' . $lang->getLL('goToListModule') . '</a>';
+                $message .= '<a class="btn btn-info" data-dispatch-action="TYPO3.ModuleMenu.showModule" data-dispatch-args-list="web_list">'
+                    . $lang->getLL('goToListModule') . '</a>';
                 $view->assignMultiple([
                     'title' => $title,
                     'message' => $message,
-                    'state' => InfoboxViewHelper::STATE_INFO
+                    'state' => InfoboxViewHelper::STATE_INFO,
                 ]);
                 $content .= $view->render();
             }
         } elseif ($this->pageinfo['doktype'] === PageRepository::DOKTYPE_SHORTCUT) {
             $shortcutMode = (int)$this->pageinfo['shortcut_mode'];
-            $pageRepository = GeneralUtility::makeInstance(PageRepository::class);
             $targetPage = [];
             $message = '';
             $state = InfoboxViewHelper::STATE_ERROR;
 
             if ($shortcutMode || $this->pageinfo['shortcut']) {
+                // Store the current group access clause and unset it afterwards since it should
+                // not be used while searching for configured shortcut pages. Actually ->getPage()
+                // would allow to disable it via an argument. However, getMenu() currently does not.
+                // @todo Refactor as soon as ->getMenu() allows to dynamically disable group access check
+                $tempGroupAccess = $this->pageRepository->where_groupAccess;
+                $this->pageRepository->where_groupAccess = '';
                 switch ($shortcutMode) {
                     case PageRepository::SHORTCUT_MODE_NONE:
-                        $targetPage = $this->getTargetPageIfVisible($pageRepository->getPage($this->pageinfo['shortcut']));
+                        $targetPage = $this->getTargetPageIfVisible($this->pageRepository->getPage($this->pageinfo['shortcut']));
                         $message .= $targetPage === [] ? $lang->getLL('pageIsMisconfiguredOrNotAccessibleInternalLinkMessage') : '';
                         break;
                     case PageRepository::SHORTCUT_MODE_FIRST_SUBPAGE:
-                        $menuOfPages = $pageRepository->getMenu($this->pageinfo['uid'], '*', 'sorting', 'AND hidden = 0');
+                        $menuOfPages = $this->pageRepository->getMenu($this->pageinfo['uid'], '*', 'sorting', 'AND hidden = 0');
                         $targetPage = reset($menuOfPages) ?: [];
                         $message .= $targetPage === [] ? $lang->getLL('pageIsMisconfiguredFirstSubpageMessage') : '';
                         break;
                     case PageRepository::SHORTCUT_MODE_PARENT_PAGE:
-                        $targetPage = $this->getTargetPageIfVisible($pageRepository->getPage($this->pageinfo['pid']));
+                        $targetPage = $this->getTargetPageIfVisible($this->pageRepository->getPage($this->pageinfo['pid']));
                         $message .= $targetPage === [] ? $lang->getLL('pageIsMisconfiguredParentPageMessage') : '';
                         break;
                     case PageRepository::SHORTCUT_MODE_RANDOM_SUBPAGE:
-                        $possibleTargetPages = $pageRepository->getMenu($this->pageinfo['uid'], '*', 'sorting', 'AND hidden = 0');
+                        $possibleTargetPages = $this->pageRepository->getMenu($this->pageinfo['uid'], '*', 'sorting', 'AND hidden = 0');
                         if ($possibleTargetPages === []) {
                             $message .= $lang->getLL('pageIsMisconfiguredOrNotAccessibleRandomInternalLinkMessage');
                             break;
@@ -400,11 +434,12 @@ class PageLayoutController
                         $state = InfoboxViewHelper::STATE_INFO;
                         break;
                 }
+                $this->pageRepository->where_groupAccess = $tempGroupAccess;
                 $message = htmlspecialchars($message);
                 if ($targetPage !== [] && $shortcutMode !== PageRepository::SHORTCUT_MODE_RANDOM_SUBPAGE) {
-                    $linkToPid = GeneralUtility::linkThisScript(['id' => $targetPage['uid']]);
+                    $linkToPid = $this->uriBuilder->buildUriFromRoute($this->moduleName, ['id' => $targetPage['uid']]);
                     $path = BackendUtility::getRecordPath($targetPage['uid'], $this->getBackendUser()->getPagePermsClause(Permission::PAGE_SHOW), 1000);
-                    $linkedPath = '<a href="' . htmlspecialchars($linkToPid) . '">' . htmlspecialchars($path) . '</a>';
+                    $linkedPath = '<a href="' . htmlspecialchars((string)$linkToPid) . '">' . htmlspecialchars($path) . '</a>';
                     $message .= sprintf(htmlspecialchars($lang->getLL('pageIsInternalLinkMessage')), $linkedPath);
                     $message .= ' (' . htmlspecialchars($lang->sL(BackendUtility::getLabelFromItemlist('pages', 'shortcut_mode', (string)$shortcutMode))) . ')';
                     $state = InfoboxViewHelper::STATE_INFO;
@@ -417,7 +452,7 @@ class PageLayoutController
             $view->assignMultiple([
                 'title' => $this->pageinfo['title'],
                 'message' => $message,
-                'state' => $state
+                'state' => $state,
             ]);
             $content .= $view->render();
         } elseif ($this->pageinfo['doktype'] === PageRepository::DOKTYPE_LINK) {
@@ -425,18 +460,18 @@ class PageLayoutController
                 $view->assignMultiple([
                     'title' => $this->pageinfo['title'],
                     'message' => $lang->getLL('pageIsMisconfiguredExternalLinkMessage'),
-                    'state' => InfoboxViewHelper::STATE_ERROR
+                    'state' => InfoboxViewHelper::STATE_ERROR,
                 ]);
                 $content .= $view->render();
             } else {
-                $externalUrl = GeneralUtility::makeInstance(PageRepository::class)->getExtURL($this->pageinfo);
+                $externalUrl = $this->pageRepository->getExtURL($this->pageinfo);
                 if (is_string($externalUrl)) {
                     $externalUrl = htmlspecialchars($externalUrl);
                     $externalUrlHtml = '<a href="' . $externalUrl . '" target="_blank" rel="noreferrer">' . $externalUrl . '</a>';
                     $view->assignMultiple([
                         'title' => $this->pageinfo['title'],
                         'message' => sprintf($lang->getLL('pageIsExternalLinkMessage'), $externalUrlHtml),
-                        'state' => InfoboxViewHelper::STATE_INFO
+                        'state' => InfoboxViewHelper::STATE_INFO,
                     ]);
                     $content .= $view->render();
                 }
@@ -445,14 +480,14 @@ class PageLayoutController
         // If content from different pid is displayed
         if ($this->pageinfo['content_from_pid']) {
             $contentPage = (array)BackendUtility::getRecord('pages', (int)$this->pageinfo['content_from_pid']);
-            $linkToPid = GeneralUtility::linkThisScript(['id' => $this->pageinfo['content_from_pid']]);
+            $linkToPid = $this->uriBuilder->buildUriFromRoute($this->moduleName, ['id' => $this->pageinfo['content_from_pid']]);
             $title = BackendUtility::getRecordTitle('pages', $contentPage);
-            $link = '<a href="' . htmlspecialchars($linkToPid) . '">' . htmlspecialchars($title) . ' (PID ' . (int)$this->pageinfo['content_from_pid'] . ')</a>';
+            $link = '<a href="' . htmlspecialchars((string)$linkToPid) . '">' . htmlspecialchars($title) . ' (PID ' . (int)$this->pageinfo['content_from_pid'] . ')</a>';
             $message = sprintf($lang->getLL('content_from_pid_title'), $link);
             $view->assignMultiple([
                 'title' => $title,
                 'message' => $message,
-                'state' => InfoboxViewHelper::STATE_INFO
+                'state' => InfoboxViewHelper::STATE_INFO,
             ]);
             $content .= $view->render();
         } else {
@@ -462,7 +497,7 @@ class PageLayoutController
                 $view->assignMultiple([
                     'title' => '',
                     'message' => $message,
-                    'state' => InfoboxViewHelper::STATE_INFO
+                    'state' => InfoboxViewHelper::STATE_INFO,
                 ]);
                 $content .= $view->render();
             }
@@ -484,15 +519,15 @@ class PageLayoutController
         $queryBuilder
             ->select('*')
             ->from('pages')
-            ->where($queryBuilder->expr()->eq('content_from_pid', $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)));
+            ->where($queryBuilder->expr()->eq('content_from_pid', $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)));
 
         $links = [];
-        $rows = $queryBuilder->execute()->fetchAll();
+        $rows = $queryBuilder->executeQuery()->fetchAllAssociative();
         if (!empty($rows)) {
             foreach ($rows as $row) {
-                $linkToPid = GeneralUtility::linkThisScript(['id' => $row['uid']]);
+                $linkToPid = $this->uriBuilder->buildUriFromRoute($this->moduleName, ['id' =>  $row['uid']]);
                 $title = BackendUtility::getRecordTitle('pages', $row);
-                $link = '<a href="' . htmlspecialchars($linkToPid) . '">' . htmlspecialchars($title) . ' (PID ' . (int)$row['uid'] . ')</a>';
+                $link = '<a href="' . htmlspecialchars((string)$linkToPid) . '">' . htmlspecialchars($title) . ' (PID ' . (int)$row['uid'] . ')</a>';
                 $links[] = $link;
             }
         }
@@ -506,7 +541,7 @@ class PageLayoutController
     {
         if ($this->current_sys_language > 0) {
             $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-                ->getQueryBuilderForTable('pages');
+                                          ->getQueryBuilderForTable('pages');
             $queryBuilder->getRestrictions()
                 ->removeAll()
                 ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
@@ -517,16 +552,16 @@ class PageLayoutController
                 ->where(
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'],
-                        $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA']['pages']['ctrl']['languageField'],
-                        $queryBuilder->createNamedParameter($this->current_sys_language, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($this->current_sys_language, Connection::PARAM_INT)
                     )
                 )
                 ->setMaxResults(1)
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
             BackendUtility::workspaceOL('pages', $localizedPage);
             return $localizedPage['title'];
         }
@@ -546,19 +581,7 @@ class PageLayoutController
         // The page will show only if there is a valid page and if this page may be viewed by the user
         if ($this->id && is_array($this->pageinfo)) {
             $this->moduleTemplate->getDocHeaderComponent()->setMetaInformation($this->pageinfo);
-
-            $this->moduleTemplate->addJavaScriptCode('mainJsFunctions', '
-                if (top.fsMod) {
-                    top.fsMod.recentIds["web"] = ' . (int)$this->id . ';
-                    top.fsMod.navFrameHighlightedID["web"] = top.fsMod.currentBank + "_" + ' . (int)$this->id . ';
-                }
-                function deleteRecord(table,id,url) {   //
-                    window.location.href = ' . GeneralUtility::quoteJSvalue((string)$this->uriBuilder->buildUriFromRoute('tce_db') . '&cmd[')
-                                            . ' + table + "][" + id + "][delete]=1&redirect=" + encodeURIComponent(url);
-                    return false;
-                }
-            ');
-
+            $content .= ImmediateActionElement::moduleStateUpdateWithCurrentMount('web', (int)$this->id, true);
             if ($this->context instanceof PageLayoutContext) {
                 $backendLayout = $this->context->getBackendLayout();
 
@@ -567,25 +590,25 @@ class PageLayoutController
                     $this->colPosList = implode(',', $backendLayout->getColumnPositionNumbers());
                 }
                 // Removing duplicates, if any
-                $this->colPosList = array_unique(GeneralUtility::intExplode(',', $this->colPosList));
+                $colPosArray = array_unique(GeneralUtility::intExplode(',', $this->colPosList, true));
                 // Accessible columns
                 if (isset($this->modSharedTSconfig['properties']['colPos_list']) && trim($this->modSharedTSconfig['properties']['colPos_list']) !== '') {
-                    $this->activeColPosList = array_unique(GeneralUtility::intExplode(',', trim($this->modSharedTSconfig['properties']['colPos_list'])));
+                    $activeColPosArray = array_unique(GeneralUtility::intExplode(',', trim($this->modSharedTSconfig['properties']['colPos_list'])));
                     // Match with the list which is present in the colPosList for the current page
-                    if (!empty($this->colPosList) && !empty($this->activeColPosList)) {
-                        $this->activeColPosList = array_unique(array_intersect(
-                            $this->activeColPosList,
-                            $this->colPosList
+                    if (!empty($colPosArray) && !empty($activeColPosArray)) {
+                        $activeColPosArray = array_unique(array_intersect(
+                            $colPosArray,
+                            $activeColPosArray
                         ));
                     }
                 } else {
-                    $this->activeColPosList = $this->colPosList;
+                    $activeColPosArray = $colPosArray;
                 }
-                $this->activeColPosList = implode(',', $this->activeColPosList);
-                $this->colPosList = implode(',', $this->colPosList);
+                $this->activeColPosList = implode(',', $activeColPosArray);
+                $this->colPosList = implode(',', $colPosArray);
             }
 
-            $content .= $this->getHeaderFlashMessagesForCurrentPid();
+            $content .= $this->generateMessagesForCurrentPage();
 
             // Render the primary module content:
             $content .= '<form action="' . htmlspecialchars((string)$this->uriBuilder->buildUriFromRoute($this->moduleName, ['id' => $this->id])) . '" id="PageLayoutController" method="post">';
@@ -594,29 +617,49 @@ class PageLayoutController
             // All other listings
             $content .= $this->renderContent();
             $content .= '</form>';
-            $content .= $this->searchContent;
             // Setting up the buttons for the docheader
             $this->makeButtons($request);
-
-            // Create LanguageMenu
-            $this->makeLanguageMenu();
+            $this->initializeClipboard($request);
         } else {
-            $this->moduleTemplate->addJavaScriptCode(
-                'mainJsFunctions',
-                'if (top.fsMod) top.fsMod.recentIds["web"] = ' . (int)$this->id . ';'
-            );
+            $content .= ImmediateActionElement::moduleStateUpdate('web', (int)$this->id);
             $content .= '<h1>' . htmlspecialchars($GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename']) . '</h1>';
             $view = GeneralUtility::makeInstance(StandaloneView::class);
             $view->setTemplatePathAndFilename(GeneralUtility::getFileAbsFileName('EXT:backend/Resources/Private/Templates/InfoBox.html'));
             $view->assignMultiple([
                 'title' => $this->getLanguageService()->getLL('clickAPage_header'),
                 'message' => $this->getLanguageService()->getLL('clickAPage_content'),
-                'state' => InfoboxViewHelper::STATE_INFO
+                'state' => InfoboxViewHelper::STATE_INFO,
             ]);
             $content .= $view->render();
         }
         // Set content
         $this->moduleTemplate->setContent($content);
+    }
+
+    /**
+     * Initializes the clipboard for generating paste links dynamically via JavaScript after each "+ Content" symbol
+     */
+    protected function initializeClipboard(ServerRequestInterface $request): void
+    {
+        $clipboard = GeneralUtility::makeInstance(Clipboard::class);
+        $clipboard->initializeClipboard($request);
+        $clipboard->lockToNormal();
+        $clipboard->cleanCurrent();
+        $clipboard->endClipboard();
+        $elFromTable = $clipboard->elFromTable('tt_content');
+        if (!empty($elFromTable) && $this->isContentEditable($this->current_sys_language)) {
+            $pasteItem = (int)substr((string)key($elFromTable), 11);
+            $pasteRecord = BackendUtility::getRecordWSOL('tt_content', $pasteItem);
+            $pasteTitle = BackendUtility::getRecordTitle('tt_content', $pasteRecord, false, true);
+            $this->pageRenderer->getJavaScriptRenderer()->addJavaScriptModuleInstruction(
+                JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/LayoutModule/Paste')
+                    ->assign([
+                        'itemOnClipboardUid' => $pasteItem,
+                        'itemOnClipboardTitle' => $pasteTitle,
+                        'copyMode' => $clipboard->clipData['normal']['mode'] ?? '',
+                    ])
+            );
+        }
     }
 
     /**
@@ -631,7 +674,7 @@ class PageLayoutController
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Localization');
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/LayoutModule/DragDrop');
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Modal');
-        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/LayoutModule/Paste');
+        $this->pageRenderer->loadRequireJsModule(ImmediateActionElement::MODULE_NAME);
         $this->pageRenderer->addInlineLanguageLabelFile('EXT:backend/Resources/Private/Language/locallang_layout.xlf');
 
         $tableOutput = '';
@@ -641,11 +684,9 @@ class PageLayoutController
             // Context may not be set, which happens if the page module is viewed by a user with no access to the
             // current page, or if the ID parameter is malformed. In this case we do not resolve any backend layout
             // or other page structure information and we do not render any "table output" for the module.
-            $backendLayout = $this->context->getBackendLayout();
-
             $configuration = $this->context->getDrawingConfiguration();
             $configuration->setDefaultLanguageBinding(!empty($this->modTSconfig['properties']['defLangBinding']));
-            $configuration->setActiveColumns(GeneralUtility::trimExplode(',', $this->activeColPosList));
+            $configuration->setActiveColumns(GeneralUtility::trimExplode(',', $this->activeColPosList, true));
             $configuration->setShowHidden((bool)$this->MOD_SETTINGS['tt_content_showHidden']);
             $configuration->setLanguageColumns($this->MOD_MENU['language']);
             $configuration->setShowNewContentWizard(empty($this->modTSconfig['properties']['disableNewContentElementWizard']));
@@ -654,47 +695,32 @@ class PageLayoutController
                 $configuration->setLanguageMode(true);
             }
 
-            $numberOfHiddenElements = $this->getNumberOfHiddenElements($configuration->getLanguageColumns());
+            $numberOfHiddenElements = $this->getNumberOfHiddenElements($configuration->getLanguageMode());
 
-            if (GeneralUtility::makeInstance(Features::class)->isFeatureEnabled('fluidBasedPageModule')) {
-                $pageLayoutDrawer = $this->context->getBackendLayoutRenderer();
-
-                $pageActionsCallback = null;
-                if ($this->context->isPageEditable()) {
-                    $languageOverlayId = 0;
-                    $pageLocalizationRecord = BackendUtility::getRecordLocalization('pages', $this->id, (int)$this->current_sys_language);
-                    if (is_array($pageLocalizationRecord)) {
-                        $pageLocalizationRecord = reset($pageLocalizationRecord);
-                    }
-                    if (!empty($pageLocalizationRecord['uid'])) {
-                        $languageOverlayId = $pageLocalizationRecord['uid'];
-                    }
-                    $pageActionsCallback = 'function(PageActions) {
-                        PageActions.setPageId(' . (int)$this->id . ');
-                        PageActions.setLanguageOverlayId(' . $languageOverlayId . ');
-                    }';
+            $pageActionsInstruction = JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/PageActions');
+            if ($this->context->isPageEditable()) {
+                $languageOverlayId = 0;
+                $pageLocalizationRecord = BackendUtility::getRecordLocalization('pages', $this->id, (int)$this->current_sys_language);
+                if (is_array($pageLocalizationRecord)) {
+                    $pageLocalizationRecord = reset($pageLocalizationRecord);
                 }
-                $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/PageActions', $pageActionsCallback);
-                $tableOutput = $pageLayoutDrawer->drawContent();
-            } else {
-                $dbList = PageLayoutView::createFromPageLayoutContext($this->context);
-                // Setting up the tt_content columns to show
-                $colList = array_keys($backendLayout->getUsedColumns());
-                if ($this->colPosList !== '') {
-                    $colList = array_intersect(GeneralUtility::intExplode(',', $this->colPosList), $colList);
+                if (!empty($pageLocalizationRecord['uid'])) {
+                    $languageOverlayId = $pageLocalizationRecord['uid'];
                 }
-                // The order of the rows: Default is left(1), Normal(0), right(2), margin(3)
-                $dbList->tt_contentConfig['cols'] = implode(',', $colList);
-                $tableOutput = $dbList->getTable_tt_content($this->id);
+                $pageActionsInstruction
+                    ->invoke('setPageId', (int)$this->id)
+                    ->invoke('setLanguageOverlayId', $languageOverlayId);
             }
+            $this->pageRenderer->getJavaScriptRenderer()->addJavaScriptModuleInstruction($pageActionsInstruction);
+            $tableOutput = GeneralUtility::makeInstance(BackendLayoutRenderer::class, $this->context)->drawContent();
         }
 
         if ($this->getBackendUser()->check('tables_select', 'tt_content') && $numberOfHiddenElements > 0) {
             // Toggle hidden ContentElements
             $tableOutput .= '
-                <div class="checkbox">
-                    <label for="checkTt_content_showHidden">
-                        <input type="checkbox" id="checkTt_content_showHidden" class="checkbox" name="SET[tt_content_showHidden]" value="1" ' . ($this->MOD_SETTINGS['tt_content_showHidden'] ? 'checked="checked"' : '') . ' />
+                <div class="form-check">
+                    <input type="checkbox" id="checkTt_content_showHidden" class="form-check-input" name="SET[tt_content_showHidden]" value="1" ' . ($this->MOD_SETTINGS['tt_content_showHidden'] ? 'checked="checked"' : '') . ' />
+                    <label class="form-check-label" for="checkTt_content_showHidden">
                         ' . htmlspecialchars($this->getLanguageService()->getLL('hiddenCE')) . ' (<span class="t3js-hidden-counter">' . $numberOfHiddenElements . '</span>)
                     </label>
                 </div>';
@@ -708,25 +734,23 @@ class PageLayoutController
             $content .= GeneralUtility::callUserFunction($hook, $params, $this);
         }
         $content .= $tableOutput;
-        // Making search form:
-        if (!$this->modTSconfig['properties']['disableSearchBox']) {
-            $this->searchContent = $this->getSearchBox();
-            if ($this->searchContent) {
-                $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ToggleSearchToolbox');
-                $toggleSearchFormButton = $this->buttonBar->makeLinkButton()
-                    ->setClasses('t3js-toggle-search-toolbox')
-                    ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.searchIcon'))
-                    ->setIcon($this->iconFactory->getIcon('actions-search', Icon::SIZE_SMALL))
-                    ->setHref('#');
-                $this->buttonBar->addButton($toggleSearchFormButton, ButtonBar::BUTTON_POSITION_LEFT, 4);
-            }
-        }
+
         // Additional footer content
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['cms/layout/db_layout.php']['drawFooterHook'] ?? [] as $hook) {
             $params = [];
             $content .= GeneralUtility::callUserFunction($hook, $params, $this);
         }
         return $content;
+    }
+
+    /**
+     * Make the ModuleTemplate public accessible for the use in hooks.
+     *
+     * @return ModuleTemplate
+     */
+    public function getModuleTemplate(): ModuleTemplate
+    {
+        return $this->moduleTemplate;
     }
 
     /***************************
@@ -752,7 +776,7 @@ class PageLayoutController
         $excludeDokTypes = [
             PageRepository::DOKTYPE_RECYCLER,
             PageRepository::DOKTYPE_SYSFOLDER,
-            PageRepository::DOKTYPE_SPACER
+            PageRepository::DOKTYPE_SPACER,
         ];
         // Custom override of values
         if (isset($pageTsConfig['TCEMAIN.']['preview.']['disableButtonForDokType'])) {
@@ -764,20 +788,17 @@ class PageLayoutController
         }
 
         if (
-            !in_array((int)$this->pageinfo['doktype'], $excludeDokTypes, true)
+            $this->current_sys_language !== -1
+            && !in_array((int)$this->pageinfo['doktype'], $excludeDokTypes, true)
             && !VersionState::cast($this->pageinfo['t3ver_state'])->equals(VersionState::DELETE_PLACEHOLDER)
         ) {
             $languageParameter = $this->current_sys_language ? ('&L=' . $this->current_sys_language) : '';
-            $onClick = BackendUtility::viewOnClick(
-                $this->pageinfo['uid'],
-                '',
-                BackendUtility::BEgetRootLine($this->pageinfo['uid']),
-                '',
-                '',
-                $languageParameter
-            );
+            $previewDataAttributes = PreviewUriBuilder::create((int)$this->pageinfo['uid'])
+                ->withRootLine(BackendUtility::BEgetRootLine($this->pageinfo['uid']))
+                ->withAdditionalQueryParameters($languageParameter)
+                ->buildDispatcherDataAttributes();
             $viewButton = $this->buttonBar->makeLinkButton()
-                ->setOnClick($onClick)
+                ->setDataAttributes($previewDataAttributes ?? [])
                 ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage'))
                 ->setIcon($this->iconFactory->getIcon('actions-view-page', Icon::SIZE_SMALL))
                 ->setHref('#');
@@ -786,84 +807,91 @@ class PageLayoutController
         }
         // Shortcut
         $shortcutButton = $this->buttonBar->makeShortcutButton()
-            ->setModuleName($this->moduleName)
-            ->setGetVariables([
-                'id',
-                'route',
-                'edit_record',
-            ])
-            ->setSetVariables(array_keys($this->MOD_MENU));
+            ->setRouteIdentifier($this->moduleName)
+            ->setDisplayName($this->getShortcutTitle())
+            ->setArguments([
+                'id' => (int)$this->id,
+                'SET' => [
+                    'tt_content_showHidden' => (bool)$this->MOD_SETTINGS['tt_content_showHidden'],
+                    'function' => (int)$this->MOD_SETTINGS['function'],
+                    'language' => (int)$this->current_sys_language,
+                ],
+            ]);
         $this->buttonBar->addButton($shortcutButton);
 
         // Cache
-        if (empty($this->modTSconfig['properties']['disableAdvanced'])) {
-            $clearCacheButton = $this->buttonBar->makeLinkButton()
-                ->setHref('#')
-                ->setDataAttributes(['id' => $this->pageinfo['uid']])
-                ->setClasses('t3js-clear-page-cache')
-                ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.clear_cache'))
-                ->setIcon($this->iconFactory->getIcon('actions-system-cache-clear', Icon::SIZE_SMALL));
-            $this->buttonBar->addButton($clearCacheButton, ButtonBar::BUTTON_POSITION_RIGHT, 1);
+        $clearCacheButton = $this->buttonBar->makeLinkButton()
+            ->setHref('#')
+            ->setDataAttributes(['id' => $this->pageinfo['uid']])
+            ->setClasses('t3js-clear-page-cache')
+            ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.clear_cache'))
+            ->setIcon($this->iconFactory->getIcon('actions-system-cache-clear', Icon::SIZE_SMALL));
+        $this->buttonBar->addButton($clearCacheButton, ButtonBar::BUTTON_POSITION_RIGHT, 1);
+
+        // Edit page properties
+        if ($this->isPageEditable(0)) {
+            $url = (string)$this->uriBuilder->buildUriFromRoute(
+                'record_edit',
+                [
+                    'edit' => [
+                        'pages' => [
+                            $this->id => 'edit',
+                        ],
+                    ],
+                    'returnUrl' => $request->getAttribute('normalizedParams')->getRequestUri(),
+                ]
+            );
+            $editPageButton = $this->buttonBar->makeLinkButton()
+                ->setHref($url)
+                ->setTitle($lang->getLL('editPageProperties'))
+                ->setIcon($this->iconFactory->getIcon('actions-page-open', Icon::SIZE_SMALL));
+            $this->buttonBar->addButton($editPageButton, ButtonBar::BUTTON_POSITION_LEFT, 3);
         }
-        if (empty($this->modTSconfig['properties']['disableIconToolbar'])) {
-            // Edit page properties
-            if ($this->isPageEditable(0)) {
-                $url = (string)$this->uriBuilder->buildUriFromRoute('record_edit', [
-                    'edit' => [
-                        'pages' => [
-                            $this->id => 'edit'
-                        ]
-                    ],
-                    'returnUrl' => $request->getAttribute('normalizedParams')->getRequestUri(),
-                ]);
-                $editPageButton = $this->buttonBar->makeLinkButton()
-                    ->setHref($url)
-                    ->setTitle($lang->getLL('editPageProperties'))
-                    ->setIcon($this->iconFactory->getIcon('actions-page-open', Icon::SIZE_SMALL));
-                $this->buttonBar->addButton($editPageButton, ButtonBar::BUTTON_POSITION_LEFT, 3);
-            }
-            // Edit page properties of page language overlay (Only when one specific language is selected)
-            if ((int)$this->MOD_SETTINGS['function'] === 1
-                && $this->current_sys_language > 0
-                && $this->isPageEditable($this->current_sys_language)
-            ) {
-                $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('pages');
-                $queryBuilder->getRestrictions()
-                    ->removeAll()
-                    ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-                    ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->getBackendUser()->workspace));
-                $overlayRecord = $queryBuilder
-                    ->select('uid')
-                    ->from('pages')
-                    ->where(
-                        $queryBuilder->expr()->eq(
-                            $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'],
-                            $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)
-                        ),
-                        $queryBuilder->expr()->eq(
-                            $GLOBALS['TCA']['pages']['ctrl']['languageField'],
-                            $queryBuilder->createNamedParameter($this->current_sys_language, \PDO::PARAM_INT)
-                        )
+
+        // Edit page properties of page language overlay (Only when one specific language is selected)
+        if ((int)$this->MOD_SETTINGS['function'] === 1
+            && $this->current_sys_language > 0
+            && $this->isPageEditable($this->current_sys_language)
+        ) {
+            $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('pages');
+            $queryBuilder->getRestrictions()
+                ->removeAll()
+                ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
+                ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->getBackendUser()->workspace));
+            $overlayRecord = $queryBuilder
+                ->select('uid')
+                ->from('pages')
+                ->where(
+                    $queryBuilder->expr()->eq(
+                        $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'],
+                        $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)
+                    ),
+                    $queryBuilder->expr()->eq(
+                        $GLOBALS['TCA']['pages']['ctrl']['languageField'],
+                        $queryBuilder->createNamedParameter($this->current_sys_language, Connection::PARAM_INT)
                     )
-                    ->setMaxResults(1)
-                    ->execute()
-                    ->fetch();
-                BackendUtility::workspaceOL('pages', $overlayRecord, $this->getBackendUser()->workspace);
-                // Edit button
-                $url = (string)$this->uriBuilder->buildUriFromRoute('record_edit', [
+                )
+                ->setMaxResults(1)
+                ->executeQuery()
+                ->fetchAssociative();
+            BackendUtility::workspaceOL('pages', $overlayRecord, $this->getBackendUser()->workspace);
+            // Edit button
+            $url = (string)$this->uriBuilder->buildUriFromRoute(
+                'record_edit',
+                [
                     'edit' => [
                         'pages' => [
-                            $overlayRecord['uid'] => 'edit'
-                        ]
+                            $overlayRecord['uid'] => 'edit',
+                        ],
                     ],
                     'returnUrl' => $request->getAttribute('normalizedParams')->getRequestUri(),
-                ]);
-                $editLanguageButton = $this->buttonBar->makeLinkButton()
-                    ->setHref($url)
-                    ->setTitle($lang->getLL('editPageLanguageOverlayProperties'))
-                    ->setIcon($this->iconFactory->getIcon('mimetypes-x-content-page-language-overlay', Icon::SIZE_SMALL));
-                $this->buttonBar->addButton($editLanguageButton, ButtonBar::BUTTON_POSITION_LEFT, 3);
-            }
+                ]
+            );
+            $editLanguageButton = $this->buttonBar->makeLinkButton()
+                ->setHref($url)
+                ->setTitle($lang->getLL('editPageLanguageOverlayProperties'))
+                ->setIcon($this->iconFactory->getIcon('mimetypes-x-content-page-language-overlay', Icon::SIZE_SMALL));
+            $this->buttonBar->addButton($editLanguageButton, ButtonBar::BUTTON_POSITION_LEFT, 3);
         }
     }
 
@@ -872,14 +900,15 @@ class PageLayoutController
      * Other functions
      *
      ******************************/
+
     /**
      * Returns the number of hidden elements (including those hidden by start/end times)
      * on the current page (for the current sys_language)
      *
-     * @param array $languageColumns
+     * @param bool $isLanguageModeActive
      * @return int
      */
-    protected function getNumberOfHiddenElements(array $languageColumns): int
+    protected function getNumberOfHiddenElements(bool $isLanguageModeActive): int
     {
         $andWhere = [];
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('tt_content');
@@ -894,58 +923,68 @@ class PageLayoutController
             ->where(
                 $queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)
                 )
             );
 
-        if (!empty($languageColumns)) {
-            // Multi-language view is active
-            if ($this->current_sys_language > 0) {
-                $queryBuilder->andWhere(
-                    $queryBuilder->expr()->in(
-                        'sys_language_uid',
-                        [0, $queryBuilder->createNamedParameter($this->current_sys_language, \PDO::PARAM_INT)]
-                    )
-                );
-            }
-        } else {
+        if ($this->current_sys_language === 0) {
+            // Default language is active (in columns or language mode) - consider "all languages" and the default
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->eq(
-                    'sys_language_uid',
-                    $queryBuilder->createNamedParameter($this->current_sys_language, \PDO::PARAM_INT)
+                $queryBuilder->expr()->in(
+                    $GLOBALS['TCA']['tt_content']['ctrl']['languageField'],
+                    [-1, 0]
+                )
+            );
+        } elseif ($isLanguageModeActive && $this->current_sys_language !== -1) {
+            // Multi-language view with any translation is active -
+            // consider "all languages", the default and the translation
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->in(
+                    $GLOBALS['TCA']['tt_content']['ctrl']['languageField'],
+                    [-1, 0, $queryBuilder->createNamedParameter($this->current_sys_language, Connection::PARAM_INT)]
+                )
+            );
+        } elseif ($this->current_sys_language > 0) {
+            // Columns mode with any translation is active - consider "all languages" and the translation
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->in(
+                    $GLOBALS['TCA']['tt_content']['ctrl']['languageField'],
+                    [-1, $queryBuilder->createNamedParameter($this->current_sys_language, Connection::PARAM_INT)]
                 )
             );
         }
 
         if (!empty($GLOBALS['TCA']['tt_content']['ctrl']['enablecolumns']['disabled'])) {
             $andWhere[] = $queryBuilder->expr()->neq(
-                'hidden',
-                $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                $GLOBALS['TCA']['tt_content']['ctrl']['enablecolumns']['disabled'],
+                $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
             );
         }
 
         if (!empty($GLOBALS['TCA']['tt_content']['ctrl']['enablecolumns']['starttime'])) {
+            $starttimeField = $GLOBALS['TCA']['tt_content']['ctrl']['enablecolumns']['starttime'];
             $andWhere[] = $queryBuilder->expr()->andX(
                 $queryBuilder->expr()->neq(
-                    'starttime',
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $starttimeField,
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->gt(
-                    'starttime',
-                    $queryBuilder->createNamedParameter($GLOBALS['SIM_ACCESS_TIME'], \PDO::PARAM_INT)
+                    $starttimeField,
+                    $queryBuilder->createNamedParameter($GLOBALS['SIM_ACCESS_TIME'], Connection::PARAM_INT)
                 )
             );
         }
 
         if (!empty($GLOBALS['TCA']['tt_content']['ctrl']['enablecolumns']['endtime'])) {
+            $endtimeField = $GLOBALS['TCA']['tt_content']['ctrl']['enablecolumns']['endtime'];
             $andWhere[] = $queryBuilder->expr()->andX(
                 $queryBuilder->expr()->neq(
-                    'endtime',
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $endtimeField,
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->lte(
-                    'endtime',
-                    $queryBuilder->createNamedParameter($GLOBALS['SIM_ACCESS_TIME'], \PDO::PARAM_INT)
+                    $endtimeField,
+                    $queryBuilder->createNamedParameter($GLOBALS['SIM_ACCESS_TIME'], Connection::PARAM_INT)
                 )
             );
         }
@@ -957,8 +996,8 @@ class PageLayoutController
         }
 
         $count = $queryBuilder
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
 
         return (int)$count;
     }
@@ -1003,6 +1042,7 @@ class PageLayoutController
 
         return !$this->pageinfo['editlock']
             && $this->getBackendUser()->doesUserHaveAccess($this->pageinfo, Permission::CONTENT_EDIT)
+            && $this->getBackendUser()->check('tables_modify', 'tt_content')
             && $this->getBackendUser()->checkLanguageAccess($languageId);
     }
 
@@ -1038,7 +1078,7 @@ class PageLayoutController
                 $menuItem = $languageMenu
                     ->makeMenuItem()
                     ->setTitle($language)
-                    ->setHref((string)$this->uriBuilder->buildUriFromRoute($this->moduleName) . '&id=' . $this->id . '&SET[language]=' . $key);
+                    ->setHref((string)$this->uriBuilder->buildUriFromRoute($this->moduleName, ['id' => $this->id, 'SET' => ['language' => $key]]));
                 if ((int)$this->current_sys_language === $key) {
                     $menuItem->setActive(true);
                 }
@@ -1061,72 +1101,17 @@ class PageLayoutController
     }
 
     /**
-     * Creates the search box
+     * Returns the shortcut title for the current page
      *
-     * @return string HTML for the search box
+     * @return string
      */
-    protected function getSearchBox(): string
+    protected function getShortcutTitle(): string
     {
-        if (!$this->getBackendUser()->check('modules', 'web_list')) {
-            return '';
-        }
-        $lang = $this->getLanguageService();
-        $listModule = $this->uriBuilder->buildUriFromRoute('web_list', ['id' => $this->id]);
-        // Make level selector:
-        $opt = [];
-
-        // "New" generation of search levels ... based on TS config
-        $config = BackendUtility::getPagesTSconfig($this->id);
-        $searchLevelsFromTSconfig = $config['mod.']['web_list.']['searchLevel.']['items.'];
-        $searchLevelItems = [];
-
-        // get translated labels for search levels from pagets
-        foreach ($searchLevelsFromTSconfig as $keySearchLevel => $labelConfigured) {
-            $label = $lang->sL('LLL:' . $labelConfigured);
-            if ($label === '') {
-                $label = $labelConfigured;
-            }
-            $searchLevelItems[$keySearchLevel] = $label;
-        }
-
-        foreach ($searchLevelItems as $kv => $label) {
-            $opt[] = '<option value="' . $kv . '"' . ($kv === 0 ? ' selected="selected"' : '') . '>'
-                . htmlspecialchars($label)
-                . '</option>';
-        }
-        $searchLevelLabel = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.search_levels');
-        $searchStringLabel = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.label.searchString');
-        $lMenu = '<select class="form-control" name="search_levels" title="' . htmlspecialchars($searchLevelLabel) . '" id="search_levels">' . implode('', $opt) . '</select>';
-        return '<div class="db_list-searchbox-form db_list-searchbox-toolbar module-docheader-bar module-docheader-bar-search t3js-module-docheader-bar t3js-module-docheader-bar-search" id="db_list-searchbox-toolbar" style="display: none;">
-			<form action="' . htmlspecialchars((string)$listModule) . '" method="post">
-                <div id="typo3-dblist-search">
-                    <div class="panel panel-default">
-                        <div class="panel-body">
-                            <div class="row">
-                                <div class="form-group col-xs-12">
-                                    <label for="search_field">' . htmlspecialchars($searchStringLabel) . ': </label>
-									<input class="form-control" type="search" placeholder="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.enterSearchString')) . '" title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.searchString')) . '" name="search_field" id="search_field" value="" />
-                                </div>
-                                <div class="form-group col-xs-12 col-sm-6">
-									<label for="search_levels">' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.label.search_levels')) . ': </label>
-									' . $lMenu . '
-                                </div>
-                                <div class="form-group col-xs-12 col-sm-6">
-									<label for="showLimit">' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.label.limit')) . ': </label>
-									<input class="form-control" type="number" min="0" max="10000" placeholder="10" title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.limit')) . '" name="showLimit" id="showLimit" value="" />
-                                </div>
-                                <div class="form-group col-xs-12">
-                                    <div class="form-control-wrap">
-                                        <button type="submit" class="btn btn-default" name="search" title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.search')) . '">
-                                            ' . $this->iconFactory->getIcon('actions-search', Icon::SIZE_SMALL)->render() . ' ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.search')) . '
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </form>
-        </div>';
+        return sprintf(
+            '%s: %s [%d]',
+            $this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_mod.xlf:mlang_labels_tablabel'),
+            BackendUtility::getRecordTitle('pages', (array)$this->pageinfo),
+            $this->id
+        );
     }
 }

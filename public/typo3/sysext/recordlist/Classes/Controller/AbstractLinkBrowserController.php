@@ -19,10 +19,14 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Http\HtmlResponse;
+use TYPO3\CMS\Core\Http\NormalizedParams;
+use TYPO3\CMS\Core\LinkHandling\LinkService;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Service\DependencyOrderingService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\HttpUtility;
@@ -52,7 +56,7 @@ abstract class AbstractLinkBrowserController
     protected $thisScript = '';
 
     /**
-     * @var LinkHandlerInterface[]
+     * @var array<string,array>
      */
     protected $linkHandlers = [];
 
@@ -61,14 +65,14 @@ abstract class AbstractLinkBrowserController
      *
      * Comprised of url information and additional link parameters.
      *
-     * @var string[]
+     * @var array<string,mixed>
      */
     protected $currentLinkParts = [];
 
     /**
      * Link handler responsible for the current active link
      *
-     * @var LinkHandlerInterface $currentLinkHandler
+     * @var LinkHandlerInterface|null
      */
     protected $currentLinkHandler;
 
@@ -114,14 +118,24 @@ abstract class AbstractLinkBrowserController
      */
     protected $hookObjects = [];
 
-    /**
-     * Constructor
-     */
-    public function __construct()
-    {
-        $this->moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
-        $this->moduleTemplate->getDocHeaderComponent()->disable();
-        $this->moduleTemplate->getView()->setTemplate('LinkBrowser');
+    protected DependencyOrderingService $dependencyOrderingService;
+    protected PageRenderer $pageRenderer;
+    protected UriBuilder $uriBuilder;
+    protected LinkService $linkService;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
+
+    public function __construct(
+        DependencyOrderingService $dependencyOrderingService,
+        PageRenderer $pageRenderer,
+        UriBuilder $uriBuilder,
+        LinkService $linkService,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
+        $this->dependencyOrderingService = $dependencyOrderingService;
+        $this->pageRenderer = $pageRenderer;
+        $this->uriBuilder = $uriBuilder;
+        $this->linkService = $linkService;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
         $this->initHookObjects();
         $this->init();
     }
@@ -141,7 +155,7 @@ abstract class AbstractLinkBrowserController
      */
     protected function initHookObjects()
     {
-        $hooks = GeneralUtility::makeInstance(DependencyOrderingService::class)->orderByDependencies(
+        $hooks = $this->dependencyOrderingService->orderByDependencies(
             $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['LinkBrowser']['hooks'] ?? []
         );
         foreach ($hooks as $key => $hook) {
@@ -158,6 +172,17 @@ abstract class AbstractLinkBrowserController
      */
     public function mainAction(ServerRequestInterface $request): ResponseInterface
     {
+        $this->moduleTemplate = $this->moduleTemplateFactory->create($request);
+        $this->moduleTemplate->getDocHeaderComponent()->disable();
+        $view = $this->moduleTemplate->getView();
+        $view->setTemplate('LinkBrowser');
+        $view->getRequest()->setControllerExtensionName('recordlist');
+        $view->setTemplateRootPaths(['EXT:recordlist/Resources/Private/Templates/LinkBrowser/']);
+        $view->setPartialRootPaths(['EXT:recordlist/Resources/Private/Partials/LinkBrowser/']);
+        $view->setLayoutRootPaths(['EXT:backend/Resources/Private/Layouts/', 'EXT:recordlist/Resources/Private/Layouts/']);
+        $this->pageRenderer->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/locallang_misc.xlf');
+        $this->pageRenderer->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/locallang_core.xlf');
+
         $this->determineScriptUrl($request);
         $this->initVariables($request);
         $this->loadLinkHandlers();
@@ -165,10 +190,12 @@ abstract class AbstractLinkBrowserController
 
         $menuData = $this->buildMenuArray();
         $renderLinkAttributeFields = $this->renderLinkAttributeFields();
+        if (method_exists($this->displayedLinkHandler, 'setView')) {
+            $this->displayedLinkHandler->setView($view);
+        }
         $browserContent = $this->displayedLinkHandler->render($request);
 
         $this->initDocumentTemplate();
-        $view = $this->moduleTemplate->getView();
         $this->moduleTemplate->setTitle('Link Browser');
 
         if (!empty($this->currentLinkParts)) {
@@ -177,8 +204,14 @@ abstract class AbstractLinkBrowserController
 
         $view->assign('menuItems', $menuData);
         $view->assign('linkAttributes', $renderLinkAttributeFields);
-        $view->assign('content', $browserContent);
+        $view->assign('contentOnly', $request->getQueryParams()['contentOnly'] ?? false);
 
+        if ($request->getQueryParams()['contentOnly'] ?? false) {
+            return new HtmlResponse($view->render());
+        }
+        if ($browserContent) {
+            $view->assign('content', $browserContent);
+        }
         return new HtmlResponse($this->moduleTemplate->renderContent());
     }
 
@@ -192,11 +225,12 @@ abstract class AbstractLinkBrowserController
      */
     protected function determineScriptUrl(ServerRequestInterface $request)
     {
-        if ($routePath = $request->getQueryParams()['route']) {
-            $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-            $this->thisScript = (string)$uriBuilder->buildUriFromRoutePath($routePath);
+        if ($route = $request->getAttribute('route')) {
+            $this->thisScript = (string)$this->uriBuilder->buildUriFromRoute($route->getOption('_identifier'));
         } else {
-            $this->thisScript = GeneralUtility::getIndpEnv('SCRIPT_NAME');
+            /** @var NormalizedParams $normalizedParams */
+            $normalizedParams = $request->getAttribute('normalizedParams');
+            $this->thisScript = $normalizedParams->getScriptName();
         }
     }
 
@@ -277,7 +311,7 @@ abstract class AbstractLinkBrowserController
             return;
         }
 
-        $orderedHandlers = GeneralUtility::makeInstance(DependencyOrderingService::class)->orderByDependencies($this->linkHandlers, 'scanBefore', 'scanAfter');
+        $orderedHandlers = $this->dependencyOrderingService->orderByDependencies($this->linkHandlers, 'scanBefore', 'scanAfter');
 
         // find responsible handler for current link
         foreach ($orderedHandlers as $key => $configuration) {
@@ -355,21 +389,19 @@ abstract class AbstractLinkBrowserController
                 'url' => $this->thisScript . HttpUtility::buildQueryString($this->getUrlParameters(['act' => $identifier]), '&'),
                 'addParams' => $configuration['addParams'] ?? '',
                 'before' => $configuration['displayBefore'],
-                'after' => $configuration['displayAfter']
+                'after' => $configuration['displayAfter'],
             ];
         }
 
-        $menuDef = GeneralUtility::makeInstance(DependencyOrderingService::class)->orderByDependencies($menuDef);
+        $menuDef = $this->dependencyOrderingService->orderByDependencies($menuDef);
 
         // if there is no active tab
         if (!$this->displayedLinkHandler) {
             // empty the current link
             $this->currentLinkParts = [];
             $this->currentLinkHandler = null;
-            $this->currentLinkHandler = '';
             // select first tab
-            reset($menuDef);
-            $this->displayedLinkHandlerId = key($menuDef);
+            $this->displayedLinkHandlerId = (string)array_key_first($menuDef);
             $this->displayedLinkHandler = $this->linkHandlers[$this->displayedLinkHandlerId]['handlerInstance'];
             $menuDef[$this->displayedLinkHandlerId]['isActive'] = true;
         }
@@ -434,7 +466,7 @@ abstract class AbstractLinkBrowserController
 
         $content = '';
         foreach ($this->linkAttributeFields as $attribute) {
-            $content .= $fieldRenderingDefinitions[$attribute];
+            $content .= $fieldRenderingDefinitions[$attribute] ?? '';
         }
 
         // add update button if appropriate
@@ -456,15 +488,15 @@ abstract class AbstractLinkBrowserController
         $fieldRenderingDefinitions = [];
         $fieldRenderingDefinitions['target'] = '
             <!-- Selecting target for link: -->
-            <form action="" name="ltargetform" id="ltargetform" class="t3js-dummyform form-horizontal">
-                <div class="form-group form-group-sm" id="typo3-linkTarget">
-                    <label class="col-xs-4 control-label">' . htmlspecialchars($lang->getLL('target')) . '</label>
-                    <div class="col-xs-3">
+            <form action="" name="ltargetform" id="ltargetform" class="t3js-dummyform">
+                <div class="row mb-3" id="typo3-linkTarget">
+                    <label class="col-sm-3 col-form-label">' . htmlspecialchars($lang->getLL('target')) . '</label>
+                    <div class="col-sm-4">
                         <input type="text" name="ltarget" class="t3js-linkTarget form-control"
-                            value="' . htmlspecialchars($this->linkAttributeValues['target']) . '" />
+                            value="' . htmlspecialchars($this->linkAttributeValues['target'] ?? '') . '" />
                     </div>
-                    <div class="col-xs-5">
-                        <select name="ltarget_type" class="t3js-targetPreselect form-control">
+                    <div class="col-sm-5">
+                        <select name="ltarget_type" class="t3js-targetPreselect form-select">
                             <option value=""></option>
                             <option value="_top">' . htmlspecialchars($lang->getLL('top')) . '</option>
                             <option value="_blank">' . htmlspecialchars($lang->getLL('newWindow')) . '</option>
@@ -475,36 +507,36 @@ abstract class AbstractLinkBrowserController
 
         $fieldRenderingDefinitions['title'] = '
             <!-- Selecting title for link: -->
-            <form action="" name="ltitleform" id="ltitleform" class="t3js-dummyform form-horizontal">
-                <div class="form-group form-group-sm" id="typo3-linkTitle">
-                    <label class="col-xs-4 control-label">' . htmlspecialchars($lang->getLL('title')) . '</label>
-                    <div class="col-xs-8">
+            <form action="" name="ltitleform" id="ltitleform" class="t3js-dummyform">
+                <div class="row mb-3" id="typo3-linkTitle">
+                    <label class="col-sm-3 col-form-label">' . htmlspecialchars($lang->getLL('title')) . '</label>
+                    <div class="col-sm-9">
                         <input type="text" name="ltitle" class="form-control"
-                            value="' . htmlspecialchars($this->linkAttributeValues['title']) . '" />
+                            value="' . htmlspecialchars($this->linkAttributeValues['title'] ?? '') . '" />
                     </div>
                 </div>
             </form>';
 
         $fieldRenderingDefinitions['class'] = '
             <!-- Selecting class for link: -->
-            <form action="" name="lclassform" id="lclassform" class="t3js-dummyform form-horizontal">
-                <div class="form-group form-group-sm" id="typo3-linkClass">
-                    <label class="col-xs-4 control-label">' . htmlspecialchars($lang->getLL('class')) . '</label>
-                    <div class="col-xs-8">
+            <form action="" name="lclassform" id="lclassform" class="t3js-dummyform">
+                <div class="row mb-3" id="typo3-linkClass">
+                    <label class="col-sm-3 col-form-label">' . htmlspecialchars($lang->getLL('class')) . '</label>
+                    <div class="col-sm-9">
                         <input type="text" name="lclass" class="form-control"
-                            value="' . htmlspecialchars($this->linkAttributeValues['class']) . '" />
+                            value="' . htmlspecialchars($this->linkAttributeValues['class'] ?? '') . '" />
                     </div>
                 </div>
             </form>';
 
         $fieldRenderingDefinitions['params'] = '
             <!-- Selecting params for link: -->
-            <form action="" name="lparamsform" id="lparamsform" class="t3js-dummyform form-horizontal">
-                <div class="form-group form-group-sm" id="typo3-linkParams">
-                    <label class="col-xs-4 control-label">' . htmlspecialchars($lang->getLL('params')) . '</label>
-                    <div class="col-xs-8">
+            <form action="" name="lparamsform" id="lparamsform" class="t3js-dummyform">
+                <div class="row" id="typo3-linkParams">
+                    <label class="col-sm-3 col-form-label">' . htmlspecialchars($lang->getLL('params')) . '</label>
+                    <div class="col-sm-9">
                         <input type="text" name="lparams" class="form-control"
-                            value="' . htmlspecialchars($this->linkAttributeValues['params']) . '" />
+                            value="' . htmlspecialchars($this->linkAttributeValues['params'] ?? '') . '" />
                     </div>
                 </div>
             </form>';
@@ -513,11 +545,10 @@ abstract class AbstractLinkBrowserController
     }
 
     /**
-     * @param array $overrides
-     *
+     * @param array|null $overrides
      * @return array Array of parameters which have to be added to URLs
      */
-    public function getUrlParameters(array $overrides = null)
+    public function getUrlParameters(?array $overrides = null)
     {
         return [
             'act' => $overrides['act'] ?? $this->displayedLinkHandlerId,
@@ -532,25 +563,13 @@ abstract class AbstractLinkBrowserController
      */
     protected function getBodyTagAttributes()
     {
-        $parameters = [];
-        $parameters['uid'] = $this->parameters['uid'];
-        $parameters['pid'] = $this->parameters['pid'];
-        $parameters['itemName'] = $this->parameters['itemName'];
-        $parameters['formName'] = $this->parameters['formName'];
-        $parameters['params']['allowedExtensions'] = $this->parameters['params']['allowedExtensions'] ?? '';
-        $parameters['params']['blindLinkOptions'] = $this->parameters['params']['blindLinkOptions'] ?? '';
-        $parameters['params']['blindLinkFields'] = $this->parameters['params']['blindLinkFields'] ?? '';
-        $addPassOnParams = HttpUtility::buildQueryString(['P' => $parameters], '&');
-
         $attributes = $this->displayedLinkHandler->getBodyTagAttributes();
         return array_merge(
             $attributes,
             [
-                'data-this-script-url' => strpos($this->thisScript, '?') === false ? $this->thisScript . '?' : $this->thisScript . '&',
-                'data-url-parameters' => json_encode($this->getUrlParameters()),
-                'data-parameters' => json_encode($this->parameters),
-                'data-add-on-params' => $addPassOnParams,
-                'data-link-attribute-fields' => json_encode($this->linkAttributeFields)
+                'data-url-parameters' => json_encode($this->getUrlParameters()) ?: '',
+                'data-parameters' => json_encode($this->parameters) ?: '',
+                'data-link-attribute-fields' => json_encode($this->linkAttributeFields) ?: '',
             ]
         );
     }

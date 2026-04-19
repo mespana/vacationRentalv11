@@ -18,12 +18,12 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Seo\XmlSitemap;
 
 use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Core\Http\PropagateResponseException;
+use TYPO3\CMS\Core\TypoScript\TypoScriptService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
-use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
-use TYPO3\CMS\Extbase\Object\Exception;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
 use TYPO3\CMS\Fluid\View\StandaloneView;
+use TYPO3\CMS\Frontend\Controller\ErrorController;
 use TYPO3\CMS\Seo\XmlSitemap\Exception\InvalidConfigurationException;
 
 /**
@@ -42,30 +42,33 @@ class XmlSitemapRenderer
      */
     protected $view;
 
-    /**
-     * XmlSitemapRenderer constructor.
-     * @throws Exception
-     */
-    public function __construct()
+    protected TypoScriptService $typoScriptService;
+
+    public function __construct(TypoScriptService $typoScriptService)
     {
-        $this->configuration = $this->getConfiguration();
+        $this->typoScriptService = $typoScriptService;
+    }
+
+    protected function initialize(array $fullConfiguration)
+    {
+        $this->configuration = $this->typoScriptService->convertTypoScriptArrayToPlainArray($fullConfiguration['plugin.']['tx_seo.'] ?? []);
         $this->view = $this->getStandaloneView();
     }
 
     /**
      * @param string $_ unused, but needed as this is called via userfunc and passes a string as first parameter
      * @param array $typoScriptConfiguration TypoScript configuration specified in USER Content Object
+     * @param ServerRequestInterface $request
      * @return string
      * @throws InvalidConfigurationException
      */
-    public function render(string $_, array $typoScriptConfiguration): string
+    public function render(string $_, array $typoScriptConfiguration, ServerRequestInterface $request): string
     {
-        // Inject request from globals until request will be available to cObj
-        $request = $GLOBALS['TYPO3_REQUEST'];
+        $this->initialize($GLOBALS['TSFE']->tmpl->setup);
         $this->view->assign('type', $GLOBALS['TSFE']->type);
         $sitemapType = $typoScriptConfiguration['sitemapType'] ?? 'xmlSitemap';
         $this->view->assign('xslFile', $this->getXslFilePath($sitemapType));
-        if (!empty($sitemap = $request->getQueryParams()['sitemap'])) {
+        if (!empty($sitemap = ($request->getQueryParams()['sitemap'] ?? null))) {
             return $this->renderSitemap($request, $sitemap, $sitemapType);
         }
 
@@ -81,14 +84,16 @@ class XmlSitemapRenderer
     {
         $sitemaps = [];
         foreach ($this->configuration['config'][$sitemapType]['sitemaps'] ?? [] as $sitemap => $config) {
-            if (class_exists($config['provider']) &&
-                is_subclass_of($config['provider'], XmlSitemapDataProviderInterface::class)) {
+            if (!empty($config['provider']) && is_string($config['provider'])
+                && class_exists($config['provider'])
+                && is_subclass_of($config['provider'], XmlSitemapDataProviderInterface::class)
+            ) {
                 /** @var XmlSitemapDataProviderInterface $provider */
                 $provider = GeneralUtility::makeInstance(
                     $config['provider'],
                     $request,
                     $sitemap,
-                    (array)$config['config']
+                    (array)($config['config'] ?? [])
                 );
 
                 $pages = $provider->getNumberOfPages();
@@ -97,7 +102,7 @@ class XmlSitemapRenderer
                     $sitemaps[] = [
                         'key' => $sitemap,
                         'page' => $page,
-                        'lastMod' => $provider->getLastModified()
+                        'lastMod' => $provider->getLastModified(),
                     ];
                 }
             }
@@ -119,7 +124,7 @@ class XmlSitemapRenderer
      */
     protected function renderSitemap(ServerRequestInterface $request, string $sitemap, string $sitemapType): string
     {
-        if (!empty($sitemapConfig = $this->configuration['config'][$sitemapType]['sitemaps'][$sitemap])) {
+        if (!empty($sitemapConfig = $this->configuration['config'][$sitemapType]['sitemaps'][$sitemap] ?? null)) {
             if (class_exists($sitemapConfig['provider']) &&
                 is_subclass_of($sitemapConfig['provider'], XmlSitemapDataProviderInterface::class)) {
                 /** @var XmlSitemapDataProviderInterface $provider */
@@ -127,12 +132,12 @@ class XmlSitemapRenderer
                     $sitemapConfig['provider'],
                     $request,
                     $sitemap,
-                    (array)$sitemapConfig['config']
+                    (array)($sitemapConfig['config'] ?? [])
                 );
 
                 $items = $provider->getItems();
 
-                $template = $sitemapConfig['config']['template'] ?: 'Sitemap';
+                $template = ($sitemapConfig['config']['template'] ?? false) ?: 'Sitemap';
                 $this->view->setTemplate($template);
                 $this->view->assign('xslFile', $this->getXslFilePath($sitemapType, $sitemap));
                 $this->view->assign('items', $items);
@@ -143,12 +148,15 @@ class XmlSitemapRenderer
             throw new InvalidConfigurationException('No valid provider set for ' . $sitemap, 1535578522);
         }
 
-        throw new InvalidConfigurationException('No valid configuration found for sitemap ' . $sitemap, 1535578569);
+        throw new PropagateResponseException(
+            GeneralUtility::makeInstance(ErrorController::class)->pageNotFoundAction(
+                $request,
+                'No valid configuration found for sitemap ' . $sitemap
+            ),
+            1535578569
+        );
     }
 
-    /**
-     * @return StandaloneView
-     */
     protected function getStandaloneView(): StandaloneView
     {
         $view = GeneralUtility::makeInstance(StandaloneView::class);
@@ -165,27 +173,11 @@ class XmlSitemapRenderer
      * @param string|null $sitemap
      * @return string
      */
-    protected function getXslFilePath(string $sitemapType = null, string $sitemap = null): string
+    protected function getXslFilePath(?string $sitemapType = null, ?string $sitemap = null): string
     {
         $path = $this->configuration['config']['xslFile'] ?? 'EXT:seo/Resources/Public/CSS/Sitemap.xsl';
         $path = ($sitemapType !== null) ? ($this->configuration['config'][$sitemapType]['sitemaps']['xslFile'] ?? $path) : $path;
         $path = ($sitemapType !== null && $sitemap !== null) ? ($this->configuration['config'][$sitemapType]['sitemaps'][$sitemap]['config']['xslFile'] ?? $path) : $path;
         return PathUtility::getAbsoluteWebPath(GeneralUtility::getFileAbsFileName($path));
-    }
-
-    /**
-     * Get the whole typoscript array
-     * @return array
-     * @throws Exception
-     */
-    private function getConfiguration(): array
-    {
-        $configurationManager = GeneralUtility::makeInstance(ObjectManager::class)
-            ->get(ConfigurationManagerInterface::class);
-
-        return $configurationManager->getConfiguration(
-            ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK,
-            'seo'
-        );
     }
 }

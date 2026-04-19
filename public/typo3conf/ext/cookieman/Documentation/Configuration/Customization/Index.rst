@@ -83,28 +83,71 @@ These **HTML element attributes** control the functionality:
 
 <* data-cookieman-save>
 ^^^^^^^^^^^^^^^^^^^^^^^
+.. rst-class:: dl-parameters
 
-   Save and close
+Save and close
+   It is recommended to have that hidden on initial load and only show it when
+   the user has made a change.
 
+   The default themes show it when the user has clicked the "settings" collapsible.
+
+   Example:
+
+   .. code-block:: HTML
+
+      <button style="display: none"
+              data-cookieman-save>
+                  {f:translate(key: 'save')}
+      </button>
 
 <* data-cookieman-accept-all>
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. rst-class:: dl-parameters
 
-   Mark all checkboxes
+Mark all checkboxes
+   Example:
+
+   .. code-block:: HTML
+
+      <button data-cookieman-accept-all
+              data-cookieman-save>
+                  {f:translate(key: 'accept')}
+      </button>
 
 <* data-cookieman-accept-none>
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. rst-class:: dl-parameters
 
-   Uncheck all checkboxes (will just leave the groups with the options preselected=1, disabled=1 checked)
+Uncheck all checkboxes
+   (will just leave the groups with the options preselected=1, disabled=1 checked)
 
-They can appear multiple times and also together on the same element.
+   They can appear multiple times and also together on the same element.
 
-Example:
+   Example:
 
-.. code-block:: HTML
+   .. code-block:: HTML
 
-   <button class="btn btn-primary"
-           data-cookieman-accept-all
-           data-cookieman-save>
-               {f:translate(key: 'accept')}
-   </button>
+      <button data-cookieman-accept-none
+              data-cookieman-save>
+                  {f:translate(key: 'deny')}
+      </button>
+
+
+Global functionality with data-attributes
+=========================================
+
+<* data-cookieman-show>
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. rst-class:: dl-parameters
+
+Opens the cookieman dialog
+   It can be added to any HTML element. The element does not have to be there on
+   initial load (thus it should work with web components, VueJS, react, etc.).
+
+   Example:
+
+   .. code-block:: HTML
+
+      <button data-cookieman-show>
+        Adjust your cookie preferences
+      </button>

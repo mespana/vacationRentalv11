@@ -22,6 +22,7 @@ use TYPO3\CMS\Backend\Form\NodeFactory;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
@@ -111,20 +112,9 @@ class InlineRecordContainer extends AbstractContainer
 
         $resultArray['inlineData'] = $this->inlineData;
 
-        // If there is a selector field, normalize it:
-        if (!empty($inlineConfig['foreign_selector'])) {
-            $foreign_selector = $inlineConfig['foreign_selector'];
-            $valueToNormalize = $record[$foreign_selector];
-            if (is_array($record[$foreign_selector])) {
-                // @todo: this can be kicked again if always prepared rows are handled here
-                $valueToNormalize = implode(',', $record[$foreign_selector]);
-            }
-            $record[$foreign_selector] = $this->normalizeUid($valueToNormalize);
-        }
-
         // Get the current naming scheme for DOM name/id attributes:
-        $appendFormFieldNames = '[' . $foreignTable . '][' . $record['uid'] . ']';
-        $objectId = $domObjectId . '-' . $foreignTable . '-' . $record['uid'];
+        $appendFormFieldNames = '[' . $foreignTable . '][' . ($record['uid'] ?? 0) . ']';
+        $objectId = $domObjectId . '-' . $foreignTable . '-' . ($record['uid'] ?? 0);
         $classes = [];
         $html = '';
         $combinationHtml = '';
@@ -164,12 +154,12 @@ class InlineRecordContainer extends AbstractContainer
                 // Set additional field for processing for saving
                 $html .= '<input type="hidden" name="cmd' . htmlspecialchars($appendFormFieldNames)
                     . '[delete]" value="1" disabled="disabled" />';
-                if (!$data['isInlineChildExpanded'] && !empty($hiddenField)) {
+                if (!empty($hiddenField) && (!$data['isInlineChildExpanded'] || !in_array($hiddenField, $data['columnsToProcess'], true))) {
                     $checked = !empty($record[$hiddenField]) ? ' checked="checked"' : '';
-                    $html .= '<input type="checkbox" data-formengine-input-name="data'
+                    $html .= '<input type="checkbox" class="d-none" data-formengine-input-name="data'
                         . htmlspecialchars($appendFormFieldNames)
                         . '[' . htmlspecialchars($hiddenField) . ']" value="1"' . $checked . ' />';
-                    $html .= '<input type="input" name="data' . htmlspecialchars($appendFormFieldNames)
+                    $html .= '<input type="input" class="d-none" name="data' . htmlspecialchars($appendFormFieldNames)
                         . '[' . htmlspecialchars($hiddenField) . ']" value="' . htmlspecialchars($record[$hiddenField]) . '" />';
                 }
             }
@@ -178,9 +168,9 @@ class InlineRecordContainer extends AbstractContainer
         }
         $hiddenFieldHtml = implode(LF, $resultArray['additionalHiddenFields'] ?? []);
 
-        if ($inlineConfig['renderFieldsOnly']) {
+        if ($inlineConfig['renderFieldsOnly'] ?? false) {
             // Render "body" part only
-            $html .= $combinationHtml;
+            $html .= $hiddenFieldHtml . $combinationHtml;
         } else {
             // Render header row and content (if expanded)
             if ($data['isInlineDefaultLanguageRecordInLocalizedParentContext']) {
@@ -194,10 +184,17 @@ class InlineRecordContainer extends AbstractContainer
             }
 
             $originalUniqueValue = '';
-            if (isset($data['inlineData']['unique'][$domObjectId . '-' . $foreignTable]['used'][$record['uid']])) {
+            if (isset($record['uid'], $data['inlineData']['unique'][$domObjectId . '-' . $foreignTable]['used'][$record['uid']])) {
                 $uniqueValueValues = $data['inlineData']['unique'][$domObjectId . '-' . $foreignTable]['used'][$record['uid']];
                 // in case of site_language we don't have the full form engine options, so fallbacks need to be taken into account
-                $originalUniqueValue = ($uniqueValueValues['table'] ?? $foreignTable) . '_' . ($uniqueValueValues['uid'] ?? $uniqueValueValues);
+                $originalUniqueValue = ($uniqueValueValues['table'] ?? $foreignTable) . '_';
+                // @todo In what circumstance would $uniqueValueValues be an array that lacks a 'uid' key? Unclear, but
+                // it breaks the string concatenation. This is a hacky workaround for type safety only.
+                $uVV = ($uniqueValueValues['uid'] ?? $uniqueValueValues);
+                if (is_array($uVV)) {
+                    $uVV = implode(',', $uVV);
+                }
+                $originalUniqueValue .= $uVV;
             }
 
             // The hashed object id needs a non-numeric prefix, the value is used as ID selector in JavaScript
@@ -205,7 +202,7 @@ class InlineRecordContainer extends AbstractContainer
             $containerAttributes = [
                 'id' => $objectId . '_div',
                 'class' => 'form-irre-object panel panel-default panel-condensed ' . trim(implode(' ', $classes)),
-                'data-object-uid' => $record['uid'],
+                'data-object-uid' => $record['uid'] ?? 0,
                 'data-object-id' => $objectId,
                 'data-object-id-hash' => $hashedObjectId,
                 'data-object-parent-group' => $domObjectId . '-' . $foreignTable,
@@ -213,20 +210,20 @@ class InlineRecordContainer extends AbstractContainer
                 'data-topmost-parent-table' => $data['inlineTopMostParentTableName'],
                 'data-topmost-parent-uid' => $data['inlineTopMostParentUid'],
                 'data-table-unique-original-value' => $originalUniqueValue,
-                'data-placeholder-record' => $data['isInlineDefaultLanguageRecordInLocalizedParentContext'] ? '1' : '0'
+                'data-placeholder-record' => $data['isInlineDefaultLanguageRecordInLocalizedParentContext'] ? '1' : '0',
             ];
 
-            $ariaExpanded = $data['isInlineChildExpanded'] ? 'true' : 'false';
+            $ariaExpanded = ($data['isInlineChildExpanded'] ?? false) ? 'true' : 'false';
             $ariaControls = htmlspecialchars($objectId . '_fields', ENT_QUOTES | ENT_HTML5);
-            $data['ariaAttributesString'] = 'aria-expanded="' . $ariaExpanded . '" aria-controls="' . $ariaControls . '"';
+            $ariaAttributesString = 'aria-expanded="' . $ariaExpanded . '" aria-controls="' . $ariaControls . '"';
             $html = '
 				<div ' . GeneralUtility::implodeAttributes($containerAttributes, true) . '>
-					<div class="panel-heading" data-toggle="formengine-inline" id="' . htmlspecialchars($hashedObjectId, ENT_QUOTES | ENT_HTML5) . '_header" data-expandSingle="' . ($inlineConfig['appearance']['expandSingle'] ? 1 : 0) . '">
+					<div class="panel-heading" data-bs-toggle="formengine-inline" id="' . htmlspecialchars($hashedObjectId, ENT_QUOTES | ENT_HTML5) . '_header" data-expandSingle="' . (($inlineConfig['appearance']['expandSingle'] ?? false) ? 1 : 0) . '">
 						<div class="form-irre-header">
 							<div class="form-irre-header-cell form-irre-header-icon">
 								<span class="caret"></span>
 							</div>
-							' . $this->renderForeignRecordHeader($data) . '
+							' . $this->renderForeignRecordHeader($data, $ariaAttributesString) . '
 						</div>
 					</div>
 					<div class="panel-collapse" id="' . $ariaControls . '">' . $html . $hiddenFieldHtml . $combinationHtml . '</div>
@@ -329,9 +326,10 @@ class InlineRecordContainer extends AbstractContainer
      * Later on the command-icons are inserted here.
      *
      * @param array $data Current data
+     * @param string $ariaAttributesString HTML aria attributes for the collapse button
      * @return string The HTML code of the header
      */
-    protected function renderForeignRecordHeader(array $data)
+    protected function renderForeignRecordHeader(array $data, string $ariaAttributesString)
     {
         $languageService = $this->getLanguageService();
         $inlineConfig = $data['inlineParentConfig'];
@@ -339,7 +337,7 @@ class InlineRecordContainer extends AbstractContainer
         $rec = $data['databaseRow'];
         // Init:
         $domObjectId = $this->inlineStackProcessor->getCurrentStructureDomObjectIdPrefix($data['inlineFirstPid']);
-        $objectId = $domObjectId . '-' . $foreignTable . '-' . $rec['uid'];
+        $objectId = $domObjectId . '-' . $foreignTable . '-' . ($rec['uid'] ?? 0);
 
         $recordTitle = $data['recordTitle'];
         if (!empty($recordTitle)) {
@@ -351,6 +349,14 @@ class InlineRecordContainer extends AbstractContainer
             $recordTitle = '<em>[' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.no_title')) . ']</em>';
         }
 
+        // In case the record title is not generated by a formattedLabel_userFunc, which already
+        // contains custom markup, and we are in debug mode, add the inline record table name.
+        if (empty($data['processedTca']['ctrl']['formattedLabel_userFunc'])
+            && $this->getBackendUserAuthentication()->shallDisplayDebugInformation()
+        ) {
+            $recordTitle .= ' <code class="m-0">[' . htmlspecialchars($foreignTable) . ']</code>';
+        }
+
         $altText = BackendUtility::getRecordIconAltText($rec, $foreignTable);
 
         $iconImg = '<span title="' . $altText . '" id="' . htmlspecialchars($objectId) . '_icon">' . $this->iconFactory->getIconForRecord($foreignTable, $rec, Icon::SIZE_SMALL)->render() . '</span>';
@@ -359,9 +365,9 @@ class InlineRecordContainer extends AbstractContainer
         $thumbnail = false;
 
         // Renders a thumbnail for the header
-        if ($GLOBALS['TYPO3_CONF_VARS']['GFX']['thumbnails'] && !empty($inlineConfig['appearance']['headerThumbnail']['field'])) {
+        if (($GLOBALS['TYPO3_CONF_VARS']['GFX']['thumbnails'] ?? false) && !empty($inlineConfig['appearance']['headerThumbnail']['field'])) {
             $fieldValue = $rec[$inlineConfig['appearance']['headerThumbnail']['field']];
-            $fileUid = $fieldValue[0]['uid'];
+            $fileUid = $fieldValue[0]['uid'] ?? null;
 
             if (!empty($fileUid)) {
                 try {
@@ -374,7 +380,7 @@ class InlineRecordContainer extends AbstractContainer
                         . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:warning.file_missing'))
                         . '</span>&nbsp;' . htmlspecialchars($fileObject->getName()) . '<br />';
                 } elseif ($fileObject) {
-                    $imageSetup = $inlineConfig['appearance']['headerThumbnail'];
+                    $imageSetup = $inlineConfig['appearance']['headerThumbnail'] ?? [];
                     unset($imageSetup['field']);
                     $cropVariantCollection = CropVariantCollection::create($rec['crop'] ?? '');
                     if (!$cropVariantCollection->getCropArea()->isEmpty()) {
@@ -382,12 +388,12 @@ class InlineRecordContainer extends AbstractContainer
                     }
                     $imageSetup = array_merge(['maxWidth' => '145', 'maxHeight' => '45'], $imageSetup);
 
-                    if ($GLOBALS['TYPO3_CONF_VARS']['GFX']['thumbnails'] && $fileObject->isImage()) {
+                    if (($GLOBALS['TYPO3_CONF_VARS']['GFX']['thumbnails'] ?? false) && ($fileObject->isImage() || $fileObject->isMediaFile())) {
                         $processedImage = $fileObject->process(ProcessedFile::CONTEXT_IMAGECROPSCALEMASK, $imageSetup);
                         // Only use a thumbnail if the processing process was successful by checking if image width is set
                         if ($processedImage->getProperty('width')) {
-                            $imageUrl = $processedImage->getPublicUrl(true);
-                            $thumbnail = '<img src="' . $imageUrl . '" ' .
+                            $imageUrl = $processedImage->getPublicUrl() ?? '';
+                            $thumbnail = '<img src="' . htmlspecialchars($imageUrl) . '" ' .
                                 'width="' . $processedImage->getProperty('width') . '" ' .
                                 'height="' . $processedImage->getProperty('height') . '" ' .
                                 'alt="' . htmlspecialchars($altText) . '" ' .
@@ -405,7 +411,7 @@ class InlineRecordContainer extends AbstractContainer
         } else {
             $mediaContainer = '<div class="form-irre-header-icon" id="' . $objectId . '_iconcontainer">' . $iconImg . '</div>';
         }
-        $header = '<button class="form-irre-header-cell form-irre-header-button" ' . $data['ariaAttributesString'] . '>' .
+        $header = '<button class="form-irre-header-cell form-irre-header-button" ' . $ariaAttributesString . '>' .
             $mediaContainer .
             '<div class="form-irre-header-body">' . $label . '</div>' .
             '</button>' .
@@ -425,6 +431,10 @@ class InlineRecordContainer extends AbstractContainer
     protected function renderForeignRecordHeaderControl(array $data)
     {
         $rec = $data['databaseRow'];
+        $rec += [
+            'uid' => 0,
+            'table_local' => '',
+        ];
         $inlineConfig = $data['inlineParentConfig'];
         $foreignTable = $inlineConfig['foreign_table'];
         $languageService = $this->getLanguageService();
@@ -449,16 +459,18 @@ class InlineRecordContainer extends AbstractContainer
         $tcaTableCols = $GLOBALS['TCA'][$foreignTable]['columns'];
         $isPagesTable = $foreignTable === 'pages';
         $isSysFileReferenceTable = $foreignTable === 'sys_file_reference';
-        $enableManualSorting = $tcaTableCtrl['sortby'] || $inlineConfig['MM'] || !$data['isOnSymmetricSide']
-            && $inlineConfig['foreign_sortby'] || $data['isOnSymmetricSide'] && $inlineConfig['symmetric_sortby'];
-        $calcPerms = $backendUser->calcPerms(BackendUtility::readPageAccess((int)($data['parentPageRow']['uid'] ?? 0), $backendUser->getPagePermsClause(Permission::PAGE_SHOW)));
+        $enableManualSorting = ($tcaTableCtrl['sortby'] ?? false)
+            || ($inlineConfig['MM'] ?? false)
+            || (!($data['isOnSymmetricSide'] ?? false) && ($inlineConfig['foreign_sortby'] ?? false))
+            || (($data['isOnSymmetricSide'] ?? false) && ($inlineConfig['symmetric_sortby'] ?? false));
+        $calcPerms = new Permission($backendUser->calcPerms(BackendUtility::readPageAccess((int)($data['parentPageRow']['uid'] ?? 0), $backendUser->getPagePermsClause(Permission::PAGE_SHOW))));
         // If the listed table is 'pages' we have to request the permission settings for each page:
-        $localCalcPerms = false;
+        $localCalcPerms = new Permission(Permission::NOTHING);
         if ($isPagesTable) {
-            $localCalcPerms = $backendUser->calcPerms(BackendUtility::getRecord('pages', $rec['uid']));
+            $localCalcPerms = new Permission($backendUser->calcPerms(BackendUtility::getRecord('pages', $rec['uid'])));
         }
         // This expresses the edit permissions for this particular element:
-        $permsEdit = $isPagesTable && $localCalcPerms & Permission::PAGE_EDIT || !$isPagesTable && $calcPerms & Permission::CONTENT_EDIT;
+        $permsEdit = ($isPagesTable && $localCalcPerms->editPagePermissionIsGranted()) || (!$isPagesTable && $calcPerms->editContentPermissionIsGranted());
         // Controls: Defines which controls should be shown
         $enabledControls = $inlineConfig['appearance']['enabledControls'];
         // Hook: Can disable/enable single controls for specific child records:
@@ -474,7 +486,7 @@ class InlineRecordContainer extends AbstractContainer
         // "Info": (All records)
         // @todo: hardcoded sys_file!
         if ($rec['table_local'] === 'sys_file') {
-            $uid = $rec['uid_local'][0]['uid'];
+            $uid = $rec['uid_local'][0]['uid'] ?? 0;
             $table = '_FILE';
         } else {
             $uid = $rec['uid'];
@@ -483,7 +495,7 @@ class InlineRecordContainer extends AbstractContainer
         if ($enabledControls['info']) {
             if ($isNewItem) {
                 $cells['info'] = '<span class="btn btn-default disabled">' . $this->iconFactory->getIcon('empty-empty', Icon::SIZE_SMALL)->render() . '</span>';
-            } else {
+            } elseif ($uid > 0) {
                 $cells['info'] = '
 				<button type="button" class="btn btn-default" data-action="infowindow" data-info-table="' . htmlspecialchars($table) . '" data-info-uid="' . htmlspecialchars($uid) . '" title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:showInfo')) . '">
 					' . $this->iconFactory->getIcon('actions-document-info', Icon::SIZE_SMALL)->render() . '
@@ -491,12 +503,12 @@ class InlineRecordContainer extends AbstractContainer
             }
         }
         // If the table is NOT a read-only table, then show these links:
-        if (!$isParentReadOnly && !$tcaTableCtrl['readOnly'] && !$data['isInlineDefaultLanguageRecordInLocalizedParentContext']) {
+        if (!$isParentReadOnly && !($tcaTableCtrl['readOnly'] ?? false) && !($data['isInlineDefaultLanguageRecordInLocalizedParentContext'] ?? false)) {
             // "New record after" link (ONLY if the records in the table are sorted by a "sortby"-row or if default values can depend on previous record):
-            if ($enabledControls['new'] && ($enableManualSorting || $tcaTableCtrl['useColumnsForDefaultValues'])) {
-                if (!$isPagesTable && $calcPerms & Permission::CONTENT_EDIT || $isPagesTable && $calcPerms & Permission::PAGE_NEW) {
+            if (($enabledControls['new'] ?? false) && ($enableManualSorting || ($tcaTableCtrl['useColumnsForDefaultValues'] ?? false))) {
+                if ((!$isPagesTable && $calcPerms->editContentPermissionIsGranted()) || ($isPagesTable && $calcPerms->createPagePermissionIsGranted())) {
                     $style = '';
-                    if ($inlineConfig['inline']['inlineNewButtonStyle']) {
+                    if ($inlineConfig['inline']['inlineNewButtonStyle'] ?? false) {
                         $style = ' style="' . $inlineConfig['inline']['inlineNewButtonStyle'] . '"';
                     }
                     $cells['new'] = '
@@ -532,11 +544,15 @@ class InlineRecordContainer extends AbstractContainer
                     </button>';
             }
             // "Edit" link:
-            if (($rec['table_local'] === 'sys_file') && !$isNewItem && $backendUser->check('tables_modify', 'sys_file_metadata')) {
-                $sys_language_uid = 0;
-                if (!empty($rec['sys_language_uid'])) {
-                    $sys_language_uid = $rec['sys_language_uid'][0];
-                }
+            if (($rec['table_local'] === 'sys_file')
+                && ($uid > 0)
+                && !$isNewItem
+                && ($languageField = ($GLOBALS['TCA']['sys_file_metadata']['ctrl']['languageField'] ?? false))
+                && $backendUser->check('tables_modify', 'sys_file_metadata')
+            ) {
+                $languageId = (int)(is_array($rec[$languageField] ?? null)
+                    ? ($rec[$languageField][0] ?? 0)
+                    : ($rec[$languageField] ?? 0));
                 $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
                     ->getQueryBuilderForTable('sys_file_metadata');
                 $recordInDatabase = $queryBuilder
@@ -545,21 +561,21 @@ class InlineRecordContainer extends AbstractContainer
                     ->where(
                         $queryBuilder->expr()->eq(
                             'file',
-                            $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                         ),
                         $queryBuilder->expr()->eq(
-                            'sys_language_uid',
-                            $queryBuilder->createNamedParameter($sys_language_uid, \PDO::PARAM_INT)
+                            $languageField,
+                            $queryBuilder->createNamedParameter($languageId, Connection::PARAM_INT)
                         )
                     )
                     ->setMaxResults(1)
-                    ->execute()
-                    ->fetch();
+                    ->executeQuery()
+                    ->fetchAssociative();
                 if (!empty($recordInDatabase)) {
                     $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
                     $url = (string)$uriBuilder->buildUriFromRoute('record_edit', [
                         'edit[sys_file_metadata][' . (int)$recordInDatabase['uid'] . ']' => 'edit',
-                        'returnUrl' => $this->data['returnUrl']
+                        'returnUrl' => $this->data['returnUrl'],
                     ]);
                     $title = $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.editMetadata');
                     $cells['edit'] = '
@@ -569,9 +585,9 @@ class InlineRecordContainer extends AbstractContainer
                 }
             }
             // "Delete" link:
-            if ($enabledControls['delete'] && ($isPagesTable && $localCalcPerms & Permission::PAGE_DELETE
-                    || !$isPagesTable && $calcPerms & Permission::CONTENT_EDIT
-                    || $isSysFileReferenceTable && $calcPerms & Permission::PAGE_EDIT)
+            if ($enabledControls['delete'] && (($isPagesTable && $localCalcPerms->deletePagePermissionIsGranted())
+                    || (!$isPagesTable && $calcPerms->editContentPermissionIsGranted())
+                    || ($isSysFileReferenceTable && $calcPerms->editPagePermissionIsGranted()))
             ) {
                 $title = htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:delete'));
                 $icon = $this->iconFactory->getIcon('actions-edit-delete', Icon::SIZE_SMALL)->render();
@@ -579,8 +595,13 @@ class InlineRecordContainer extends AbstractContainer
             }
 
             // "Hide/Unhide" links:
-            $hiddenField = $tcaTableCtrl['enablecolumns']['disabled'];
-            if ($enabledControls['hide'] && $permsEdit && $hiddenField && $tcaTableCols[$hiddenField] && (!$tcaTableCols[$hiddenField]['exclude'] || $backendUser->check('non_exclude_fields', $foreignTable . ':' . $hiddenField))) {
+            $hiddenField = $tcaTableCtrl['enablecolumns']['disabled'] ?? '';
+            if (($enabledControls['hide'] ?? false)
+                && $permsEdit
+                && $hiddenField
+                && ($tcaTableCols[$hiddenField] ?? false)
+                && (!($tcaTableCols[$hiddenField]['exclude'] ?? false) || $backendUser->check('non_exclude_fields', $foreignTable . ':' . $hiddenField))
+            ) {
                 if ($rec[$hiddenField]) {
                     $title = htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:unHide' . ($isPagesTable ? 'Page' : '')));
                     $cells['hide'] = '
@@ -596,14 +617,14 @@ class InlineRecordContainer extends AbstractContainer
                 }
             }
             // Drag&Drop Sorting: Sortable handler for script.aculo.us
-            if ($enabledControls['dragdrop'] && $permsEdit && $enableManualSorting && $inlineConfig['appearance']['useSortable']) {
+            if (($enabledControls['dragdrop'] ?? false) && $permsEdit && $enableManualSorting && ($inlineConfig['appearance']['useSortable'] ?? false)) {
                 $cells['dragdrop'] = '
                     <span class="btn btn-default sortableHandle" data-id="' . htmlspecialchars($rec['uid']) . '" title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.move')) . '">
                         ' . $this->iconFactory->getIcon('actions-move-move', Icon::SIZE_SMALL)->render() . '
                     </span>';
             }
-        } elseif ($data['isInlineDefaultLanguageRecordInLocalizedParentContext'] && $isParentExisting) {
-            if ($enabledControls['localize'] && $data['isInlineDefaultLanguageRecordInLocalizedParentContext']) {
+        } elseif (($data['isInlineDefaultLanguageRecordInLocalizedParentContext'] ?? false) && $isParentExisting) {
+            if (($enabledControls['localize'] ?? false) && ($data['isInlineDefaultLanguageRecordInLocalizedParentContext'] ?? false)) {
                 $cells['localize'] = '
                     <button type="button" class="btn btn-default t3js-synchronizelocalize-button" data-type="' . htmlspecialchars($rec['uid']) . '" title="' . htmlspecialchars($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_misc.xlf:localize')) . '">
                         ' . $this->iconFactory->getIcon('actions-document-localize', Icon::SIZE_SMALL)->render() . '
@@ -613,8 +634,8 @@ class InlineRecordContainer extends AbstractContainer
         // If the record is edit-locked by another user, we will show a little warning sign:
         if ($lockInfo = BackendUtility::isRecordLocked($foreignTable, $rec['uid'])) {
             $cells['locked'] = '
-				<button type="button" class="btn btn-default" data-toggle="tooltip" data-title="' . htmlspecialchars($lockInfo['msg']) . '">
-					<span title="' . htmlspecialchars($lockInfo['msg']) . '">' . $this->iconFactory->getIcon('warning-in-use', Icon::SIZE_SMALL)->render() . '</span>
+				<button type="button" class="btn btn-default" data-bs-toggle="tooltip" title="' . htmlspecialchars($lockInfo['msg']) . '">
+					' . $this->iconFactory->getIcon('warning-in-use', Icon::SIZE_SMALL)->render() . '
 				</button>';
         }
         // Hook: Post-processing of single controls for specific child records:
@@ -639,18 +660,6 @@ class InlineRecordContainer extends AbstractContainer
             $out .= ' <div class="btn-group btn-group-sm" role="group">' . implode('', $cells) . '</div>';
         }
         return $out;
-    }
-
-    /**
-     * Normalize a relation "uid" published by transferData, like "1|Company%201"
-     *
-     * @param string $string A transferData reference string, containing the uid
-     * @return string The normalized uid
-     */
-    protected function normalizeUid($string)
-    {
-        $parts = explode('|', $string);
-        return $parts[0];
     }
 
     /**

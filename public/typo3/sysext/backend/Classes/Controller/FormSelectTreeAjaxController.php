@@ -72,7 +72,7 @@ class FormSelectTreeAjaxController
         $flexSectionContainerPreparation = [];
         if ($processedTca['columns'][$fieldName]['config']['type'] === 'flex') {
             if (!empty($request->getQueryParams()['dataStructureIdentifier'])) {
-                $dataStructureIdentifier = json_encode($request->getQueryParams()['dataStructureIdentifier']);
+                $dataStructureIdentifier = $request->getQueryParams()['dataStructureIdentifier'];
             }
             $flexFormSheetName = $request->getQueryParams()['flexFormSheetName'];
             $flexFormFieldName = $request->getQueryParams()['flexFormFieldName'];
@@ -136,7 +136,7 @@ class FormSelectTreeAjaxController
                                                     $flexFormContainerFieldName => $dataStructure['sheets'][$flexFormSheetName]['ROOT']
                                                         ['el'][$flexFormFieldName]
                                                         ['el'][$flexFormContainerName]
-                                                        ['el'][$flexFormContainerFieldName]
+                                                        ['el'][$flexFormContainerFieldName],
                                                 ],
                                             ],
                                         ],
@@ -162,6 +162,12 @@ class FormSelectTreeAjaxController
             'selectTreeCompileItems' => true,
             'flexSectionContainerPreparation' => $flexSectionContainerPreparation,
         ];
+        if (!empty($request->getQueryParams()['overrideValues'])) {
+            $formDataCompilerInput['overrideValues'] = json_decode($request->getQueryParams()['overrideValues'], true);
+        }
+        if (!empty($request->getQueryParams()['defaultValues'])) {
+            $formDataCompilerInput['defaultValues'] = json_decode($request->getQueryParams()['defaultValues'], true);
+        }
         $formData = $formDataCompiler->compile($formDataCompilerInput);
 
         if ($formData['processedTca']['columns'][$fieldName]['config']['type'] === 'flex') {
@@ -179,6 +185,6 @@ class FormSelectTreeAjaxController
         } else {
             $treeData = $formData['processedTca']['columns'][$fieldName]['config']['items'];
         }
-        return (new JsonResponse())->setPayload($treeData ?? []);
+        return new JsonResponse($treeData ?? []);
     }
 }

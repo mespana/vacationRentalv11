@@ -17,6 +17,7 @@ namespace TYPO3\CMS\Backend\Configuration;
 
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
@@ -29,21 +30,19 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 /**
  * Contains translation tools
  *
+ * @phpstan-type LanguageRef -1|0|positive-int
  * @internal The whole class is subject to be removed, fetch all language info from the current site object.
  */
 class TranslationConfigurationProvider
 {
-    /**
-     * @var array
-     */
-    protected $systemLanguageCache = [];
+    protected array $systemLanguageCache = [];
 
     /**
      * Returns array of languages given for a specific site (or "nullSite" if on page=0)
      * The property flagIcon returns a string <flags-xx>.
      *
      * @param int $pageId Page id (used to get TSconfig configuration setting flag and label for default language)
-     * @return array Array with languages (uid, title, ISOcode, flagIcon)
+     * @return array<LanguageRef, array{uid: int, title: string, ISOcode: string, flagIcon: string}> Array with languages
      */
     public function getSystemLanguages($pageId = 0)
     {
@@ -112,11 +111,11 @@ class TranslationConfigurationProvider
      * @param string $table Table name
      * @param int $uid Record uid
      * @param int $languageUid Language uid. If 0, then all languages are selected.
-     * @param array $row The record to be translated
-     * @param string $selFieldList Select fields for the query which fetches the translations of the current record
+     * @param array|null $row The record to be translated
+     * @param array|string $selFieldList Select fields for the query which fetches the translations of the current record
      * @return mixed Array with information or error message as a string.
      */
-    public function translationInfo($table, $uid, $languageUid = 0, array $row = null, $selFieldList = '')
+    public function translationInfo($table, $uid, $languageUid = 0, ?array $row = null, $selFieldList = '')
     {
         if (!$GLOBALS['TCA'][$table] || !$uid) {
             return 'No table "' . $table . '" or no UID value';
@@ -137,8 +136,14 @@ class TranslationConfigurationProvider
             return 'Record "' . $table . '_' . $uid . '" seems to be a translation already (has a relation to record "' . $row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] . '")';
         }
         // Look for translations of this record, index by language field value:
-        if (!$selFieldList) {
-            $selFieldList = 'uid,' . $GLOBALS['TCA'][$table]['ctrl']['languageField'];
+        if (!empty($selFieldList)) {
+            if (is_array($selFieldList)) {
+                $selectFields = $selFieldList;
+            } else {
+                $selectFields = GeneralUtility::trimExplode(',', $selFieldList);
+            }
+        } else {
+            $selectFields = ['uid', $GLOBALS['TCA'][$table]['ctrl']['languageField']];
         }
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
         $queryBuilder->getRestrictions()
@@ -146,18 +151,18 @@ class TranslationConfigurationProvider
             ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
             ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->getBackendUserAuthentication()->workspace));
         $queryBuilder
-            ->select(...GeneralUtility::trimExplode(',', $selFieldList))
+            ->select(...$selectFields)
             ->from($table)
             ->where(
                 $queryBuilder->expr()->eq(
                     $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
-                    $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     'pid',
                     $queryBuilder->createNamedParameter(
                         $row['pid'],
-                        \PDO::PARAM_INT
+                        Connection::PARAM_INT
                     )
                 )
             );
@@ -165,7 +170,7 @@ class TranslationConfigurationProvider
             $queryBuilder->andWhere(
                 $queryBuilder->expr()->gt(
                     $GLOBALS['TCA'][$table]['ctrl']['languageField'],
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                 )
             );
         } else {
@@ -173,13 +178,13 @@ class TranslationConfigurationProvider
                 ->andWhere(
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA'][$table]['ctrl']['languageField'],
-                        $queryBuilder->createNamedParameter($languageUid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($languageUid, Connection::PARAM_INT)
                     )
                 );
         }
         $translationRecords = $queryBuilder
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         $translations = [];
         $translationsErrors = [];
@@ -193,10 +198,10 @@ class TranslationConfigurationProvider
         return [
             'table' => $table,
             'uid' => $uid,
-            'CType' => $row['CType'],
-            'sys_language_uid' => $row[$GLOBALS['TCA'][$table]['ctrl']['languageField']],
+            'CType' => $row['CType'] ?? '',
+            'sys_language_uid' => $row[$GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? null] ?? null,
             'translations' => $translations,
-            'excessive_translations' => $translationsErrors
+            'excessive_translations' => $translationsErrors,
         ];
     }
 

@@ -16,8 +16,8 @@
 namespace TYPO3\CMS\Backend\Form\Utility;
 
 use TYPO3\CMS\Backend\Utility\BackendUtility;
-use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Cache\CacheManager;
+use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
@@ -47,10 +47,11 @@ class FormEngineUtility
         'input' => ['size', 'max', 'readOnly'],
         'text' => ['cols', 'rows', 'wrap', 'max', 'readOnly'],
         'check' => ['cols', 'readOnly'],
-        'select' => ['size', 'autoSizeMax', 'maxitems', 'minitems', 'readOnly', 'treeConfig'],
+        'select' => ['size', 'autoSizeMax', 'maxitems', 'minitems', 'readOnly', 'treeConfig', 'fileFolderConfig'],
+        'category' => ['size', 'maxitems', 'minitems', 'readOnly', 'treeConfig'],
         'group' => ['size', 'autoSizeMax', 'max_size', 'maxitems', 'minitems', 'readOnly'],
         'inline' => ['appearance', 'behaviour', 'foreign_label', 'foreign_selector', 'foreign_unique', 'maxitems', 'minitems', 'size', 'autoSizeMax', 'symmetric_label', 'readOnly'],
-        'imageManipulation' => ['ratios', 'cropVariants']
+        'imageManipulation' => ['ratios', 'cropVariants'],
     ];
 
     /**
@@ -122,8 +123,12 @@ class FormEngineUtility
     public static function getIconHtml($icon, $alt = '', $title = '')
     {
         $icon = (string)$icon;
-        $absoluteFilePath = GeneralUtility::getFileAbsFileName($icon);
-        if (!empty($absoluteFilePath) && is_file($absoluteFilePath)) {
+        if (PathUtility::isAbsolutePath($icon)) {
+            $absoluteFilePath = $icon;
+        } else {
+            $absoluteFilePath = GeneralUtility::getFileAbsFileName($icon);
+        }
+        if (!empty($absoluteFilePath) && (is_file($absoluteFilePath)) || is_file(Environment::getPublicPath() . $absoluteFilePath)) {
             return '<img'
                 . ' loading="lazy" '
                 . ' src="' . htmlspecialchars(PathUtility::getAbsoluteWebPath($absoluteFilePath)) . '"'
@@ -136,89 +141,5 @@ class FormEngineUtility
         return '<span title="' . htmlspecialchars($title) . '">'
             . $iconFactory->getIcon($icon, Icon::SIZE_SMALL)->render()
             . '</span>';
-    }
-
-    /**
-     * Update expanded/collapsed states on new inline records if any.
-     *
-     * @param array $uc The uc array to be processed and saved (by reference)
-     * @param \TYPO3\CMS\Core\DataHandling\DataHandler $tce Instance of FormEngine that saved data before
-     * @internal
-     */
-    public static function updateInlineView(&$uc, $tce)
-    {
-        $backendUser = static::getBackendUserAuthentication();
-        if (isset($uc['inlineView']) && is_array($uc['inlineView'])) {
-            $inlineView = (array)json_decode($backendUser->uc['inlineView'], true);
-            foreach ($uc['inlineView'] as $topTable => $topRecords) {
-                foreach ($topRecords as $topUid => $childElements) {
-                    foreach ($childElements as $childTable => $childRecords) {
-                        $uids = array_keys($tce->substNEWwithIDs_table, $childTable);
-                        if (!empty($uids)) {
-                            $newExpandedChildren = [];
-                            foreach ($childRecords as $childUid => $state) {
-                                if ($state && in_array($childUid, $uids)) {
-                                    $newChildUid = $tce->substNEWwithIDs[$childUid];
-                                    $newExpandedChildren[] = $newChildUid;
-                                }
-                            }
-                            // Add new expanded child records to UC (if any):
-                            if (!empty($newExpandedChildren)) {
-                                $inlineViewCurrent = &$inlineView[$topTable][$topUid][$childTable];
-                                if (is_array($inlineViewCurrent)) {
-                                    $inlineViewCurrent = array_unique(array_merge($inlineViewCurrent, $newExpandedChildren));
-                                } else {
-                                    $inlineViewCurrent = $newExpandedChildren;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            $backendUser->uc['inlineView'] = json_encode($inlineView);
-            $backendUser->writeUC();
-        }
-    }
-
-    /**
-     * Compatibility layer for methods not in FormEngine scope.
-     *
-     * databaseRow was a flat array with single elements in select and group fields as comma separated list.
-     * With new data handling in FormEngine, this is now an array of element values. There are however "old"
-     * methods that still expect the flat array.
-     * This method implodes the array again to fake the old behavior of a database row before it is given
-     * to those methods.
-     *
-     * @param array $row Incoming array
-     * @return array Flat array
-     * @internal
-     */
-    public static function databaseRowCompatibility(array $row)
-    {
-        $newRow = [];
-        foreach ($row as $fieldName => $fieldValue) {
-            if (!is_array($fieldValue)) {
-                $newRow[$fieldName] = $fieldValue;
-            } else {
-                $newElementValue = [];
-                foreach ($fieldValue as $itemNumber => $itemValue) {
-                    if (is_array($itemValue) && array_key_exists(1, $itemValue)) {
-                        $newElementValue[] = $itemValue[1];
-                    } else {
-                        $newElementValue[] = $itemValue;
-                    }
-                }
-                $newRow[$fieldName] = implode(',', $newElementValue);
-            }
-        }
-        return $newRow;
-    }
-
-    /**
-     * @return BackendUserAuthentication
-     */
-    protected static function getBackendUserAuthentication()
-    {
-        return $GLOBALS['BE_USER'];
     }
 }

@@ -68,7 +68,7 @@ class VideoTagRenderer implements FileRendererInterface
      */
     public function render(FileInterface $file, $width, $height, array $options = [], $usedPathsRelativeToCurrentScript = false)
     {
-
+        // TODO deprecate $usedPathsRelativeToCurrentScript here as well
         // If autoplay isn't set manually check if $file is a FileReference take autoplay from there
         if (!isset($options['autoplay']) && $file instanceof FileReference) {
             $autoplay = $file->getProperty('autoplay');
@@ -82,7 +82,7 @@ class VideoTagRenderer implements FileRendererInterface
             $attributes[] = GeneralUtility::implodeAttributes($options['additionalAttributes'], true, true);
         }
         if (isset($options['data']) && is_array($options['data'])) {
-            array_walk($options['data'], function (&$value, $key) {
+            array_walk($options['data'], static function (&$value, $key) {
                 $value = 'data-' . htmlspecialchars($key) . '="' . htmlspecialchars($value) . '"';
             });
             $attributes[] = implode(' ', $options['data']);
@@ -98,6 +98,8 @@ class VideoTagRenderer implements FileRendererInterface
         }
         if (!empty($options['autoplay'])) {
             $attributes[] = 'autoplay';
+            // If autoplay is enabled, enforce muted, see https://developer.chrome.com/blog/autoplay/
+            $attributes[] = 'muted';
         }
         if (!empty($options['muted'])) {
             $attributes[] = 'muted';
@@ -125,7 +127,7 @@ class VideoTagRenderer implements FileRendererInterface
         return sprintf(
             '<video%s><source src="%s" type="%s"></video>',
             empty($attributes) ? '' : ' ' . implode(' ', $attributes),
-            htmlspecialchars((string)$file->getPublicUrl($usedPathsRelativeToCurrentScript)),
+            htmlspecialchars((string)$file->getPublicUrl()),
             $file->getMimeType()
         );
     }

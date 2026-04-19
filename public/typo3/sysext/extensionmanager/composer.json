@@ -20,14 +20,14 @@
 	},
 	"require": {
 		"ext-libxml": "*",
-		"typo3/cms-core": "10.4.23"
+		"typo3/cms-core": "11.5.41"
 	},
 	"conflict": {
 		"typo3/cms": "*"
 	},
 	"extra": {
 		"branch-alias": {
-			"dev-master": "10.4.x-dev"
+			"dev-master": "11.5.x-dev"
 		},
 		"typo3/cms": {
 			"Package": {
@@ -41,11 +41,6 @@
 	"autoload": {
 		"psr-4": {
 			"TYPO3\\CMS\\Extensionmanager\\": "Classes/"
-		}
-	},
-	"autoload-dev": {
-		"psr-4": {
-			"TYPO3\\CMS\\Extensionmanager\\Tests\\": "Tests/"
 		}
 	}
 }

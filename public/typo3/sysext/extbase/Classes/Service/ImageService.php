@@ -17,6 +17,8 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Extbase\Service;
 
+use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\LinkHandling\LinkService;
 use TYPO3\CMS\Core\Page\AssetCollector;
 use TYPO3\CMS\Core\Resource\File;
@@ -39,20 +41,13 @@ class ImageService implements SingletonInterface
     protected $resourceFactory;
 
     /**
-     * @var EnvironmentService
-     */
-    protected $environmentService;
-
-    /**
      * ImageService constructor.
      *
-     * @param EnvironmentService|null $environmentService
-     * @param ResourceFactory|null $resourceFactory
+     * @param ResourceFactory $resourceFactory
      */
-    public function __construct(EnvironmentService $environmentService = null, ResourceFactory $resourceFactory = null)
+    public function __construct(ResourceFactory $resourceFactory)
     {
-        $this->environmentService = $environmentService ?? GeneralUtility::makeInstance(EnvironmentService::class);
-        $this->resourceFactory = $resourceFactory ?? GeneralUtility::makeInstance(ResourceFactory::class);
+        $this->resourceFactory = $resourceFactory;
     }
 
     /**
@@ -90,30 +85,11 @@ class ImageService implements SingletonInterface
     public function getImageUri(FileInterface $image, bool $absolute = false): string
     {
         $imageUrl = $image->getPublicUrl();
-        if ($imageUrl === null) {
-            // Image is missing probably, return an empty string instead of parsing
-            return '';
+        if (!$absolute || $imageUrl === null) {
+            return (string)$imageUrl;
         }
 
-        $parsedUrl = parse_url($imageUrl);
-        // no prefix in case of an already fully qualified URL
-        if (isset($parsedUrl['host'])) {
-            $uriPrefix = '';
-        } elseif ($this->environmentService->isEnvironmentInFrontendMode()) {
-            $uriPrefix = $GLOBALS['TSFE']->absRefPrefix;
-        } else {
-            $uriPrefix = GeneralUtility::getIndpEnv('TYPO3_SITE_PATH');
-        }
-
-        if ($absolute) {
-            // If full URL has no scheme we add the same scheme as used by the site
-            // so we have an absolute URL also usable outside of browser scope (e.g. in an email message)
-            if (isset($parsedUrl['host']) && !isset($parsedUrl['scheme'])) {
-                $uriPrefix = (GeneralUtility::getIndpEnv('TYPO3_SSL') ? 'https:' : 'http:') . $uriPrefix;
-            }
-            return GeneralUtility::locationHeaderUrl($uriPrefix . $imageUrl);
-        }
-        return $uriPrefix . $imageUrl;
+        return GeneralUtility::locationHeaderUrl($imageUrl);
     }
 
     /**
@@ -182,7 +158,10 @@ class ImageService implements SingletonInterface
      */
     protected function getImageFromSourceString(string $src, bool $treatIdAsReference): ?FileInterface
     {
-        if ($this->environmentService->isEnvironmentInBackendMode() && strpos($src, '../') === 0) {
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend()
+            && strpos($src, '../') === 0
+        ) {
             $src = substr($src, 3);
         }
         if (MathUtility::canBeInterpretedAsInteger($src)) {
@@ -214,26 +193,14 @@ class ImageService implements SingletonInterface
     protected function setCompatibilityValues(ProcessedFile $processedImage): void
     {
         $publicUrl = $processedImage->getPublicUrl();
-        if ($publicUrl === null) {
-            return;
+        if ($publicUrl !== null) {
+            // only add the processed image to AssetCollector if the public url is not NULL
+            $imageInfoValues = $this->getCompatibilityImageResourceValues($processedImage);
+            GeneralUtility::makeInstance(AssetCollector::class)->addMedia(
+                $publicUrl,
+                $imageInfoValues
+            );
         }
-        $imageInfoValues = $this->getCompatibilityImageResourceValues($processedImage);
-        if (
-            $this->environmentService->isEnvironmentInFrontendMode()
-            && is_object($GLOBALS['TSFE'])
-        ) {
-            // This is needed by \TYPO3\CMS\Frontend\Imaging\GifBuilder,
-            // but was never needed to be set in lastImageInfo.
-            // We set it for BC here anyway, as this TSFE property is deprecated anyway.
-            $imageInfoValues['originalFile'] = $processedImage->getOriginalFile();
-            $imageInfoValues['processedFile'] = $processedImage;
-            $GLOBALS['TSFE']->lastImageInfo = $imageInfoValues;
-            $GLOBALS['TSFE']->imagesOnPage[] = $publicUrl;
-        }
-        GeneralUtility::makeInstance(AssetCollector::class)->addMedia(
-            $publicUrl,
-            $imageInfoValues
-        );
     }
 
     /**

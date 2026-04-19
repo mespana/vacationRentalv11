@@ -17,6 +17,7 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Backend\View\BackendLayout\Grid;
 
+use TYPO3\CMS\Backend\Routing\PreviewUriBuilder;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Backend\View\PageLayoutContext;
@@ -122,16 +123,16 @@ class LanguageColumn extends AbstractGridObject
         $urlParameters = [
             'edit' => [
                 'pages' => [
-                    $pageRecordUid => 'edit'
-                ]
+                    $pageRecordUid => 'edit',
+                ],
             ],
             // Disallow manual adjustment of the language field for pages
             'overrideVals' => [
                 'pages' => [
-                    'sys_language_uid' => $this->context->getSiteLanguage()->getLanguageId()
-                ]
+                    'sys_language_uid' => $this->context->getSiteLanguage()->getLanguageId(),
+                ],
             ],
-            'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+            'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri(),
         ];
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         return (string)$uriBuilder->buildUriFromRoute('record_edit', $urlParameters);
@@ -147,16 +148,13 @@ class LanguageColumn extends AbstractGridObject
         return $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage');
     }
 
-    public function getViewPageOnClick(): string
+    public function getPreviewUrlAttributes(): string
     {
         $pageId = $this->context->getPageId();
-        return BackendUtility::viewOnClick(
-            $pageId,
-            '',
-            BackendUtility::BEgetRootLine($pageId),
-            '',
-            '',
-            '&L=' . $this->context->getSiteLanguage()->getLanguageId()
-        );
+        $languageId = $this->context->getSiteLanguage()->getLanguageId();
+        return (string)PreviewUriBuilder::create($pageId)
+            ->withRootLine(BackendUtility::BEgetRootLine($pageId))
+            ->withAdditionalQueryParameters('&L=' . $languageId)
+            ->serializeDispatcherAttributes();
     }
 }

@@ -68,7 +68,7 @@ class ScriptViewHelper extends AbstractTagBasedViewHelper
     {
         // Add a tag builder, that does not html encode values, because rendering with encoding happens in AssetRenderer
         $this->setTagBuilder(
-            new class() extends TagBuilder {
+            new class () extends TagBuilder {
                 public function addAttribute($attributeName, $attributeValue, $escapeSpecialCharacters = false): void
                 {
                     parent::addAttribute($attributeName, $attributeValue, false);
@@ -84,7 +84,7 @@ class ScriptViewHelper extends AbstractTagBasedViewHelper
     public function initializeArguments(): void
     {
         parent::initializeArguments();
-        parent::registerUniversalTagAttributes();
+        $this->registerUniversalTagAttributes();
         $this->registerTagAttribute('async', 'bool', 'Define that the script will be fetched in parallel to parsing and evaluation.', false);
         $this->registerTagAttribute('crossorigin', 'string', 'Define how to handle crossorigin requests.', false);
         $this->registerTagAttribute('defer', 'bool', 'Define that the script is meant to be executed after the document has been parsed.', false);
@@ -124,7 +124,7 @@ class ScriptViewHelper extends AbstractTagBasedViewHelper
         $src = $this->tag->getAttribute('src');
         unset($attributes['src']);
         $options = [
-            'priority' => $this->arguments['priority']
+            'priority' => $this->arguments['priority'],
         ];
         if ($src !== null) {
             $this->assetCollector->addJavaScript($identifier, $src, $attributes, $options);

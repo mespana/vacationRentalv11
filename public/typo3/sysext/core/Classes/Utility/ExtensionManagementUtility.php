@@ -25,10 +25,10 @@ use TYPO3\CMS\Core\Category\CategoryRegistry;
 use TYPO3\CMS\Core\Configuration\Event\AfterTcaCompilationEvent;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Imaging\IconRegistry;
-use TYPO3\CMS\Core\Information\Typo3Version;
 use TYPO3\CMS\Core\Log\LogManager;
 use TYPO3\CMS\Core\Migrations\TcaMigration;
-use TYPO3\CMS\Core\Package\Exception;
+use TYPO3\CMS\Core\Package\Cache\PackageDependentCacheIdentifier;
+use TYPO3\CMS\Core\Package\Exception as PackageException;
 use TYPO3\CMS\Core\Package\PackageManager;
 use TYPO3\CMS\Core\Preparations\TcaPreparation;
 use TYPO3\CMS\Core\Resource\Filter\FileExtensionFilter;
@@ -121,6 +121,21 @@ class ExtensionManagementUtility
     }
 
     /**
+     * Temporary helper method to resolve paths with the PackageManager, because
+     * it is statically injected to this class already. This method will be removed
+     * without substitution in TYPO3 12 once a proper resource API is introduced.
+     *
+     * @param string $path
+     * @return string
+     * @throws PackageException
+     * @internal This method is only allowed to be called from GeneralUtility::getFileAbsFileName()! DONT'T introduce other usages!
+     */
+    public static function resolvePackagePath(string $path): string
+    {
+        return static::$packageManager->resolvePackagePath($path);
+    }
+
+    /**
      * Returns the absolute path to the extension with extension key $key.
      *
      * @param string $key Extension key
@@ -168,7 +183,7 @@ class ExtensionManagementUtility
         }
         $version = static::$packageManager->getPackage($key)->getPackageMetaData()->getVersion();
         if (empty($version)) {
-            throw new Exception('Version number in composer manifest of package "' . $key . '" is missing or invalid', 1395614959);
+            throw new PackageException('Version number in composer manifest of package "' . $key . '" is missing or invalid', 1395614959);
         }
         return $version;
     }
@@ -217,7 +232,7 @@ class ExtensionManagementUtility
             return;
         }
         if ($position !== '') {
-            [$positionIdentifier, $entityName] = GeneralUtility::trimExplode(':', $position);
+            [$positionIdentifier, $entityName] = GeneralUtility::trimExplode(':', $position, false, 2);
         } else {
             $positionIdentifier = '';
             $entityName = '';
@@ -259,7 +274,7 @@ class ExtensionManagementUtility
                             switch ($positionIdentifier) {
                                 case 'after':
                                 case 'before':
-                                    if (preg_match('/\\b' . $entityName . '\\b/', $palette['showitem']) > 0) {
+                                    if (preg_match('/\\b' . preg_quote($entityName, '/') . '\\b/', $palette['showitem']) > 0 || $entityName === 'palette:' . $paletteName) {
                                         $newPosition = $positionIdentifier . ':--palette--;;' . $paletteName;
                                     }
                                     break;
@@ -269,7 +284,7 @@ class ExtensionManagementUtility
                                         $fieldExists = true;
                                         continue 2;
                                     }
-                                    if (preg_match('/\\b' . $entityName . '\\b/', $palette['showitem']) > 0) {
+                                    if (preg_match('/\\b' . preg_quote($entityName, '/') . '\\b/', $palette['showitem']) > 0) {
                                         self::addFieldsToPalette($table, $paletteName, $newFieldsString, $position);
                                         // Memorize that we already changed this palette, in case other types also use it
                                         $palettesChanged[$paletteName] = true;
@@ -350,7 +365,7 @@ class ExtensionManagementUtility
         // Iterate through all types and search for the field that defines the palette to be extended
         foreach ($GLOBALS['TCA'][$table]['types'] as $typeName => $typeArray) {
             // Continue if types has no showitem at all or if requested field is not in it
-            if (!isset($typeArray['showitem']) || strpos($typeArray['showitem'], $field) === false) {
+            if (!isset($typeArray['showitem']) || !str_contains($typeArray['showitem'], $field)) {
                 continue;
             }
             $fieldArrayWithOptions = GeneralUtility::trimExplode(',', $typeArray['showitem']);
@@ -423,6 +438,9 @@ class ExtensionManagementUtility
      * ),
      * - $relativeToField = mailform
      * - $relativePosition = after
+     *
+     * $item has an optional fourth parameter for the groupId (string), to attach the
+     * new item to. The groupname is defined when a group is added with addTcaSelectItemGroup
      *
      * @throws \InvalidArgumentException If given parameters are not of correct
      * @throws \RuntimeException If reference to related position fields can not
@@ -503,7 +521,7 @@ class ExtensionManagementUtility
         }
         $position = (string)$position;
         $positionGroupId = '';
-        if (strpos($position, ':') !== false) {
+        if (str_contains($position, ':')) {
             [$position, $positionGroupId] = explode(':', $position, 2);
         }
         // Referenced group was not not found, just append to the bottom
@@ -560,7 +578,7 @@ class ExtensionManagementUtility
             'foreign_sortby' => 'sorting_foreign',
             'foreign_table_field' => 'tablenames',
             'foreign_match_fields' => [
-                'fieldname' => $fieldName
+                'fieldname' => $fieldName,
             ],
             'foreign_label' => 'uid_local',
             'foreign_selector' => 'uid_local',
@@ -570,7 +588,7 @@ class ExtensionManagementUtility
                         'config' => [
                             'appearance' => [
                                 'elementBrowserType' => 'file',
-                                'elementBrowserAllowed' => $allowedFileExtensions
+                                'elementBrowserAllowed' => $allowedFileExtensions,
                             ],
                         ],
                     ],
@@ -581,9 +599,9 @@ class ExtensionManagementUtility
                     'userFunc' => FileExtensionFilter::class . '->filterInlineChildren',
                     'parameters' => [
                         'allowedFileExtensions' => $allowedFileExtensions,
-                        'disallowedFileExtensions' => $disallowedFileExtensions
-                    ]
-                ]
+                        'disallowedFileExtensions' => $disallowedFileExtensions,
+                    ],
+                ],
             ],
             'appearance' => [
                 'useSortable' => true,
@@ -600,7 +618,7 @@ class ExtensionManagementUtility
                     'hide' => true,
                     'delete' => true,
                 ],
-            ]
+            ],
         ];
         ArrayUtility::mergeRecursiveWithOverrule($fileFieldTCAConfig, $customSettingOverride);
         return $fileFieldTCAConfig;
@@ -616,7 +634,7 @@ class ExtensionManagementUtility
      */
     public static function addFieldsToUserSettings($addFields, $insertionPosition = '')
     {
-        $GLOBALS['TYPO3_USER_SETTINGS']['showitem'] = self::executePositionedStringInsertion($GLOBALS['TYPO3_USER_SETTINGS']['showitem'], $addFields, $insertionPosition);
+        $GLOBALS['TYPO3_USER_SETTINGS']['showitem'] = self::executePositionedStringInsertion($GLOBALS['TYPO3_USER_SETTINGS']['showitem'] ?? '', $addFields, $insertionPosition);
     }
 
     /**
@@ -665,7 +683,7 @@ class ExtensionManagementUtility
         // In the $list the palette may contain a LLL string in between the ;;
         // Adjust the regex to match that
         $positionName = preg_quote($positionName, '/');
-        if (strpos($positionName, ';;') !== false) {
+        if (str_contains($positionName, ';;')) {
             $positionName = str_replace(';;', ';[^;]*;', $positionName);
         }
 
@@ -732,74 +750,6 @@ class ExtensionManagementUtility
     }
 
     /**
-     * Generates an array of fields/items with additional information such as e.g. the name of the palette.
-     *
-     * @param string $itemList List of fields/items to be splitted up
-     * @return array An array with the names of the fields/items as keys and additional information
-     */
-    protected static function explodeItemList($itemList)
-    {
-        $items = [];
-        $itemParts = GeneralUtility::trimExplode(',', $itemList, true);
-        foreach ($itemParts as $itemPart) {
-            $itemDetails = GeneralUtility::trimExplode(';', $itemPart, false, 5);
-            $key = $itemDetails[0];
-            if (strpos($key, '--') !== false) {
-                // If $key is a separator (--div--) or palette (--palette--) then it will be appended by a unique number. This must be removed again when using this value!
-                $key .= count($items);
-            }
-            if (!isset($items[$key])) {
-                $items[$key] = [
-                    'rawData' => $itemPart,
-                    'details' => []
-                ];
-                $details = [0 => 'field', 1 => 'label', 2 => 'palette'];
-                foreach ($details as $id => $property) {
-                    $items[$key]['details'][$property] = $itemDetails[$id] ?? '';
-                }
-            }
-        }
-        return $items;
-    }
-
-    /**
-     * Generates a list of fields/items out of an array provided by the function getFieldsOfFieldList().
-     *
-     * @see explodeItemList
-     * @param array $items The array of fields/items with optional additional information
-     * @param bool $useRawData Use raw data instead of building by using the details (default: FALSE)
-     * @return string The list of fields/items which gets used for $GLOBALS['TCA'][<table>]['types'][<type>]['showitem']
-     */
-    protected static function generateItemList(array $items, $useRawData = false)
-    {
-        $itemParts = [];
-        foreach ($items as $item => $itemDetails) {
-            if (strpos($item, '--') !== false) {
-                // If $item is a separator (--div--) or palette (--palette--) then it may have been appended by a unique number. This must be stripped away here.
-                $item = str_replace([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], '', $item);
-            }
-            if ($useRawData) {
-                $itemParts[] = $itemDetails['rawData'];
-            } else {
-                if (count($itemDetails['details']) > 1) {
-                    $details = ['palette', 'label', 'field'];
-                    $elements = [];
-                    $addEmpty = false;
-                    foreach ($details as $property) {
-                        if ($itemDetails['details'][$property] !== '' || $addEmpty) {
-                            $addEmpty = true;
-                            array_unshift($elements, $itemDetails['details'][$property]);
-                        }
-                    }
-                    $item = implode(';', $elements);
-                }
-                $itemParts[] = $item;
-            }
-        }
-        return implode(', ', $itemParts);
-    }
-
-    /**
      * Add tablename to default list of allowed tables on pages (in $PAGES_TYPES)
      * Will add the $table to the list of tables allowed by default on pages as setup by $PAGES_TYPES['default']['allowedTables']
      * FOR USE IN ext_tables.php FILES
@@ -808,6 +758,7 @@ class ExtensionManagementUtility
      */
     public static function allowTableOnStandardPages($table)
     {
+        $GLOBALS['PAGES_TYPES']['default']['allowedTables'] ??= '';
         $GLOBALS['PAGES_TYPES']['default']['allowedTables'] .= ',' . $table;
     }
 
@@ -906,18 +857,33 @@ class ExtensionManagementUtility
             // remove default icon if an icon identifier is available
             if (!empty($moduleConfiguration['iconIdentifier'])
                 && !empty($moduleConfiguration['icon'])
-                && $moduleConfiguration['icon'] === 'EXT:extbase/Resources/Public/Icons/Extension.png'
+                && $moduleConfiguration['icon'] === 'EXT:extbase/Resources/Public/Icons/Extension.svg'
             ) {
                 unset($moduleConfiguration['icon']);
             }
+
+            // file_navframe is now used as SVG-based navigation component
+            // @deprecated this migration can be removed in TYPO3 v12.0
+            if (($moduleConfiguration['navigationFrameModule'] ?? '') === 'file_navframe') {
+                trigger_error('Module ' . $fullModuleSignature . ' uses "file_navframe" as "navigationFrameModule" configuration, but was migrated to the FileStorageTreeContainer navigation component. This Fallback will be removed in TYPO3 v12.0.', E_USER_DEPRECATED);
+                unset($moduleConfiguration['navigationFrameModule']);
+                $moduleConfiguration['navigationComponentId'] = 'TYPO3/CMS/Backend/Tree/FileStorageTreeContainer';
+            } elseif (isset($moduleConfiguration['navigationFrameModule']) || isset($moduleConfiguration['navFrameScript'])) {
+                trigger_error('Module ' . $fullModuleSignature . ' is using a "navigationFrameModule" configuration which renders an iframe for the navigation part, which is deprecated in favor of the navigationComponent functionality. The frame will be removed in TYPO3 v12.0.', E_USER_DEPRECATED);
+            }
+
             if (!empty($moduleConfiguration['icon'])) {
+                $iconPath = $moduleConfiguration['icon'];
+                if (!PathUtility::isExtensionPath($iconPath)) {
+                    $iconPath = GeneralUtility::getFileAbsFileName($iconPath);
+                }
                 $iconRegistry = GeneralUtility::makeInstance(IconRegistry::class);
                 $iconIdentifier = 'module-' . $fullModuleSignature;
-                $iconProvider = $iconRegistry->detectIconProvider($moduleConfiguration['icon']);
+                $iconProvider = $iconRegistry->detectIconProvider($iconPath);
                 $iconRegistry->registerIcon(
                     $iconIdentifier,
                     $iconProvider,
-                    ['source' => GeneralUtility::getFileAbsFileName($moduleConfiguration['icon'])]
+                    ['source' => $iconPath]
                 );
                 $moduleConfiguration['iconIdentifier'] = $iconIdentifier;
                 unset($moduleConfiguration['icon']);
@@ -932,18 +898,15 @@ class ExtensionManagementUtility
         if (!empty($moduleConfiguration['path'])) {
             $path = $moduleConfiguration['path'];
             $path = '/' . ltrim($path, '/');
-            $legacyPath = '';
         } else {
             $path = str_replace('_', '/', $fullModuleSignature);
-            $path = trim($path, '/');
-            $legacyPath = '/' . $path . '/';
-            $path = '/module/' . $path;
+            $path = '/module/' . trim($path, '/');
         }
 
         $options = [
             'module' => true,
             'moduleName' => $fullModuleSignature,
-            'access' => !empty($moduleConfiguration['access']) ? $moduleConfiguration['access'] : 'user,group'
+            'access' => !empty($moduleConfiguration['access']) ? $moduleConfiguration['access'] : 'user,group',
         ];
         if (!empty($moduleConfiguration['routeTarget'])) {
             $options['target'] = $moduleConfiguration['routeTarget'];
@@ -951,32 +914,26 @@ class ExtensionManagementUtility
 
         $router = GeneralUtility::makeInstance(Router::class);
         $router->addRoute($routeName, GeneralUtility::makeInstance(Route::class, $path, $options));
-        // bridge to allow to access old name like "/web/ts/" instead of "/module/web/ts/"
-        // @deprecated since TYPO3 v10.0, will be removed in TYPO3 v11.0.
-        if (!empty($legacyPath)) {
-            $router->addRoute('_legacyroutetomodule_' . $routeName, GeneralUtility::makeInstance(Route::class, $legacyPath, $options));
-        }
     }
 
     /**
-     * Adds a "Function menu module" ('third level module') to an existing function menu for some other backend module
-     * The arguments values are generally determined by which function menu this is supposed to interact with
-     * See Inside TYPO3 for information on how to use this function.
+     * Adds a "Function menu module" ('third level module') to an existing function menu of some other backend module.
+     *
      * FOR USE IN ext_tables.php FILES
      *
      * @param string $modname Module name
      * @param string $className Class name
-     * @param string $_ unused
+     * @param string $_unused not in use anymore
      * @param string $title Title of module
      * @param string $MM_key Menu array key - default is "function
      * @param string $WS Workspace conditions. Blank means all workspaces, any other string can be a comma list of "online", "offline" and "custom
      */
-    public static function insertModuleFunction($modname, $className, $_ = null, $title, $MM_key = 'function', $WS = '')
+    public static function insertModuleFunction($modname, $className, $_unused, $title, $MM_key = 'function', $WS = '')
     {
         $GLOBALS['TBE_MODULES_EXT'][$modname]['MOD_MENU'][$MM_key][$className] = [
             'name' => $className,
             'title' => $title,
-            'ws' => $WS
+            'ws' => $WS,
         ];
     }
 
@@ -1014,7 +971,7 @@ class ExtensionManagementUtility
      * eg. \TYPO3\CMS\Core\Utility\ExtensionManagementUtility::addLLrefForTCAdescr('pages', 'EXT:core/Resources/Private/Language/locallang_csh_pages.xlf'); for the pages table or \TYPO3\CMS\Core\Utility\ExtensionManagementUtility::addLLrefForTCAdescr('_MOD_web_layout', 'EXT:frontend/Resources/Private/Language/locallang_csh_weblayout.xlf'); for the Web > Page module.
      *
      * @param string $key Description key. Typically a database table (like "pages") but for applications can be other strings, but prefixed with "_MOD_")
-     * @param string $file File reference to locallang file, eg. "EXT:core/Resources/Private/Language/locallang_csh_pages.xlf" (or ".xml")
+     * @param string $file File reference to locallang file, eg. "EXT:core/Resources/Private/Language/locallang_csh_pages.xlf"
      */
     public static function addLLrefForTCAdescr($key, $file)
     {
@@ -1046,7 +1003,7 @@ class ExtensionManagementUtility
         $GLOBALS['TBE_MODULES']['_navigationComponents'][$module] = [
             'componentId' => $componentId,
             'extKey' => $extensionKey,
-            'isCoreComponent' => false
+            'isCoreComponent' => false,
         ];
     }
 
@@ -1098,7 +1055,7 @@ class ExtensionManagementUtility
         }
         // OS check
         // Empty $os means 'not limited to one OS', therefore a check is not needed
-        if ($GLOBALS['T3_SERVICES'][$serviceType][$serviceKey]['available'] && $GLOBALS['T3_SERVICES'][$serviceType][$serviceKey]['os'] != '') {
+        if (!empty($GLOBALS['T3_SERVICES'][$serviceType][$serviceKey]['available']) && ($GLOBALS['T3_SERVICES'][$serviceType][$serviceKey]['os'] ?? '') != '') {
             $os_type = Environment::isWindows() ? 'WIN' : 'UNIX';
             $os = GeneralUtility::trimExplode(',', strtoupper($GLOBALS['T3_SERVICES'][$serviceType][$serviceKey]['os']));
             if (!in_array($os_type, $os, true)) {
@@ -1118,19 +1075,15 @@ class ExtensionManagementUtility
      *
      * @param string $serviceType Service type
      * @param string $serviceSubType Service sub type
-     * @param mixed $excludeServiceKeys Service keys that should be excluded in the search for a service. Array or comma list.
+     * @param array $excludeServiceKeys Service keys that should be excluded in the search for a service.
      * @return mixed Service info array if a service was found, FALSE otherwise
      */
-    public static function findService($serviceType, $serviceSubType = '', $excludeServiceKeys = [])
+    public static function findService($serviceType, $serviceSubType = '', array $excludeServiceKeys = [])
     {
         $serviceKey = false;
         $serviceInfo = false;
         $priority = 0;
         $quality = 0;
-        if (!is_array($excludeServiceKeys)) {
-            trigger_error('ExtensionManagementUtility::findService() expects the third method argument to be an array instead of a comma-separated string. TYPO3 v11.0 will only support arrays as third argument for $excludeServiceKeys', E_USER_DEPRECATED);
-            $excludeServiceKeys = GeneralUtility::trimExplode(',', $excludeServiceKeys, true);
-        }
         if (is_array($GLOBALS['T3_SERVICES'][$serviceType])) {
             foreach ($GLOBALS['T3_SERVICES'][$serviceType] as $key => $info) {
                 if (in_array($key, $excludeServiceKeys)) {
@@ -1142,7 +1095,10 @@ class ExtensionManagementUtility
                     $serviceSubType = key($info['serviceSubTypes']);
                 }
                 // This matches empty subtype too
-                if ($info['available'] && ($info['subtype'] == $serviceSubType || $info['serviceSubTypes'][$serviceSubType]) && $info['priority'] >= $priority) {
+                if (($info['available'] ?? false)
+                    && (($info['subtype'] ?? null) == $serviceSubType || ($info['serviceSubTypes'][$serviceSubType] ?? false))
+                    && ($info['priority'] ?? 0) >= $priority
+                ) {
                     // Has a lower quality than the already found, therefore we skip this service
                     if ($info['priority'] == $priority && $info['quality'] < $quality) {
                         continue;
@@ -1202,7 +1158,7 @@ class ExtensionManagementUtility
     public static function isServiceAvailable($serviceType, $serviceKey, $serviceDetails)
     {
         // If the service depends on external programs - check if they exists
-        if (trim($serviceDetails['exec'])) {
+        if (trim($serviceDetails['exec'] ?? '')) {
             $executables = GeneralUtility::trimExplode(',', $serviceDetails['exec'], true);
             foreach ($executables as $executable) {
                 // If at least one executable file is not available, exit early returning FALSE
@@ -1241,7 +1197,7 @@ class ExtensionManagementUtility
      *
      * FOR USE IN files in Configuration/TCA/Overrides/*.php Use in ext_tables.php FILES may break the frontend.
      *
-     * @param array $itemArray Numerical array: [0] => Plugin label, [1] => Plugin identifier / plugin key, ideally prefixed with an extension-specific name (e.g. "events2_list"), [2] => Path to plugin icon, [3] => an optional "group" ID, falls back to "default"
+     * @param array $itemArray Numerical array: [0] => Plugin label, [1] => Plugin identifier / plugin key, ideally prefixed with an extension-specific name (e.g. "events2_list"), [2] => Icon identifier or path to plugin icon, [3] => an optional "group" ID, falls back to "default"
      * @param string $type Type (eg. "list_type") - basically a field from "tt_content" table
      * @param string $extensionKey The extension key
      * @throws \RuntimeException
@@ -1261,6 +1217,9 @@ class ExtensionManagementUtility
         if (!isset($itemArray[2]) || !$itemArray[2]) {
             // @todo do we really set $itemArray[2], even if we cannot find an icon? (as that means it's set to 'EXT:foobar/')
             $itemArray[2] = 'EXT:' . $extensionKey . '/' . static::getExtensionIcon(static::$packageManager->getPackage($extensionKey)->getPackagePath());
+        } elseif ($type === 'CType' && !isset($GLOBALS['TCA']['tt_content']['ctrl']['typeicon_classes'][$itemArray[1]])) {
+            // Set the type icon as well
+            $GLOBALS['TCA']['tt_content']['ctrl']['typeicon_classes'][$itemArray[1]] = $itemArray[2];
         }
         if (!isset($itemArray[3])) {
             $itemArray[3] = 'default';
@@ -1273,6 +1232,10 @@ class ExtensionManagementUtility
                 }
             }
             $GLOBALS['TCA']['tt_content']['columns'][$type]['config']['items'][] = $itemArray;
+        }
+        // Ensure to have at least some basic information available when editing the new type in FormEngine
+        if ($type === 'CType' && !isset($GLOBALS['TCA']['tt_content']['types'][$itemArray[1]]) && isset($GLOBALS['TCA']['tt_content']['types']['header'])) {
+            $GLOBALS['TCA']['tt_content']['types'][$itemArray[1]] = $GLOBALS['TCA']['tt_content']['types']['header'];
         }
     }
 
@@ -1549,10 +1512,10 @@ tt_content.' . $key . $suffix . ' {
      * extensions should not use it!
      *
      * @param bool $allowCaching Whether or not to load / create concatenated cache file
-     * @param FrontendInterface $codeCache
+     * @param FrontendInterface|null $codeCache
      * @internal
      */
-    public static function loadExtLocalconf($allowCaching = true, FrontendInterface $codeCache = null)
+    public static function loadExtLocalconf($allowCaching = true, ?FrontendInterface $codeCache = null)
     {
         if ($allowCaching) {
             $codeCache = $codeCache ?? self::getCacheManager()->getCache('core');
@@ -1584,8 +1547,9 @@ tt_content.' . $key . $suffix . ' {
      * Create cache entry for concatenated ext_localconf.php files
      *
      * @param FrontendInterface $codeCache
+     * @internal
      */
-    protected static function createExtLocalconfCacheEntry(FrontendInterface $codeCache)
+    public static function createExtLocalconfCacheEntry(FrontendInterface $codeCache)
     {
         $phpCodeToCache = [];
         // Set same globals as in loadSingleExtLocalconfFiles()
@@ -1605,7 +1569,9 @@ tt_content.' . $key . $suffix . ' {
                 $phpCodeToCache[] = ' */';
                 $phpCodeToCache[] = '';
                 // Add ext_localconf.php content of extension
+                $phpCodeToCache[] = 'namespace {';
                 $phpCodeToCache[] = trim((string)file_get_contents($extLocalconfPath));
+                $phpCodeToCache[] = '}';
                 $phpCodeToCache[] = '';
                 $phpCodeToCache[] = '';
             }
@@ -1613,6 +1579,7 @@ tt_content.' . $key . $suffix . ' {
         $phpCodeToCache = implode(LF, $phpCodeToCache);
         // Remove all start and ending php tags from content
         $phpCodeToCache = preg_replace('/<\\?php|\\?>/is', '', $phpCodeToCache);
+        $phpCodeToCache = preg_replace('/declare\\s?+\\(\\s?+strict_types\\s?+=\\s?+1\\s?+\\);/is', '', (string)$phpCodeToCache);
         $codeCache->set(self::getExtLocalconfCacheIdentifier(), $phpCodeToCache);
     }
 
@@ -1623,7 +1590,7 @@ tt_content.' . $key . $suffix . ' {
      */
     protected static function getExtLocalconfCacheIdentifier()
     {
-        return 'ext_localconf_' . sha1((string)(new Typo3Version()) . Environment::getProjectPath() . 'extLocalconf' . serialize($GLOBALS['TYPO3_CONF_VARS']['EXT']['runtimeActivatedPackages']));
+        return (new PackageDependentCacheIdentifier(self::$packageManager))->withPrefix('ext_localconf')->toString();
     }
 
     /**
@@ -1639,7 +1606,7 @@ tt_content.' . $key . $suffix . ' {
      * @param bool $allowCaching Whether or not to load / create concatenated cache file
      * @internal
      */
-    public static function loadBaseTca($allowCaching = true, FrontendInterface $codeCache = null)
+    public static function loadBaseTca($allowCaching = true, ?FrontendInterface $codeCache = null)
     {
         if ($allowCaching) {
             $codeCache = $codeCache ?? self::getCacheManager()->getCache('core');
@@ -1647,6 +1614,7 @@ tt_content.' . $key . $suffix . ' {
             $cacheData = $codeCache->require($cacheIdentifier);
             if ($cacheData) {
                 $GLOBALS['TCA'] = $cacheData['tca'];
+                // @deprecated remove categoryRegistry in v12
                 GeneralUtility::setSingletonInstance(
                     CategoryRegistry::class,
                     unserialize(
@@ -1669,8 +1637,9 @@ tt_content.' . $key . $suffix . ' {
      * the file should return an array with content of a specific table.
      *
      * @see Extension core, extensionmanager and others for examples.
+     * @internal
      */
-    protected static function buildBaseTcaFromSingleFiles()
+    public static function buildBaseTcaFromSingleFiles()
     {
         $GLOBALS['TCA'] = [];
 
@@ -1694,6 +1663,7 @@ tt_content.' . $key . $suffix . ' {
         }
 
         // Apply category stuff
+        // @deprecated since v11, can be removed in v12
         CategoryRegistry::getInstance()->applyTcaForPreRegisteredTables();
 
         // Execute override files from Configuration/TCA/Overrides
@@ -1743,9 +1713,11 @@ tt_content.' . $key . $suffix . ' {
      * file for next access instead of cycling through all extensions again.
      *
      * @param FrontendInterface $codeCache
+     * @internal
      */
-    protected static function createBaseTcaCacheFile(FrontendInterface $codeCache)
+    public static function createBaseTcaCacheFile(FrontendInterface $codeCache)
     {
+        // @deprecated Remove 'categoryRegistry' in v12
         $codeCache->set(
             static::getBaseTcaCacheIdentifier(),
             'return '
@@ -1761,7 +1733,7 @@ tt_content.' . $key . $suffix . ' {
      */
     protected static function getBaseTcaCacheIdentifier()
     {
-        return 'tca_base_' . sha1((string)(new Typo3Version()) . Environment::getProjectPath() . 'tca_code' . serialize($GLOBALS['TYPO3_CONF_VARS']['EXT']['runtimeActivatedPackages']));
+        return (new PackageDependentCacheIdentifier(self::$packageManager))->withPrefix('tca_base')->toString();
     }
 
     /**
@@ -1775,17 +1747,16 @@ tt_content.' . $key . $suffix . ' {
      * @param bool $allowCaching Whether to load / create concatenated cache file
      * @internal
      */
-    public static function loadExtTables($allowCaching = true)
+    public static function loadExtTables($allowCaching = true, ?FrontendInterface $codeCache = null)
     {
         if ($allowCaching && !self::$extTablesWasReadFromCacheOnce) {
             self::$extTablesWasReadFromCacheOnce = true;
             $cacheIdentifier = self::getExtTablesCacheIdentifier();
-            /** @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface $codeCache */
-            $codeCache = self::getCacheManager()->getCache('core');
+            $codeCache = $codeCache ?? self::getCacheManager()->getCache('core');
             $hasCache = $codeCache->require($cacheIdentifier) !== false;
             if (!$hasCache) {
                 self::loadSingleExtTablesFiles();
-                self::createExtTablesCacheEntry();
+                self::createExtTablesCacheEntry($codeCache);
             }
         } else {
             self::loadSingleExtTablesFiles();
@@ -1808,8 +1779,11 @@ tt_content.' . $key . $suffix . ' {
 
     /**
      * Create concatenated ext_tables.php cache file
+     *
+     * @param FrontendInterface $codeCache
+     * @internal
      */
-    protected static function createExtTablesCacheEntry()
+    public static function createExtTablesCacheEntry(FrontendInterface $codeCache)
     {
         $phpCodeToCache = [];
         // Set same globals as in loadSingleExtTablesFiles()
@@ -1829,14 +1803,17 @@ tt_content.' . $key . $suffix . ' {
                 $phpCodeToCache[] = ' */';
                 $phpCodeToCache[] = '';
                 // Add ext_tables.php content of extension
+                $phpCodeToCache[] = 'namespace {';
                 $phpCodeToCache[] = trim((string)file_get_contents($extTablesPath));
+                $phpCodeToCache[] = '}';
                 $phpCodeToCache[] = '';
             }
         }
         $phpCodeToCache = implode(LF, $phpCodeToCache);
         // Remove all start and ending php tags from content
         $phpCodeToCache = preg_replace('/<\\?php|\\?>/is', '', $phpCodeToCache);
-        self::getCacheManager()->getCache('core')->set(self::getExtTablesCacheIdentifier(), $phpCodeToCache);
+        $phpCodeToCache = preg_replace('/declare\\s?+\\(\\s?+strict_types\\s?+=\\s?+1\\s?+\\);/is', '', (string)$phpCodeToCache);
+        $codeCache->set(self::getExtTablesCacheIdentifier(), $phpCodeToCache);
     }
 
     /**
@@ -1846,7 +1823,7 @@ tt_content.' . $key . $suffix . ' {
      */
     protected static function getExtTablesCacheIdentifier()
     {
-        return 'ext_tables_' . sha1((string)(new Typo3Version()) . Environment::getProjectPath() . 'extTables' . serialize($GLOBALS['TYPO3_CONF_VARS']['EXT']['runtimeActivatedPackages']));
+        return (new PackageDependentCacheIdentifier(self::$packageManager))->withPrefix('ext_tables')->toString();
     }
 
     /**
@@ -1907,6 +1884,11 @@ tt_content.' . $key . $suffix . ' {
      */
     public static function makeCategorizable($extensionKey, $tableName, $fieldName = 'categories', array $options = [], $override = false)
     {
+        trigger_error(
+            __CLASS__ . '::makeCategorizable() is deprecated and will be removed in v12. Use the TCA type "category" instead.',
+            E_USER_DEPRECATED
+        );
+
         // Update the category registry
         $result = CategoryRegistry::getInstance()->add($extensionKey, $tableName, $fieldName, $options, $override);
         if ($result === false) {

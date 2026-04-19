@@ -53,9 +53,9 @@ class ArrayBrowser
      * If set, the values are truncated with "..." appended if longer than a certain
      * length.
      *
-     * @var int
+     * @var bool
      */
-    public $regexMode = 0;
+    public $regexMode = false;
 
     /**
      * If set, search for string with regex, otherwise stristr()
@@ -76,7 +76,7 @@ class ArrayBrowser
      */
     protected $route;
 
-    public function __construct(Route $route = null)
+    public function __construct(?Route $route = null)
     {
         $this->route = $route;
         $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
@@ -106,7 +106,7 @@ class ArrayBrowser
                 $value = (array)$value;
             }
             $isArray = is_iterable($value);
-            $isResult = (bool)$this->searchKeys[$depth];
+            $isResult = (bool)($this->searchKeys[$depth] ?? false);
             $isExpanded = $isArray && (!empty($this->depthKeys[$depth]) || $this->expAll);
             $output .= '<li' . ($isResult ? ' class="active"' : '') . '>';
             $output .= '<span class="list-tree-group">';

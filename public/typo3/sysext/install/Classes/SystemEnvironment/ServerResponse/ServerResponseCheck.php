@@ -19,11 +19,16 @@ namespace TYPO3\CMS\Install\SystemEnvironment\ServerResponse;
 
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\BadResponseException;
-use function GuzzleHttp\Promise\settle;
+use GuzzleHttp\Exception\TransferException;
+use GuzzleHttp\Promise\Utils;
 use Psr\Http\Message\ResponseInterface;
+use TYPO3\CMS\Backend\Routing\UriBuilder;
+use TYPO3\CMS\Core\Crypto\Random;
+use TYPO3\CMS\Core\Http\Uri;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageQueue;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Install\Controller\ServerResponseCheckController;
 use TYPO3\CMS\Install\SystemEnvironment\CheckInterface;
 use TYPO3\CMS\Reports\Status;
 
@@ -84,7 +89,7 @@ class ServerResponseCheck implements CheckInterface
         }
         $detailsLink = sprintf(
             '<p><a href="%s" rel="noreferrer" target="_blank">%s</a></p>',
-            'https://docs.typo3.org/c/typo3/cms-core/master/en-us/Changelog/9.5.x/Feature-91354-IntegrateServerResponseSecurityChecks.html',
+            'https://docs.typo3.org/c/typo3/cms-core/main/en-us/Changelog/9.5.x/Feature-91354-IntegrateServerResponseSecurityChecks.html',
             'Please see documentation for further details...'
         );
         if ($messageQueue->getAllMessages(FlashMessage::ERROR) !== []) {
@@ -97,7 +102,7 @@ class ServerResponseCheck implements CheckInterface
             $severity = Status::WARNING;
         }
         return new Status(
-            'Server Response on static files',
+            'Server Response',
             $title ?? 'OK',
             $this->wrapList($messages, $label ?? '', self::WRAP_NESTED),
             $severity ?? Status::OK
@@ -119,6 +124,7 @@ class ServerResponseCheck implements CheckInterface
         }
         try {
             $this->buildFileDeclarations();
+            $this->processHostCheck($messageQueue);
             $this->processFileDeclarations($messageQueue);
             $this->finishMessageQueue($messageQueue);
         } finally {
@@ -129,7 +135,7 @@ class ServerResponseCheck implements CheckInterface
 
     protected function initializeFileDeclarations(string $fileName): array
     {
-        $cspClosure = function (ResponseInterface $response): ?StatusMessage {
+        $cspClosure = function (FileDeclaration $fileDeclaration, ResponseInterface $response): ?StatusMessage {
             $cspHeader = new ContentSecurityPolicyHeader(
                 $response->getHeaderLine('content-security-policy')
             );
@@ -139,7 +145,7 @@ class ServerResponseCheck implements CheckInterface
                     'missing Content-Security-Policy for this location'
                 );
             }
-            if (!$cspHeader->mitigatesCrossSiteScripting()) {
+            if (!$cspHeader->mitigatesCrossSiteScripting($fileDeclaration->getFileName())) {
                 return new StatusMessage(
                     'weak Content-Security-Policy for this location "%s"',
                     $response->getHeaderLine('content-security-policy')
@@ -205,6 +211,53 @@ class ServerResponseCheck implements CheckInterface
         GeneralUtility::rmdir($this->fileadminLocation->getFilePath(), true);
     }
 
+    protected function processHostCheck(FlashMessageQueue $messageQueue): void
+    {
+        $random = GeneralUtility::makeInstance(Random::class);
+        $randomHost = $random->generateRandomHexString(10) . '.random.example.org';
+        $time = (string)time();
+        $url = GeneralUtility::makeInstance(UriBuilder::class)->buildUriFromRoute(
+            'install.server-response-check.host',
+            ['src-time' => $time, 'src-hash' => ServerResponseCheckController::hmac($time)],
+            UriBuilder::ABSOLUTE_URL
+        );
+        try {
+            $client = new Client(['timeout' => 10]);
+            $response = $client->request('GET', (string)$url, [
+                'headers' => ['Host' => $randomHost],
+                'allow_redirects' => false,
+                'verify' => false,
+            ]);
+        } catch (TransferException $exception) {
+            // it is expected that the previous request fails
+            return;
+        }
+        // in case we end up here, the server processed an HTTP request with invalid HTTP host header
+        $messageParts = [];
+        $locationHeader = $response->getHeaderLine('location');
+        if (!empty($locationHeader) && (new Uri($locationHeader))->getHost() === $randomHost) {
+            $messageParts[] = sprintf('HTTP Location header contained unexpected "%s"', $randomHost);
+        }
+        $data = json_decode((string)$response->getBody(), true);
+        $serverHttpHost = $data['server.HTTP_HOST'] ?? null;
+        $serverServerName = $data['server.SERVER_NAME'] ?? null;
+        if ($serverHttpHost === $randomHost) {
+            $messageParts[] = sprintf('HTTP_HOST contained unexpected "%s"', $randomHost);
+        }
+        if ($serverServerName === $randomHost) {
+            $messageParts[] = sprintf('SERVER_NAME contained unexpected "%s"', $randomHost);
+        }
+        if ($messageParts !== []) {
+            $messageQueue->addMessage(
+                new FlashMessage(
+                    $this->wrapList($messageParts, (string)$url, self::WRAP_FLAT),
+                    'Unexpected server response',
+                    FlashMessage::ERROR
+                )
+            );
+        }
+    }
+
     protected function processFileDeclarations(FlashMessageQueue $messageQueue): void
     {
         $promises = [];
@@ -212,7 +265,7 @@ class ServerResponseCheck implements CheckInterface
         foreach ($this->fileDeclarations as $fileDeclaration) {
             $promises[] = $client->requestAsync('GET', $fileDeclaration->getUrl());
         }
-        foreach (settle($promises)->wait() as $index => $response) {
+        foreach (Utils::settle($promises)->wait() as $index => $response) {
             $fileDeclaration = $this->fileDeclarations[$index];
             if (($response['reason'] ?? null) instanceof BadResponseException) {
                 $messageQueue->addMessage(

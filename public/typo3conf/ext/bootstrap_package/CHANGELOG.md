@@ -1,92 +1,305 @@
-# 12.0.4
-
-## TASK
-
-- fa4aa4a1 [TASK] Use @import syntax for TS includes (#1090)
-- 33135fc1 [TASK] Require at least v11.5 LTS on the 11 cycle
+# 13.0.5
 
 ## BUGFIX
 
-- 940986b4 [BUGFIX] Do not call "libxml_disable_entity_loader" in PHP 8 (#1105)
-- 84dff11e [BUGFIX] Respect and adjust responsive image configuration for carousel background_image
-- d2a44582 [BUGFIX] Get frontend controller from request if available
-- 0d8e0f1b [BUGFIX] Use bootstrap 5 styles in RTE (#1091)
-- 28dda974 [BUGFIX] Do not pass absolute path to resource factory
+- 9c7bbe6f [BUGFIX] Make IconWizard compatible with v11
 
 ## Contributors
 
 - Benjamin Kott
+
+# 13.0.4
+
+## TASK
+
+- 96b3a914 [TASK] Improve icon selector performance in backend (#1392)
+
+## BUGFIX
+
+- f02e24bc [BUGFIX] Correct docs for overrideParserVariables
+
+## Contributors
+
+- Benjamin Kott
+
+# 13.0.3
+
+## TASK
+
+- 2fbfd0c0 [TASK] Add tests for update scripts (#1388)
+- d08447ae [TASK] Add display: swap to iconfont
+- acbc2ee6 [TASK] Add label to extended resume form field of indexed search
+- 029df1d0 [TASK] Remove obsolete intrinsicsize attribute (#1380)
+- 9579cf7f [TASK] Optimize indexed search form
+- 2f078474 [TASK] Enable functional tests for v12 (#1219)
+- 61640d1e [TASK] Drop legacy path include test
+- 37ce7eb1 [TASK] Set dev env to 8.2
+- 22fd5cb7 [TASK] Update php-cs-fixer
+- 618ce0ee [TASK] Add aria-hidden to social-media icons
+- e8ed7295 [TASK] Move Registering of Icons to ServiceContainer  (#1374)
+- 9eeb6486 [TASK] Add aria-labels for main and sub navigation (#1363)
+- 70b2e188 [TASK] Drop link decoration settings from constant editor
+- 968ea224 [TASK] Only use aria-current for the last item in breadcrumb (#1359)
+- 13eb6dcd [TASK] Add meaningful label to each second field in a group in extended search form (#1351)
+- 8247f48e [TASK] Duplicate css class removed (#1345)
+- ada51882 [TASK] Add aria-hidden attributes for decorative icons (#1336)
+- 344fef87 [TASK] Update bundled scssphp to v1.11.0
+- e75e83e3 [TASK] Update popper.js and some build deps
+- 89c2228b [TASK] Update to Bootstrap 5.3.0
+
+## BUGFIX
+
+- e6f69713 [BUGFIX] Make screenreader current label translatable
+- 08cb3706 [BUGFIX] Align sitemap behavior with core
+- 5181da79 [BUGFIX] Remove unwanted vertical gap on sections
+- 1657d99c [BUGFIX] Correct scroll position and prevent click if target exists on site
+- d4f9792e [BUGFIX] Correct column gap count for 3 column layout
+- a45f0187 [BUGFIX] Drop obsolete felogin config
+- cb43c6c8 [BUGFIX] Correct media position in accordion and tab items (#1384)
+- 4d8b8436 [BUGFIX] Restore search rules functionality
+- 5f208050 [BUGFIX] Correct search form classes
+- 160319f0 [BUGFIX] Use contextual icon color for system information icon (#1377)
+- 3d96d245 [BUGFIX] Correct path to photoswipe assets
+- 002dd8fc [BUGFIX] Fix access to overrideParserVariables
+- 4128f24a [BUGFIX] Handle allowed file extensions for TYPO3 v12 (#1365)
+- 9ce3b0b1 [BUGFIX] Fix Sticky Header (#1362)
+- 52a834fd [BUGFIX] Source mapping is now public path agnostic (#1352)
+- 0187b254 [BUGFIX] Fix missing spaces in the output of content elements (#1343)
+- 5ffa09cc [BUGFIX] Add title to social links
+- 7d4e95ca [BUGFIX] Avoid text-muted for unavailable languages
+- 55ca8360 [BUGFIX] Undefined array keys in Compile Service
+
+## Contributors
+
+- Benjamin Kott
+- Eike Starkmann
+- Elias Häußler
+- Felix Althaus
+- Lina Wolf
+- Oliver Thiele
+- Simon Praetorius
+- Sven Jürgens
+- Uwe
+- jwundermann
+- schmigotzki
+- undkonsorten
+
+# 13.0.2
+
+## TASK
+
+- 8118d41d [TASK] Update frontend dependencies (#1272)
+- 794eefd6 [TASK] Make test dataprovider static (#1271)
+- 51be7197 [TASK] add additionalAttributes to FrameViewHelper (#1268)
+- fd10bf81 [TASK] Streamline TypoScript comments (#1267)
+- 87536c14 [TASK] Support CSP for background images in v12 (#1265)
+- c0ea6dae [TASK] Adjust phpstan (#1266)
+- c5b078c5 [TASK] Allow 12.4 in ext_emconf.php
+
+## BUGFIX
+
+- ee768c2d [BUGFIX] Correct multiplier value float type being transformed to integer. (#1270)
+- 278d0fb0 [BUGFIX] Add missing no-cookie to media additionalConfig (#1122)
+- 9e8fce09 [BUGFIX] Set testing framework versions (#1269)
+- 6e8c4a59 [BUGFIX] Correct duplicate constant editor categories
+- 339a381c [BUGFIX] Fix undefined variables access (PHP 8+ compatibility) (#1218)
+- 0a970663 [BUGFIX] Wrong constant label (#1227)
+- 056c6f37 [BUGFIX] Allow to disable backend layouts (#1242)
+- a7e05232 [BUGFIX] Render "hidden" fields as `checkboxToggle` (#1247)
+
+## Contributors
+
+- Andreas Fernandez
+- Benjamin Kott
+- Christian Kuhn
+- François Suter
+- Patrick Lenk
+- Sven Petersen
+- Thomas Kieslich
+
+# 13.0.1
+
+## BREAKING
+
+- e852dc36 [!!!][BUGFIX] Correct responsive image config for backend layouts (#1232)
+
+## BUGFIX
+
+- 55b4e934 [BUGFIX] Correct image scaling in thumbnail menus
+- 4ffcea6a [BUGFIX] Correct image scaling in card menus
+- fd3ba341 [BUGFIX] Correct image scaling in card groups
+- dcc08bb3 [BUGFIX] Correct image scaling in accordions
+- 195f60cc [BUGFIX] Correct image scaling in tabs
+- e852dc36 [!!!][BUGFIX] Correct responsive image config for backend layouts (#1232)
+- 4d5c8d46 [BUGFIX] Use extension configuration service to access config
+
+## Contributors
+
+- Benjamin Kott
+
+# 13.0.0
+
+## BREAKING
+
+- b3cdba77 [!!!][TASK] Drop jquery (#1212)
+- ec37abf5 [!!!][FEATURE] Introduce Google Tag Manager support
+- 61f5957d [!!!][TASK] Adapt useragent to fetch woff2 - fixes #840
+
+## FEATURE
+
+- ec37abf5 [!!!][FEATURE] Introduce Google Tag Manager support
+- 028a786b [FEATURE] Use translatable labels for container names and columns (#1110)
+- 67fee214 [FEATURE] Introduce implode vh and make explode vh more useful
+- 600372b9 [FEATURE] Introduce frame options
+- d513638b [FEATURE] Add repeat option for frame background images
+- c293241b [FEATURE] Add footer navigation and contact area (#1054)
+
+## TASK
+
+- b1e50ad9 [TASK] Adapt dependencies
+- 8c5ab0dc [TASK] Use actions/cache@v3
+- 7ac2d5cd [TASK] Replace deprecated set-output command (#1213)
+- b21ed664 [TASK] Update build dependencies
+- 3c64f9f3 [TASK] Update fantasticon to 2.0.0
+- c280e6a4 [TASK] Update bootstrap to 5.2.3
+- 99bd5458 [TASK] Bump actions/checkout to v3 (#1214)
+- 954dbb8d [TASK] Remove leftover legacy popper.js
+- c51b3568 [TASK] Remove leftovers from bootstrap 4 removal
+- 36836fb6 [TASK] Update dependencies
+- b3cdba77 [!!!][TASK] Drop jquery (#1212)
+- 1449d020 [TASK] Update Bootstrap to 5.2.2
+- 6e5da6d8 [TASK] Drop Bootstrap 4
+- f2827223 [TASK] Update action and node version
+- e4c3b5fe [TASK] Make Bootstrap Package TYPO3 v12 compatible (#1201)
+- cfed9c0e [TASK] Remove obsolte whitespaces in readme
+- aad164e5 [TASK] Make paginator v12 compatible (#1209)
+- 8b1a05cd [TASK] Update compatibility chart
+- 614cb769 [TASK] Drop obsolete sql definitions
+- fd6f747b [TASK] Streamline contact form example
+- 11e706eb [TASK] Apply TCA changes
+- 53536ddd [TASK] Drop v10 support (#1206)
+- 8268cd2b [TASK] Streamline upgrade wizards
+- 527f7dbd [TASK] Use public directory for setup instead of web
+- 441f76c5 [TASK] Execute all tests if basic setup was sucessful
+- b7dfea8f [TASK] Move test scss resources to public
+- 6f202344 [TASK] Fix indention
+- dddf5f28 [TASK] Upgrade version of phpstan
+- 3119d53e [TASK] Store composer-cache to speed up CI (#1172)
+- 844305ea [TASK] Add PHP 8.1 to CI (#1171)
+- 0aebd8d6 [TASK] Remove obsolete labeler config
+- 0089702e [TASK] Update frontend dependencies
+- 39210d64 [TASK] Update bootstrap versions to 4.6.1 and 5.1.3
+- fb8aff15 [TASK] Update ddev config
+- 33325b9a [TASK] Drop commit message check and labeler to avoid unnessesary long ci runs
+- e4bc3649 [TASK] Adapt pull request template to match current ci
+- 24167a70 [TASK] Adapt PHPDoc annotation in ScssParserTest
+- e0d69522 [TASK] Adjust handling of ExtensionConfiguration version differences for phpstan
+- 7ac32dfd [TASK] Allow composer plugins
+- 61f5957d [!!!][TASK] Adapt useragent to fetch woff2 - fixes #840
+- 36a8ddb0 [TASK] Update scssphp to v1.8.1 (#1114)
+- df63feaa [TASK] Use @import syntax for TS includes (#1090)
+- 6cd7bd98 [TASK] Update deployment
+- 0f3c0350 [TASK] Require at least v11.5 LTS on the 11 cycle
+- fa979f2c [TASK] Migrate form definition (#1095)
+- 82273ebb [TASK] Accept frame height in frame vh config
+- 70ce6fee [TASK] Update frontend dependencies
+- f0f91258 [TASK] Update scssphp to v1.7.0
+- 6dc537d6 [TASK] Move frame rendering to vh (#1081)
+- 3017050d [TASK] Allow pagination template to be overwritten (#1080)
+- 33cd9112 [TASK] Checkstyle typoscript
+- 96577b42 [TASK] Allow menu pages/subpages to render recursive by default
+- 65967f12 [TASK] Update Bug Report template (#1069)
+- c799bbce [TASK] Provide frontend build custom commands (#1068)
+- 02171318 [TASK] Split mainnavigation into multiple templates
+- 0ce5eb8a [TASK] Exclude submenues from indexing (#1061)
+- 911de9c3 [TASK] Move env vars to DDEV config (#1059)
+- 84786da8 [TASK] Add .build/bin to $PATH (#1058)
+- 6ff633e8 [TASK] Update readme to include v12
+- f62618a0 [TASK] Update .gitattributes (#1051)
+- 5cf397f2 [TASK] Normalize composer.json (#1050)
+- caa290a8 [TASK] Update branch alias (#1047)
+- 32a05bd6 [TASK] correct Photoswipe opening animation (#941)
+
+## BUGFIX
+
+- 744c0c4b [BUGFIX] Adapt phpstan annotations
+- 39fcbacd [BUGFIX] Add figure tag to external blocks in rte parsing
+- 6214e23a [BUGFIX] Use padding instead of margin for RTE spacing
+- cd051feb [BUGFIX] Use new rendering context for pagination view
+- 6dc2ac6f [BUGFIX] Prevent PHP Warning: Undefined array key (#1208)
+- 94afc27f [BUGFIX] PHPStan return types (#1199)
+- e1c8684f [BUGFIX] Swap caption and title in photoswipe if no title is given (#1181)
+- f535de10 [BUGFIX] Correct type issue in upgrade wizard one more more time
+- 779fae94 [BUGFIX] Correct type issue in upgrade wizard one more time
+- 32994827 [BUGFIX] Correct type issue in upgrade wizard
+- e2bde3ec [BUGFIX] Replace deprecated PHP 8.1 filter FILTER_SANITIZE_STRING
+- abfe2d9d [BUGFIX] Avoid unitialized variable in VersionToolbarItem (#1167)
+- 318e2c4a [BUGFIX] Avoid early fatal with TYPO3 v12 (#1166)
+- b0b3f6aa [BUGFIX] Respect target and add rel in all page template menus
+- 2fe6da33 [BUGFIX] PHPStan issues (#1133)
+- 0507bb52 [BUGFIX] Register classes in DI container (#1129)
+- 1dbb1ab2 [BUGFIX] Add missing xlarge crop variant - fixes #1088
+- bedac0cd [BUGFIX] Respect icon config in footer navigation - fixes #1109
+- 25efe3ea [BUGFIX] Do not call "libxml_disable_entity_loader" in PHP 8 (#1105)
+- 3c6c1040 [BUGFIX] Respect and adjust responsive image configuration for carousel background_image
+- 9b04c8b8 [BUGFIX] Respect theme configuration in footer navigation
+- 750c2067 [BUGFIX] Get frontend controller from request if available
+- 5bde1c56 [BUGFIX] Use bootstrap 5 styles in RTE (#1091)
+- 77ce933c [BUGFIX] Do not pass absolute path to resource factory
+- b1ad3814 [BUGFIX] BrandingService conditions (#1094)
+- 0eccc6af [BUGFIX] Remove pollution of global scss variables
+- 686dd1d2 [BUGFIX] Ensure accordion elements collapse as intended with bootstrap 5
+- 127c3afc [BUGFIX] Avoid overrides of global scss variables within card-panel comonent
+- 0c8e4a2e [BUGFIX] Allow labeler from forks (#1085)
+- ad453360 [BUGFIX] Fix breadcrumb when "breadcrumbExtendedValue" is used
+- 04574fa7 [BUGFIX] Wrong default
+- 7c454771 [BUGFIX] Set correct classes for background image options in frame viewhelper
+- 02b0c5fd [BUGFIX] Add automatic contrast calculations again for backgrounds - fixes #1057
+- 94f3fff4 [BUGFIX] Change initialization of ConfigurationManager to make it compatible with 10.4
+- c44ade43 [BUGFIX] Change initialization of ConfigurationManager to make it compatible with 10.4
+- 116ebebd [BUGFIX] Hide header for container elements - fixes #1079
+- 32d26092 [BUGFIX] Ensure spacing for frames is applied when set to none
+- 8f8e41d9 [BUGFIX] Correct spacing for embedded frames
+- a5c1e26f [BUGFIX] phpstan baseline
+- 136f2d98 [BUGFIX] Missing theme colors (#1067)
+- 91161e6a [BUGFIX] Array access warnings in PHP 8 (#1063)
+- 8b5c3910 [BUGFIX] CGL in CI workflow (#1064)
+- 3bc7af8c [BUGFIX] Docs rendering (#1062)
+- 36ea7ddd [BUGFIX] Mark menu items correctly as closed - fixes #1052
+- b59e5bbf [BUGFIX] Include correct popper.js version for bootstrap 5
+- b9ef0cec [BUGFIX] Wrong table classes and add missing ones (#927)
+- 2593545f [BUGFIX] Remove obsolete margin removal of contact address
+- 45f0d3fd [BUGFIX] Preserve custom layout values (#1055)
+- 9e34f8e9 [BUGFIX] Correct versions after #1047
+- 262899e3 [BUGFIX] Add Bootstrap v5 options to Fullscreen and Small carousel (#1053)
+- 5c419c5a [BUGFIX] Remove deprecated softref `images` (#1046)
+- 33447518 [BUGFIX] Make embedded layouts mote strict and reset backgrounds properly
+- af347d59 [BUGFIX] Let image service resolve svgicon - fixes #1042
+- d5d0590d [REVERT][BUGFIX] Update doctrine usages (#1037) (#1044)
+- 78dc6133 [BUGFIX] Add missing embed css to bootstrap 5 (#1043)
+- e687172a [BUGFIX] Remove external softref to ext:rtehtmlarea (#1039)
+
+## MISC
+
+- 20ef22e5 Exclude Tests folder for export (#1157)
+- 9b1814b4 [DOCS] Align with new TYPO3 documentation standards (#1158)
+- a67e374b [DOCS] Update Bootstrap version
+
+## Contributors
+
+- Alexander Nitsche
+- Andreas Fernandez
+- Andreas Fernandez
+- Benjamin Kott
+- Christian Kuhn
+- Frank Nägler
 - Gilbertsoft
 - Patrick Lenk
-
-# 12.0.3
-
-## TASK
-
-- 13707e54 [TASK] Migrate form definition (#1095)
-
-## BUGFIX
-
-- 41718f62 [BUGFIX] BrandingService conditions (#1094)
-- add3aeac [BUGFIX] Remove pollution of global scss variables
-- c2ea116b [BUGFIX] Ensure accordion elements collapse as intended with bootstrap 5
-- 05ef945f [BUGFIX] Avoid overrides of global scss variables within card-panel comonent
-- 576014e7 [BUGFIX] Fix breadcrumb when "breadcrumbExtendedValue" is used
-
-## Contributors
-
-- Benjamin Kott
-- Gilbertsoft
-
-# 12.0.2
-
-## TASK
-
-- 151f4877 [TASK] Update frontend dependencies
-- 168b6c90 [TASK] Update scssphp to v1.7.0
-- 95ba43c4 [TASK] Update Bug Report template (#1069)
-- 6c56d7ba [TASK] Provide frontend build custom commands (#1068)
-- 1c4b80a2 [TASK] Exclude submenues from indexing (#1061)
-- 3a6f50cd [TASK] correct Photoswipe opening animation (#941)
-
-## BUGFIX
-
-- e56f5ec4 [BUGFIX] Add automatic contrast calculations again for backgrounds - fixes #1057
-- 98faa9ad [BUGFIX] Hide header for container elements - fixes #1079
-- 48ec125d [BUGFIX] Ensure spacing for frames is applied when set to none
-- 85867a1b [BUGFIX] Missing theme colors (#1067)
-- 1511a449 [BUGFIX] Array access warnings in PHP 8 (#1063)
-- 7dafab16 [BUGFIX] CGL in CI workflow (#1064)
-- 2122e791 [BUGFIX] Docs rendering (#1062)
-- 9bc37078 [BUGFIX] Mark menu items correctly as closed - fixes #1052
-- f9fccd09 [BUGFIX] Include correct popper.js version for bootstrap 5
-- faaa75c7 [BUGFIX] Wrong table classes and add missing ones (#927)
-- 63667857 [BUGFIX] Preserve custom layout values (#1055)
-- 10b2eced [BUGFIX] Add Bootstrap v5 options to Fullscreen and Small carousel (#1053)
-- 07bdd774 [BUGFIX] Remove deprecated softref `images` (#1046)
-- 42395176 [BUGFIX] Make embedded layouts more strict and reset backgrounds properly
-
-## Contributors
-
-- Benjamin Kott
-- Gilbertsoft
+- Simon Schaufelberger
 - Stephan Sellner
 - Sven Burkert
 - Sven Jürgens
-
-# 12.0.1
-
-## BUGFIX
-
-- e763705f [BUGFIX] Let image service resolve svgicon - fixes #1042
-- 1e8864b4 [REVERT][BUGFIX] Update doctrine usages (#1037) (#1044)
-- c6addb4b [BUGFIX] Add missing embed css to bootstrap 5 (#1043)
-- 7345b209 [BUGFIX] Remove external softref to ext:rtehtmlarea (#1039)
-
-## Contributors
-
-- Benjamin Kott
-- Gilbertsoft
+- eckard gehrke
 
 # 12.0.0
 

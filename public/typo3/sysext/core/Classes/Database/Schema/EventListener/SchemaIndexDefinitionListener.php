@@ -18,6 +18,7 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Core\Database\Schema\EventListener;
 
 use Doctrine\DBAL\Event\SchemaIndexDefinitionEventArgs;
+use Doctrine\DBAL\Platforms\MySqlPlatform;
 use Doctrine\DBAL\Schema\Index;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
@@ -33,26 +34,27 @@ class SchemaIndexDefinitionListener
      * part length into account when a MySQL platform has been detected.
      *
      * @param \Doctrine\DBAL\Event\SchemaIndexDefinitionEventArgs $event
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      * @throws \InvalidArgumentException
      */
     public function onSchemaIndexDefinition(SchemaIndexDefinitionEventArgs $event)
     {
-        if (strpos((string)$event->getConnection()->getServerVersion(), 'MySQL') !== 0) {
+        // Early  return for non-MySQL-compatible platforms
+        if (!($event->getConnection()->getDatabasePlatform() instanceof MySqlPlatform)) {
             return;
         }
 
         $connection = $event->getConnection();
         $indexName = $event->getTableIndex()['name'];
-        $sql = $event->getDatabasePlatform()->getListTableIndexesSQL(
+        $sql = $event->getConnection()->getDatabasePlatform()->getListTableIndexesSQL(
             $event->getTable(),
             $event->getConnection()->getDatabase()
         );
 
         // check whether ORDER BY is available in SQL
         // and place the part 'AND INDEX_NAME = "SOME_INDEX_NAME"' before that
-        if (strpos($sql, 'ORDER BY') !== false) {
-            $posOfOrderBy = strpos($sql, 'ORDER BY');
+        if (str_contains($sql, 'ORDER BY')) {
+            $posOfOrderBy = (int)strpos($sql, 'ORDER BY');
             $tmpSql = substr($sql, 0, $posOfOrderBy);
             $tmpSql .= ' AND ' . $connection->quoteIdentifier('INDEX_NAME') . ' = ' . $connection->quote($indexName);
             $tmpSql .= ' ' . substr($sql, $posOfOrderBy);
@@ -62,11 +64,11 @@ class SchemaIndexDefinitionListener
             $sql .= ' AND ' . $connection->quoteIdentifier('INDEX_NAME') . ' = ' . $connection->quote($indexName);
         }
 
-        $tableIndexes = $event->getConnection()->fetchAll($sql);
+        $tableIndexes = $event->getConnection()->fetchAllAssociative($sql);
 
         $subPartColumns = array_filter(
             $tableIndexes,
-            function ($column) {
+            static function ($column) {
                 return $column['Sub_Part'];
             }
         );
@@ -93,9 +95,9 @@ class SchemaIndexDefinitionListener
 
             $tableIndex['primary'] = $tableIndex['key_name'] === 'PRIMARY';
 
-            if (strpos($tableIndex['index_type'], 'FULLTEXT') !== false) {
+            if (str_contains($tableIndex['index_type'], 'FULLTEXT')) {
                 $tableIndex['flags'] = ['FULLTEXT'];
-            } elseif (strpos($tableIndex['index_type'], 'SPATIAL') !== false) {
+            } elseif (str_contains($tableIndex['index_type'], 'SPATIAL')) {
                 $tableIndex['flags'] = ['SPATIAL'];
             }
 

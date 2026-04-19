@@ -21,8 +21,8 @@ use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
-use TYPO3\CMS\Recordlist\Tree\View\ElementBrowserPageTreeView;
 use TYPO3\CMS\Recordlist\Tree\View\LinkParameterProviderInterface;
+use TYPO3\CMS\Recordlist\View\RecordSearchBoxComponent;
 
 /**
  * Showing a page tree and allows you to browse for records
@@ -38,24 +38,28 @@ class DatabaseBrowser extends AbstractElementBrowser implements ElementBrowserIn
      * @var int|null
      */
     protected $expandPage;
+    protected array $modTSconfig = [];
 
     protected function initialize()
     {
         parent::initialize();
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/BrowseDatabase');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Tree/PageBrowser');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ColumnSelectorButton');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/RecordSearch');
     }
 
     protected function initVariables()
     {
         parent::initVariables();
-        $this->expandPage = GeneralUtility::_GP('expandPage');
+        $this->expandPage = $this->getRequest()->getParsedBody()['expandPage'] ?? $this->getRequest()->getQueryParams()['expandPage'] ?? null;
     }
 
     /**
      * Session data for this class can be set from outside with this method.
      *
      * @param mixed[] $data Session data array
-     * @return array[] Session data and boolean which indicates that data needs to be stored in session because it's changed
+     * @return array<int, array|bool> Session data and boolean which indicates that data needs to be stored in session because it's changed
      */
     public function processSessionData($data)
     {
@@ -63,7 +67,7 @@ class DatabaseBrowser extends AbstractElementBrowser implements ElementBrowserIn
             $data['expandPage'] = $this->expandPage;
             $store = true;
         } else {
-            $this->expandPage = (int)$data['expandPage'];
+            $this->expandPage = (int)($data['expandPage'] ?? 0);
             $store = false;
         }
         return [$data, $store];
@@ -74,19 +78,8 @@ class DatabaseBrowser extends AbstractElementBrowser implements ElementBrowserIn
      */
     public function render()
     {
-        $userTsConfig = $this->getBackendUser()->getTSConfig();
-
-        $this->setTemporaryDbMounts();
+        $this->modTSconfig = BackendUtility::getPagesTSconfig((int)$this->expandPage)['mod.']['web_list.'] ?? [];
         [, , , $allowedTables] = explode('|', $this->bparams);
-
-        $pageTree = GeneralUtility::makeInstance(ElementBrowserPageTreeView::class);
-        $pageTree->setLinkParameterProvider($this);
-        $pageTree->ext_pArrPages = $allowedTables === 'pages';
-        $pageTree->ext_showNavTitle = (bool)($userTsConfig['options.']['pageTree.']['showNavTitle'] ?? false);
-        $pageTree->ext_showPageId = (bool)($userTsConfig['options.']['pageTree.']['showPageIdWithTitle'] ?? false);
-        $pageTree->ext_showPathAboveMounts = (bool)($userTsConfig['options.']['pageTree.']['showPathAboveMounts'] ?? false);
-        $pageTree->addField('nav_title');
-        $tree = $pageTree->getBrowsableTree();
 
         $withTree = true;
         if ($allowedTables !== '' && $allowedTables !== '*') {
@@ -106,48 +99,25 @@ class DatabaseBrowser extends AbstractElementBrowser implements ElementBrowserIn
             }
         }
 
+        $contentOnly = (bool)($this->getRequest()->getQueryParams()['contentOnly'] ?? false);
         $renderedRecordList = $this->renderTableRecords($allowedTables);
 
         $this->setBodyTagParameters();
-
         $this->moduleTemplate->setTitle($this->getLanguageService()->getLL('recordSelector'));
         $view = $this->moduleTemplate->getView();
         $view->assignMultiple([
             'treeEnabled' => $withTree,
-            'temporaryTreeMountCancelUrl' => $this->getTemporaryTreeMountCancelNotice(),
-            'tree' => $tree,
-            'content' => $renderedRecordList
+            'treeType' => 'page',
+            'treeActions' => $allowedTables === 'pages' ? ['select'] : [],
+            'activePage' => $this->expandPage,
+            'initialNavigationWidth' => $this->getBackendUser()->uc['selector']['navigation']['width'] ?? 250,
+            'content' => $renderedRecordList,
+            'contentOnly' => $contentOnly,
         ]);
+        if ($contentOnly) {
+            return $view->render();
+        }
         return $this->moduleTemplate->renderContent();
-    }
-
-    /**
-     * Check if a temporary tree mount is set and return a cancel link
-     *
-     * @return string URL
-     */
-    protected function getTemporaryTreeMountCancelNotice()
-    {
-        if ((int)$this->getBackendUser()->getSessionData('pageTree_temporaryMountPoint') === 0) {
-            return '';
-        }
-        return GeneralUtility::linkThisScript(['setTempDBmount' => 0]);
-    }
-
-    /**
-     * If the current Backend User has set a temporary DB mount, it is stored to her/his UC.
-     */
-    protected function setTemporaryDbMounts()
-    {
-        $backendUser = $this->getBackendUser();
-
-        // Clear temporary DB mounts
-        $tmpMount = GeneralUtility::_GET('setTempDBmount');
-        if (isset($tmpMount)) {
-            $backendUser->setAndSaveSessionData('pageTree_temporaryMountPoint', (int)$tmpMount);
-        }
-
-        $backendUser->initializeWebmountsForElementBrowser();
     }
 
     /**
@@ -179,7 +149,7 @@ class DatabaseBrowser extends AbstractElementBrowser implements ElementBrowserIn
 
             $out .= '<p>' . $this->iconFactory->getIconForRecord('pages', $mainPageRecord, Icon::SIZE_SMALL)->render() . '&nbsp;';
             if (in_array('pages', $tablesArr, true)) {
-                $out .= '<span data-uid="' . htmlspecialchars($mainPageRecord['uid']) . '" data-table="pages" data-title="' . htmlspecialchars($mainPageRecord['title']) . '" data-icon="">';
+                $out .= '<span data-uid="' . htmlspecialchars((string)$mainPageRecord['uid']) . '" data-table="pages" data-title="' . htmlspecialchars($mainPageRecord['title']) . '">';
                 $out .= '<a href="#" data-close="0">'
                     . $this->iconFactory->getIcon('actions-add', Icon::SIZE_SMALL)->render()
                     . '</a>'
@@ -196,61 +166,57 @@ class DatabaseBrowser extends AbstractElementBrowser implements ElementBrowserIn
         $permsClause = $backendUser->getPagePermsClause(Permission::PAGE_SHOW);
         $pageInfo = BackendUtility::readPageAccess($this->expandPage, $permsClause);
 
-        /** @var ElementBrowserRecordList $dbList */
         $dbList = GeneralUtility::makeInstance(ElementBrowserRecordList::class);
         $dbList->setOverrideUrlParameters($this->getUrlParameters([]));
-        $dbList->thisScript = $this->thisScript;
-        $dbList->thumbs = false;
         $dbList->setIsEditable(false);
-        $dbList->calcPerms = $backendUser->calcPerms($pageInfo);
+        $dbList->calcPerms = new Permission($backendUser->calcPerms($pageInfo));
         $dbList->noControlPanels = true;
         $dbList->clickMenuEnabled = false;
+        $dbList->displayRecordDownload = false;
         $dbList->tableList = implode(',', $tablesArr);
 
         // a string like "data[pages][79][storage_pid]"
         [$fieldPointerString] = explode('|', $this->bparams);
         // parts like: data, pages], 79], storage_pid]
         $fieldPointerParts = explode('[', $fieldPointerString);
-        $relatingTableName = substr($fieldPointerParts[1], 0, -1);
-        $relatingFieldName = substr($fieldPointerParts[3], 0, -1);
+
+        $relatingTableName = substr(($fieldPointerParts[1] ?? ''), 0, -1);
+        $relatingFieldName = substr(($fieldPointerParts[3] ?? ''), 0, -1);
+
         if ($relatingTableName && $relatingFieldName) {
             $dbList->setRelatingTableAndField($relatingTableName, $relatingFieldName);
         }
 
+        $selectedTable = GeneralUtility::_GP('table');
+        $searchWord = (string)GeneralUtility::_GP('search_field');
+        $searchLevels = (int)GeneralUtility::_GP('search_levels');
         $dbList->start(
             $this->expandPage,
-            GeneralUtility::_GP('table'),
+            $selectedTable,
             MathUtility::forceIntegerInRange(GeneralUtility::_GP('pointer'), 0, 100000),
-            GeneralUtility::_GP('search_field'),
-            GeneralUtility::_GP('search_levels'),
-            GeneralUtility::_GP('showLimit')
+            $searchWord,
+            $searchLevels
         );
 
         $dbList->setDispFields();
-        $dbList->generateList();
+        $tableList = $dbList->generateList();
 
-        $out .= $dbList->getSearchBox();
+        $out .= $this->renderSearchBox($dbList, $searchWord, $searchLevels);
 
         // Add the HTML for the record list to output variable:
-        $out .= $dbList->HTMLcode;
-
-        // Add support for fieldselectbox in singleTableMode
-        if ($dbList->table) {
-            $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/FieldSelectBox');
-            $out .= $dbList->fieldSelectBox($dbList->table);
-        }
+        $out .= $tableList;
 
         return $out;
     }
 
-    /**
-     * @return string[] Array of body-tag attributes
-     */
-    protected function getBodyTagAttributes()
+    protected function renderSearchBox(ElementBrowserRecordList $dblist, string $searchWord, int $searchLevels): string
     {
-        return [
-            'data-mode' => 'db'
-        ];
+        $searchBox = GeneralUtility::makeInstance(RecordSearchBoxComponent::class)
+            ->setAllowedSearchLevels((array)($this->modTSconfig['searchLevel.']['items.'] ?? []))
+            ->setSearchWord($searchWord)
+            ->setSearchLevel($searchLevels)
+            ->render($dblist->listURL('', '-1', 'pointer,search_field'));
+        return '<div class="pt-2">' . $searchBox . '</div>';
     }
 
     /**
@@ -263,7 +229,7 @@ class DatabaseBrowser extends AbstractElementBrowser implements ElementBrowserIn
         return [
             'mode' => 'db',
             'expandPage' => $pid,
-            'bparams' => $this->bparams
+            'bparams' => $this->bparams,
         ];
     }
 

@@ -17,9 +17,9 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Backend\Tree\Repository;
 
-use Doctrine\DBAL\Connection;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
@@ -65,8 +65,6 @@ class PageTreeRepository
         't3ver_wsid',
         't3ver_state',
         't3ver_stage',
-        't3ver_tstamp',
-        't3ver_move_id',
         'perms_userid',
         'perms_user',
         'perms_groupid',
@@ -122,14 +120,14 @@ class PageTreeRepository
      * Basically the page record, plus all child pages and their child pages recursively, stored within "_children" item.
      *
      * @param int $entryPoint the page ID to fetch the tree for
-     * @param callable $callback a callback to be used to check for permissions and filter out pages not to be included.
+     * @param callable|null $callback a callback to be used to check for permissions and filter out pages not to be included.
      * @param array $dbMounts
      * @param bool $resolveUserPermissions
      * @return array
      */
     public function getTree(
         int $entryPoint,
-        callable $callback = null,
+        ?callable $callback = null,
         array $dbMounts = [],
         $resolveUserPermissions = false
     ): array {
@@ -157,7 +155,7 @@ class PageTreeRepository
             return;
         }
         foreach ($tree['_children'] as $k => &$childPage) {
-            if (!call_user_func_array($callback, [$childPage])) {
+            if (!$callback($childPage)) {
                 unset($tree['_children'][$k]);
                 continue;
             }
@@ -170,29 +168,28 @@ class PageTreeRepository
      *
      * @param array $pageTree The page record of the top level page you want to get the page tree of
      * @param int $depth Number of levels to fetch
-     * @param array $entryPointIds entryPointIds to include
+     * @param ?array $entryPointIds entryPointIds to include (null in case no entry-points were provided)
      * @return array An array with page records and their children
      */
-    public function getTreeLevels(array $pageTree, int $depth, array $entryPointIds = []): array
+    public function getTreeLevels(array $pageTree, int $depth, ?array $entryPointIds = null): array
     {
         $groupedAndSortedPagesByPid = [];
-
-        if (count($entryPointIds) > 0) {
+        // the method was called without any entry-point information
+        if ($entryPointIds === null) {
+            $parentPageIds = [$pageTree['uid']];
+            // the method was called with entry-point information, that is not empty
+        } elseif ($entryPointIds !== []) {
             $pageRecords = $this->getPageRecords($entryPointIds);
             $groupedAndSortedPagesByPid[$pageTree['uid']] = $pageRecords;
             $parentPageIds = $entryPointIds;
-        } else {
-            $parentPageIds = [$pageTree['uid']];
         }
-
         for ($i = 0; $i < $depth; $i++) {
+            // stop in case the initial or recursive query did not have any pages
             if (empty($parentPageIds)) {
                 break;
             }
             $pageRecords = $this->getChildPageRecords($parentPageIds);
-
             $groupedAndSortedPagesByPid = $this->groupAndSortPages($pageRecords, $groupedAndSortedPagesByPid);
-
             $parentPageIds = array_column($pageRecords, 'uid');
         }
         $this->addChildrenToPage($pageTree, $groupedAndSortedPagesByPid);
@@ -230,11 +227,14 @@ class PageTreeRepository
             ->select(...$this->fields)
             ->from('pages')
             ->where(
-                $queryBuilder->expr()->eq('sys_language_uid', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('sys_language_uid', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT))
             )
             ->andWhere(
                 QueryHelper::stripLogicalOperatorPrefix($GLOBALS['BE_USER']->getPagePermsClause(Permission::PAGE_SHOW))
-            );
+            )
+            // ensure deterministic sorting
+            ->orderBy('sorting', 'ASC')
+            ->addOrderBy('uid', 'ASC');
 
         if (count($pageIds) > 0) {
             $queryBuilder->andWhere(
@@ -249,21 +249,19 @@ class PageTreeRepository
         }
 
         $pageRecords = $queryBuilder
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         // This is necessary to resolve all IDs in a workspace
         if ($this->currentWorkspace !== 0 && !empty($pageRecords)) {
-            $livePagePids = [];
             $livePageIds = [];
-            $movePlaceholderData = [];
+            $movedPages = [];
             foreach ($pageRecords as $pageRecord) {
                 $livePageIds[] = (int)$pageRecord['uid'];
-                $livePagePids[(int)$pageRecord['uid']] = (int)$pageRecord['pid'];
-                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_PLACEHOLDER) {
-                    $movePlaceholderData[$pageRecord['t3ver_move_id']] = [
+                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_POINTER) {
+                    $movedPages[$pageRecord['t3ver_oid']] = [
                         'pid' => (int)$pageRecord['pid'],
-                        'sorting' => (int)$pageRecord['sorting']
+                        'sorting' => (int)$pageRecord['sorting'],
                     ];
                 }
             }
@@ -288,20 +286,17 @@ class PageTreeRepository
                     ->where(
                         $queryBuilder->expr()->in('uid', $queryBuilder->createNamedParameter($recordIds, Connection::PARAM_INT_ARRAY))
                     )
-                    ->execute()
-                    ->fetchAll();
+                    // ensure deterministic sorting
+                    ->orderBy('sorting', 'ASC')
+                    ->addOrderBy('uid', 'ASC')
+                    ->executeQuery()
+                    ->fetchAllAssociative();
 
                 foreach ($pageRecords as &$pageRecord) {
-                    if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_PLACEHOLDER) {
-                        $liveRecord = BackendUtility::getRecord('pages', $pageRecord['t3ver_move_id']);
-                        $pageRecord['uid'] = (int)$liveRecord['uid'];
-                        $pageRecord['t3ver_oid'] = (int)$pageRecord['t3ver_move_id'];
-                        $pageRecord['title'] = $liveRecord['title'];
-                    } elseif ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_POINTER && !empty($movePlaceholderData[$pageRecord['t3ver_oid']])) {
+                    if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_POINTER && !empty($movedPages[$pageRecord['t3ver_oid']])) {
                         $pageRecord['uid'] = $pageRecord['t3ver_oid'];
-                        $pageRecord['sorting'] = (int)$movePlaceholderData[$pageRecord['t3ver_oid']]['sorting'];
-                        $pageRecord['t3ver_state'] = VersionState::MOVE_PLACEHOLDER;
-                        $pageRecord['pid'] = (int)$movePlaceholderData[$pageRecord['t3ver_oid']]['pid'];
+                        $pageRecord['sorting'] = (int)$movedPages[$pageRecord['t3ver_oid']]['sorting'];
+                        $pageRecord['pid'] = (int)$movedPages[$pageRecord['t3ver_oid']]['pid'];
                     } elseif ((int)$pageRecord['t3ver_oid'] > 0) {
                         $liveRecord = BackendUtility::getRecord('pages', $pageRecord['t3ver_oid']);
                         $pageRecord['sorting'] = (int)$liveRecord['sorting'];
@@ -309,6 +304,7 @@ class PageTreeRepository
                         $pageRecord['pid'] = (int)$liveRecord['pid'];
                     }
                 }
+                unset($pageRecord);
             } else {
                 $pageRecords = [];
             }
@@ -355,8 +351,8 @@ class PageTreeRepository
             ->select(...$this->fields)
             ->from('pages')
             ->where(
-            // Only show records in default language
-                $queryBuilder->expr()->eq('sys_language_uid', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                // Only show records in default language
+                $queryBuilder->expr()->eq('sys_language_uid', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT))
             );
 
         if ($resolveUserPermissions) {
@@ -365,7 +361,7 @@ class PageTreeRepository
             );
         }
 
-        $pageRecords = $query->execute()->fetchAll();
+        $pageRecords = $query->executeQuery()->fetchAllAssociative();
 
         $ids = array_column($pageRecords, 'uid');
         foreach ($dbMounts as $mount) {
@@ -381,17 +377,17 @@ class PageTreeRepository
         }
 
         $livePagePids = [];
-        $movePlaceholderData = [];
+        $movedPages = [];
         // This is necessary to resolve all IDs in a workspace
         if ($this->currentWorkspace !== 0 && !empty($pageRecords)) {
             $livePageIds = [];
             foreach ($pageRecords as $pageRecord) {
                 $livePageIds[] = (int)$pageRecord['uid'];
                 $livePagePids[(int)$pageRecord['uid']] = (int)$pageRecord['pid'];
-                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_PLACEHOLDER) {
-                    $movePlaceholderData[$pageRecord['t3ver_move_id']] = [
+                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_POINTER) {
+                    $movedPages[$pageRecord['t3ver_oid']] = [
                         'pid' => (int)$pageRecord['pid'],
-                        'sorting' => (int)$pageRecord['sorting']
+                        'sorting' => (int)$pageRecord['sorting'],
                     ];
                 }
             }
@@ -414,8 +410,8 @@ class PageTreeRepository
                 ->where(
                     $queryBuilder->expr()->in('uid', $recordIds)
                 )
-                ->execute()
-                ->fetchAll();
+                ->executeQuery()
+                ->fetchAllAssociative();
         }
 
         // Now set up sorting, nesting (tree-structure) for all pages based on pid+sorting fields
@@ -426,16 +422,13 @@ class PageTreeRepository
             // The uid+pid of the live-version record is fetched
             // This is done in order to avoid fetching records again (e.g. via BackendUtility::workspaceOL()
             if ((int)$pageRecord['t3ver_oid'] > 0) {
-                // When a move pointer is found, the pid+sorting of the MOVE_PLACEHOLDER should be used (this is the
-                // workspace record holding this information), also the t3ver_state is set to the MOVE_PLACEHOLDER
-                // because the record is then added
-                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_POINTER && !empty($movePlaceholderData[$pageRecord['t3ver_oid']])) {
-                    $parentPageId = (int)$movePlaceholderData[$pageRecord['t3ver_oid']]['pid'];
-                    $pageRecord['sorting'] = (int)$movePlaceholderData[$pageRecord['t3ver_oid']]['sorting'];
-                    $pageRecord['t3ver_state'] = VersionState::MOVE_PLACEHOLDER;
+                // When a move pointer is found, the pid+sorting of the versioned record should be used
+                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_POINTER && !empty($movedPages[$pageRecord['t3ver_oid']])) {
+                    $parentPageId = (int)$movedPages[$pageRecord['t3ver_oid']]['pid'];
+                    $pageRecord['sorting'] = (int)$movedPages[$pageRecord['t3ver_oid']]['sorting'];
                 } else {
                     // Just a record in a workspace (not moved etc)
-                    $parentPageId = (int)$livePagePids[$pageRecord['t3ver_oid']];
+                    $parentPageId = (int)($livePagePids[$pageRecord['t3ver_oid']] ?? $pageRecord['pid']);
                 }
                 // this is necessary so the links to the modules are still pointing to the live IDs
                 $pageRecord['uid'] = (int)$pageRecord['t3ver_oid'];
@@ -451,7 +444,7 @@ class PageTreeRepository
 
         $this->fullPageTree = [
             'uid' => 0,
-            'title' => $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'] ?: 'TYPO3'
+            'title' => $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'] ?: 'TYPO3',
         ];
         $this->addChildrenToPage($this->fullPageTree, $groupedAndSortedPagesByPid);
         return $this->fullPageTree;
@@ -518,7 +511,7 @@ class PageTreeRepository
         $expressionBuilder = $queryBuilder->expr();
 
         if ($this->currentWorkspace === 0) {
-            // Only include ws_id=0
+            // Only include records from live workspace
             $workspaceIdExpression = $expressionBuilder->eq('t3ver_wsid', 0);
         } else {
             // Include live records PLUS records from the given workspace
@@ -533,35 +526,48 @@ class PageTreeRepository
             ->from('pages')
             ->where(
                 // Only show records in default language
-                $expressionBuilder->eq('sys_language_uid', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)),
+                $expressionBuilder->eq('sys_language_uid', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)),
                 $workspaceIdExpression,
                 QueryHelper::stripLogicalOperatorPrefix($additionalWhereClause)
             );
 
         $searchParts = $expressionBuilder->orX();
         if (is_numeric($searchFilter) && $searchFilter > 0) {
-            $searchParts->add(
-                $expressionBuilder->eq('uid', $queryBuilder->createNamedParameter($searchFilter, \PDO::PARAM_INT))
-            );
+            // Ensure that the LIVE id is also found
+            if ($this->currentWorkspace > 0) {
+                $uidFilter = $expressionBuilder->or(
+                    $expressionBuilder->and(
+                        $expressionBuilder->eq('uid', $queryBuilder->createNamedParameter($searchFilter, Connection::PARAM_INT)),
+                        $expressionBuilder->eq('t3ver_wsid', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)),
+                    ),
+                    $expressionBuilder->and(
+                        $expressionBuilder->eq('t3ver_oid', $queryBuilder->createNamedParameter($searchFilter, Connection::PARAM_INT)),
+                        $expressionBuilder->eq('t3ver_wsid', $queryBuilder->createNamedParameter($this->currentWorkspace, Connection::PARAM_INT)),
+                    )
+                );
+            } else {
+                $uidFilter = $expressionBuilder->eq('uid', $queryBuilder->createNamedParameter($searchFilter, Connection::PARAM_INT));
+            }
+            $searchParts = $searchParts->with($uidFilter);
         }
         $searchFilter = '%' . $queryBuilder->escapeLikeWildcards($searchFilter) . '%';
 
         $searchWhereAlias = $expressionBuilder->orX(
             $expressionBuilder->like(
                 'nav_title',
-                $queryBuilder->createNamedParameter($searchFilter, \PDO::PARAM_STR)
+                $queryBuilder->createNamedParameter($searchFilter, Connection::PARAM_STR)
             ),
             $expressionBuilder->like(
                 'title',
-                $queryBuilder->createNamedParameter($searchFilter, \PDO::PARAM_STR)
+                $queryBuilder->createNamedParameter($searchFilter, Connection::PARAM_STR)
             )
         );
         $searchParts->add($searchWhereAlias);
 
         $queryBuilder->andWhere($searchParts);
         $pageRecords = $queryBuilder
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         $livePagePids = [];
         if ($this->currentWorkspace !== 0 && !empty($pageRecords)) {
@@ -572,10 +578,10 @@ class PageTreeRepository
                 if ((int)$pageRecord['t3ver_oid'] > 0) {
                     $livePagePids[(int)$pageRecord['t3ver_oid']] = (int)$pageRecord['pid'];
                 }
-                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_PLACEHOLDER) {
-                    $movePlaceholderData[$pageRecord['t3ver_move_id']] = [
+                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_POINTER) {
+                    $movedPages[$pageRecord['t3ver_oid']] = [
                         'pid' => (int)$pageRecord['pid'],
-                        'sorting' => (int)$pageRecord['sorting']
+                        'sorting' => (int)$pageRecord['sorting'],
                     ];
                 }
             }
@@ -602,8 +608,8 @@ class PageTreeRepository
                     );
                 $queryBuilder->andWhere($searchParts);
                 $pageRecords = $queryBuilder
-                    ->execute()
-                    ->fetchAll();
+                    ->executeQuery()
+                    ->fetchAllAssociative();
             }
         }
 
@@ -617,13 +623,10 @@ class PageTreeRepository
                 if ((int)$pageRecord['t3ver_state'] === VersionState::DELETE_PLACEHOLDER) {
                     continue;
                 }
-                // When a move pointer is found, the pid+sorting of the MOVE_PLACEHOLDER should be used (this is the
-                // workspace record holding this information), also the t3ver_state is set to the MOVE_PLACEHOLDER
-                // because the record is then added
-                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_POINTER && !empty($movePlaceholderData[$pageRecord['t3ver_oid']])) {
-                    $parentPageId = (int)$movePlaceholderData[$pageRecord['t3ver_oid']]['pid'];
-                    $pageRecord['sorting'] = (int)$movePlaceholderData[$pageRecord['t3ver_oid']]['sorting'];
-                    $pageRecord['t3ver_state'] = VersionState::MOVE_PLACEHOLDER;
+                // When a move pointer is found, the pid+sorting of the versioned record be used
+                if ((int)$pageRecord['t3ver_state'] === VersionState::MOVE_POINTER && !empty($movedPages[$pageRecord['t3ver_oid']])) {
+                    $parentPageId = (int)$movedPages[$pageRecord['t3ver_oid']]['pid'];
+                    $pageRecord['sorting'] = (int)$movedPages[$pageRecord['t3ver_oid']]['sorting'];
                 } else {
                     // Just a record in a workspace (not moved etc)
                     $parentPageId = (int)$livePagePids[$pageRecord['t3ver_oid']];
@@ -642,7 +645,7 @@ class PageTreeRepository
 
         $this->fullPageTree = [
             'uid' => 0,
-            'title' => $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'] ?: 'TYPO3'
+            'title' => $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'] ?: 'TYPO3',
         ];
         $this->addChildrenToPage($this->fullPageTree, $groupedAndSortedPagesByPid);
 
@@ -713,7 +716,7 @@ class PageTreeRepository
         foreach ($mountPoints as $mountPoint) {
             if ($mountPoint !== 0) {
                 if (!array_key_exists($mountPoint, $pages)) {
-                    $pages[$mountPoint] = BackendUtility::getRecord('pages', $mountPoint);
+                    $pages[$mountPoint] = BackendUtility::getRecordWSOL('pages', $mountPoint);
                     $pages[$mountPoint]['uid'] = (int)$pages[$mountPoint]['uid'];
                 }
                 $pages[$mountPoint]['pid'] = 0;
@@ -735,6 +738,11 @@ class PageTreeRepository
         foreach ($pages as $key => $pageRecord) {
             $parentPageId = (int)$pageRecord['pid'];
             $sorting = (int)$pageRecord['sorting'];
+            // If the page record was already added in another depth level, don't add it another time.
+            // This may happen, if entry points are intersecting each other (Entry point B is inside entry point A).
+            if (($groupedAndSortedPagesByPid[$parentPageId][$sorting]['uid'] ?? 0) === $pageRecord['uid']) {
+                continue;
+            }
             while (isset($groupedAndSortedPagesByPid[$parentPageId][$sorting])) {
                 $sorting++;
             }

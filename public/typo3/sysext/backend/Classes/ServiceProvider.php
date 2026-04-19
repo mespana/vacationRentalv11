@@ -24,15 +24,17 @@ use TYPO3\CMS\Backend\Http\RequestHandler;
 use TYPO3\CMS\Backend\Http\RouteDispatcher;
 use TYPO3\CMS\Backend\Routing\Route;
 use TYPO3\CMS\Backend\Routing\Router;
+use TYPO3\CMS\Backend\Routing\UriBuilder;
+use TYPO3\CMS\Core\Cache\Event\CacheWarmupEvent;
 use TYPO3\CMS\Core\Cache\Exception\InvalidDataException;
 use TYPO3\CMS\Core\Configuration\ConfigurationManager;
 use TYPO3\CMS\Core\Context\Context;
-use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\EventDispatcher\ListenerProvider;
 use TYPO3\CMS\Core\Exception as CoreException;
 use TYPO3\CMS\Core\Http\MiddlewareDispatcher;
 use TYPO3\CMS\Core\Http\MiddlewareStackResolver;
-use TYPO3\CMS\Core\Information\Typo3Version;
 use TYPO3\CMS\Core\Package\AbstractServiceProvider;
+use TYPO3\CMS\Core\Package\Cache\PackageDependentCacheIdentifier;
 
 /**
  * @internal
@@ -50,8 +52,10 @@ class ServiceProvider extends AbstractServiceProvider
             Application::class => [ static::class, 'getApplication' ],
             RequestHandler::class => [ static::class, 'getRequestHandler' ],
             RouteDispatcher::class => [ static::class, 'getRouteDispatcher' ],
+            UriBuilder::class => [ static::class, 'getUriBuilder' ],
             'backend.middlewares' => [ static::class, 'getBackendMiddlewares' ],
             'backend.routes' => [ static::class, 'getBackendRoutes' ],
+            'backend.routes.warmer' => [ static::class, 'getBackendRoutesWarmer' ],
         ];
     }
 
@@ -59,6 +63,7 @@ class ServiceProvider extends AbstractServiceProvider
     {
         return [
             Router::class => [ static::class, 'configureBackendRouter' ],
+            ListenerProvider::class => [ static::class, 'addEventListeners' ],
         ] + parent::getExtensions();
     }
 
@@ -78,12 +83,26 @@ class ServiceProvider extends AbstractServiceProvider
 
     public static function getRequestHandler(ContainerInterface $container): RequestHandler
     {
-        return new RequestHandler($container->get(RouteDispatcher::class));
+        return new RequestHandler(
+            $container->get(RouteDispatcher::class),
+            $container->get(UriBuilder::class),
+            $container->get(ListenerProvider::class)
+        );
     }
 
     public static function getRouteDispatcher(ContainerInterface $container): RouteDispatcher
     {
-        return self::new($container, RouteDispatcher::class, [$container]);
+        return self::new($container, RouteDispatcher::class, [
+            $container,
+            $container->get(UriBuilder::class),
+        ]);
+    }
+
+    public static function getUriBuilder(ContainerInterface $container): UriBuilder
+    {
+        return self::new($container, UriBuilder::class, [
+            $container->get(Router::class),
+        ]);
     }
 
     /**
@@ -97,12 +116,12 @@ class ServiceProvider extends AbstractServiceProvider
         return new ArrayObject($container->get(MiddlewareStackResolver::class)->resolve('backend'));
     }
 
-    public static function configureBackendRouter(ContainerInterface $container, Router $router = null): Router
+    public static function configureBackendRouter(ContainerInterface $container, ?Router $router = null): Router
     {
         $router = $router ?? self::new($container, Router::class);
         $cache = $container->get('cache.core');
 
-        $cacheIdentifier = 'BackendRoutes_' . sha1((string)(new Typo3Version()) . Environment::getProjectPath() . 'BackendRoutes');
+        $cacheIdentifier = $container->get(PackageDependentCacheIdentifier::class)->withPrefix('BackendRoutes')->toString();
         $routesFromPackages = $cache->require($cacheIdentifier);
         if ($routesFromPackages === false) {
             $routesFromPackages = $container->get('backend.routes')->getArrayCopy();
@@ -111,8 +130,13 @@ class ServiceProvider extends AbstractServiceProvider
 
         foreach ($routesFromPackages as $name => $options) {
             $path = $options['path'];
+            $methods = $options['methods'] ?? [];
             unset($options['path']);
+            unset($options['methods']);
             $route = new Route($path, $options);
+            if (count($methods) > 0) {
+                $route->setMethods($methods);
+            }
             $router->addRoute($name, $route);
         }
 
@@ -122,5 +146,24 @@ class ServiceProvider extends AbstractServiceProvider
     public static function getBackendRoutes(ContainerInterface $container): ArrayObject
     {
         return new ArrayObject();
+    }
+
+    public static function getBackendRoutesWarmer(ContainerInterface $container): \Closure
+    {
+        return static function (CacheWarmupEvent $event) use ($container) {
+            if ($event->hasGroup('system')) {
+                $cache = $container->get('cache.core');
+                $cacheIdentifier = $container->get(PackageDependentCacheIdentifier::class)->withPrefix('BackendRoutes')->toString();
+                $routesFromPackages = $container->get('backend.routes')->getArrayCopy();
+                $cache->set($cacheIdentifier, 'return ' . var_export($routesFromPackages, true) . ';');
+            }
+        };
+    }
+
+    public static function addEventListeners(ContainerInterface $container, ListenerProvider $listenerProvider): ListenerProvider
+    {
+        $listenerProvider->addListener(CacheWarmupEvent::class, 'backend.routes.warmer');
+
+        return $listenerProvider;
     }
 }

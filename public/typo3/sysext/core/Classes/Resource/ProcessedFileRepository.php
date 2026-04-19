@@ -20,6 +20,7 @@ use Psr\Log\LoggerAwareTrait;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Imaging\ImageManipulation\Area;
+use TYPO3\CMS\Core\Resource\Service\ConfigurationService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -88,7 +89,6 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
     protected function createDomainObject(array $databaseRow)
     {
         $originalFile = $this->factory->getFileObject((int)$databaseRow['original']);
-        $originalFile->setStorage($this->factory->getStorageObject($originalFile->getProperty('storage')));
         $taskType = $databaseRow['task_type'];
         // Allow deserialization of Area class, since Area objects get serialized in configuration
         // TODO: This should be changed to json encode and decode at some point
@@ -127,15 +127,15 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
                 ->where(
                     $queryBuilder->expr()->eq(
                         'storage',
-                        $queryBuilder->createNamedParameter($storage->getUid(), \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($storage->getUid(), Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->eq(
                         'identifier',
-                        $queryBuilder->createNamedParameter($identifier, \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter($identifier, Connection::PARAM_STR)
                     )
                 )
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
             if ($databaseRow) {
                 $processedFileObject = $this->createDomainObject($databaseRow);
@@ -161,11 +161,11 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
             ->where(
                 $queryBuilder->expr()->eq(
                     'storage',
-                    $queryBuilder->createNamedParameter($storage->getUid(), \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($storage->getUid(), Connection::PARAM_INT)
                 )
             )
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
     }
 
     /**
@@ -205,6 +205,7 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
         if ($processedFile->isPersisted()) {
             $uid = (int)$processedFile->getUid();
             $updateFields = $this->cleanUnavailableColumns($processedFile->toArray());
+            unset($updateFields['uid']);
             $updateFields['tstamp'] = time();
 
             $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($this->table);
@@ -212,7 +213,7 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
                 $this->table,
                 $updateFields,
                 [
-                    'uid' => (int)$uid
+                    'uid' => (int)$uid,
                 ],
                 ['configuration' => Connection::PARAM_LOB]
             );
@@ -236,16 +237,16 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
             ->where(
                 $queryBuilder->expr()->eq(
                     'original',
-                    $queryBuilder->createNamedParameter($file->getUid(), \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($file->getUid(), Connection::PARAM_INT)
                 ),
-                $queryBuilder->expr()->eq('task_type', $queryBuilder->createNamedParameter($taskType, \PDO::PARAM_STR)),
+                $queryBuilder->expr()->eq('task_type', $queryBuilder->createNamedParameter($taskType, Connection::PARAM_STR)),
                 $queryBuilder->expr()->eq(
                     'configurationsha1',
-                    $queryBuilder->createNamedParameter(sha1(serialize($configuration)), \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter(sha1((new ConfigurationService())->serialize($configuration)), Connection::PARAM_STR)
                 )
             )
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
 
         if (is_array($databaseRow)) {
             $processedFile = $this->createDomainObject($databaseRow);
@@ -274,13 +275,13 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
             ->where(
                 $queryBuilder->expr()->eq(
                     'original',
-                    $queryBuilder->createNamedParameter($file->getUid(), \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($file->getUid(), Connection::PARAM_INT)
                 )
             )
-            ->execute();
+            ->executeQuery();
 
         $itemList = [];
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             $itemList[] = $this->createDomainObject($row);
         }
         return $itemList;
@@ -298,23 +299,23 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getQueryBuilderForTable($this->table);
         $where = [
-            $queryBuilder->expr()->neq('identifier', $queryBuilder->createNamedParameter('', \PDO::PARAM_STR))
+            $queryBuilder->expr()->neq('identifier', $queryBuilder->createNamedParameter('', Connection::PARAM_STR)),
         ];
         if ($storageUid !== null) {
             $where[] = $queryBuilder->expr()->eq(
                 'storage',
-                $queryBuilder->createNamedParameter($storageUid, \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter($storageUid, Connection::PARAM_INT)
             );
         }
         $result = $queryBuilder
             ->select('*')
             ->from($this->table)
             ->where(...$where)
-            ->execute();
+            ->executeQuery();
 
         $errorCount = 0;
 
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             if ($storageUid && (int)$storageUid !== (int)$row['storage']) {
                 continue;
             }
@@ -323,12 +324,11 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
                 $file->getStorage()->setEvaluatePermissions(false);
                 $file->delete(true);
             } catch (\Exception $e) {
-                $this->logger->error(
-                    'Failed to delete file "' . $row['identifier'] . '" in storage uid ' . $row['storage'] . '.',
-                    [
-                        'exception' => $e
-                    ]
-                );
+                $this->logger->error('Failed to delete file {identifier} in storage uid {storage}.', [
+                    'identifier' => $row['identifier'],
+                    'storage' => $row['storage'],
+                    'exception' => $e,
+                ]);
                 ++$errorCount;
             }
         }
@@ -342,7 +342,7 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
             // else remove db rows of this storage only
             GeneralUtility::makeInstance(ConnectionPool::class)
                 ->getConnectionForTable($this->table)
-                ->delete($this->table, ['storage' => $storageUid], [\PDO::PARAM_INT]);
+                ->delete($this->table, ['storage' => $storageUid], [Connection::PARAM_INT]);
         }
 
         return $errorCount;
@@ -361,7 +361,7 @@ class ProcessedFileRepository extends AbstractRepository implements LoggerAwareI
         if (empty($this->tableColumns[$this->table])) {
             $this->tableColumns[$this->table] = GeneralUtility::makeInstance(ConnectionPool::class)
                 ->getConnectionForTable($this->table)
-                ->getSchemaManager()
+                ->createSchemaManager()
                 ->listTableColumns($this->table);
         }
 

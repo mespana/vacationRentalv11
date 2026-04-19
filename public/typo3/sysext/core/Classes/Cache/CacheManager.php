@@ -19,6 +19,7 @@ use TYPO3\CMS\Core\Cache\Backend\BackendInterface;
 use TYPO3\CMS\Core\Cache\Backend\NullBackend;
 use TYPO3\CMS\Core\Cache\Backend\TransientMemoryBackend;
 use TYPO3\CMS\Core\Cache\Backend\Typo3DatabaseBackend;
+use TYPO3\CMS\Core\Cache\Event\CacheFlushEvent;
 use TYPO3\CMS\Core\Cache\Exception\DuplicateIdentifierException;
 use TYPO3\CMS\Core\Cache\Exception\InvalidBackendException;
 use TYPO3\CMS\Core\Cache\Exception\InvalidCacheException;
@@ -60,7 +61,7 @@ class CacheManager implements SingletonInterface
         'frontend' => VariableFrontend::class,
         'backend' => Typo3DatabaseBackend::class,
         'options' => [],
-        'groups' => ['all']
+        'groups' => ['all'],
     ];
 
     /**
@@ -277,6 +278,32 @@ class CacheManager implements SingletonInterface
         $this->createAllCaches();
         foreach ($this->caches as $cache) {
             $cache->flushByTags($tags);
+        }
+    }
+
+    /**
+     * @return string[]
+     * @internal
+     */
+    public function getCacheGroups(): array
+    {
+        $groups = array_keys($this->cacheGroups);
+
+        foreach ($this->cacheConfigurations as $config) {
+            foreach ($config['groups'] ?? [] as $group) {
+                if (!in_array($group, $groups, true)) {
+                    $groups[] = $group;
+                }
+            }
+        }
+
+        return $groups;
+    }
+
+    public function handleCacheFlushEvent(CacheFlushEvent $event): void
+    {
+        foreach ($event->getGroups() as $group) {
+            $this->flushCachesInGroup($group);
         }
     }
 

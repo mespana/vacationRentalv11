@@ -19,15 +19,20 @@ use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Database\Platform\PlatformInformation;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
 use TYPO3\CMS\Core\Database\RelationHandler;
 use TYPO3\CMS\Core\DataHandling\DataHandler;
 use TYPO3\CMS\Core\DataHandling\ReferenceIndexUpdater;
+use TYPO3\CMS\Core\Exception\SiteNotFoundException;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Site\SiteFinder;
+use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
+use TYPO3\CMS\Core\Versioning\VersionState;
 
 /**
  * This processor analyzes the provided data-map before actually being process
@@ -56,12 +61,12 @@ class DataMapProcessor
     protected $allDataMap = [];
 
     /**
-     * @var array
+     * @var array<string, array>
      */
     protected $modifiedDataMap = [];
 
     /**
-     * @var array
+     * @var array<string, array<int, array>>
      */
     protected $sanitizationMap = [];
 
@@ -96,7 +101,7 @@ class DataMapProcessor
     public static function instance(
         array $dataMap,
         BackendUserAuthentication $backendUser,
-        ReferenceIndexUpdater $referenceIndexUpdater = null
+        ?ReferenceIndexUpdater $referenceIndexUpdater = null
     ) {
         return GeneralUtility::makeInstance(
             static::class,
@@ -114,7 +119,7 @@ class DataMapProcessor
     public function __construct(
         array $dataMap,
         BackendUserAuthentication $backendUser,
-        ReferenceIndexUpdater $referenceIndexUpdater = null
+        ?ReferenceIndexUpdater $referenceIndexUpdater = null
     ) {
         $this->allDataMap = $dataMap;
         $this->modifiedDataMap = $dataMap;
@@ -301,7 +306,7 @@ class DataMapProcessor
             );
         }
 
-        $fieldNameMap = array_combine($fieldNames, $fieldNames);
+        $fieldNameMap = array_combine($fieldNames, $fieldNames) ?: [];
         // separate fields, that are submitted in data-map, but not defined as custom
         $this->sanitizationMap[$item->getTableName()][$item->getId()] = array_intersect_key(
             $this->allDataMap[$item->getTableName()][$item->getId()],
@@ -333,7 +338,7 @@ class DataMapProcessor
         if (MathUtility::canBeInterpretedAsInteger($fromId)) {
             $fromRecord = BackendUtility::getRecordWSOL(
                 $item->getTableName(),
-                $fromId,
+                (int)$fromId,
                 $fieldNameList
             );
         }
@@ -462,10 +467,7 @@ class DataMapProcessor
      */
     protected function synchronizeDirectRelations(DataMapItem $item, string $fieldName, array $fromRecord)
     {
-        $specialTableName = null;
         $configuration = $GLOBALS['TCA'][$item->getTableName()]['columns'][$fieldName];
-        $isSpecialLanguageField = ($configuration['config']['special'] ?? null) === 'languages';
-
         $fromId = $fromRecord['uid'];
         if ($this->isSetInDataMap($item->getTableName(), $fromId, $fieldName)) {
             $fromValue = $this->allDataMap[$item->getTableName()][$fromId][$fieldName];
@@ -478,7 +480,6 @@ class DataMapProcessor
         if (
             empty($configuration['config']['MM'])
             || $this->isSetInDataMap($item->getTableName(), $fromId, $fieldName)
-            || $isSpecialLanguageField
         ) {
             $this->modifyDataMap(
                 $item->getTableName(),
@@ -487,17 +488,13 @@ class DataMapProcessor
             );
             return;
         }
-        // resolve the language special table name
-        if ($isSpecialLanguageField) {
-            $specialTableName = 'sys_language';
-        }
         // fetch MM relations from storage
         $type = $configuration['config']['type'];
         $manyToManyTable = $configuration['config']['MM'];
-        if ($type === 'group' && $configuration['config']['internal_type'] === 'db') {
-            $tableNames = trim($configuration['config']['allowed'] ?? '');
-        } elseif ($configuration['config']['type'] === 'select') {
-            $tableNames = ($specialTableName ?? $configuration['config']['foreign_table'] ?? '');
+        if ($type === 'group' && !empty(trim($configuration['config']['allowed'] ?? ''))) {
+            $tableNames = trim($configuration['config']['allowed']);
+        } elseif ($configuration['config']['type'] === 'select' || $configuration['config']['type'] === 'category') {
+            $tableNames = $configuration['config']['foreign_table'] ?? '';
         } else {
             return;
         }
@@ -560,7 +557,7 @@ class DataMapProcessor
 
         // The dependent ID map points from language parent/source record to
         // localization, thus keys: parents/sources & values: localizations
-        $dependentIdMap = $this->fetchDependentIdMap($foreignTableName, $suggestedAncestorIds, $item->getLanguage());
+        $dependentIdMap = $this->fetchDependentIdMap($foreignTableName, $suggestedAncestorIds, (int)$item->getLanguage());
         // filter incomplete structures - this is a drawback of DataHandler's remap stack, since
         // just created IRRE translations still belong to the language parent - filter them out
         $suggestedAncestorIds = array_diff($suggestedAncestorIds, array_values($dependentIdMap));
@@ -576,7 +573,7 @@ class DataMapProcessor
         // non-persisted elements that should be duplicated in data-map directly
         $populateAncestorIds = array_diff($missingAncestorIds, $createAncestorIds);
         // this desired state map defines the final result of child elements in their parent translation
-        $desiredIdMap = array_combine($suggestedAncestorIds, $suggestedAncestorIds);
+        $desiredIdMap = array_combine($suggestedAncestorIds, $suggestedAncestorIds) ?: [];
         // update existing translations in the desired state map
         foreach ($dependentIdMap as $ancestorId => $translationId) {
             if (isset($desiredIdMap[$ancestorId])) {
@@ -660,7 +657,7 @@ class DataMapProcessor
                     $adjustCopiedValues = $this->applyLocalizationReferences(
                         $foreignTableName,
                         $createAncestorId,
-                        $item->getLanguage(),
+                        (int)$item->getLanguage(),
                         $fieldNames,
                         []
                     );
@@ -683,7 +680,7 @@ class DataMapProcessor
                     $duplicatedValues = $this->applyLocalizationReferences(
                         $foreignTableName,
                         $populateAncestorId,
-                        $item->getLanguage(),
+                        (int)$item->getLanguage(),
                         $fieldNames,
                         $duplicatedValues
                     );
@@ -693,7 +690,7 @@ class DataMapProcessor
                     $duplicatedValues = $this->prefixLanguageTitle(
                         $foreignTableName,
                         $populateAncestorId,
-                        $item->getLanguage(),
+                        (int)$item->getLanguage(),
                         $duplicatedValues
                     );
                 }
@@ -876,26 +873,54 @@ class DataMapProcessor
             return [];
         }
 
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable($tableName);
-        $queryBuilder->getRestrictions()
-            ->removeAll()
-            ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-            ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->backendUser->workspace));
-        $statement = $queryBuilder
-            ->select(...array_values($fieldNames))
-            ->from($tableName)
-            ->where(
+        $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($tableName);
+        $queryBuilder = $connection->createQueryBuilder();
+        $queryBuilder->getRestrictions()->removeAll()
+            // NOT using WorkspaceRestriction here since it's wrong in this case. See ws OR restriction below.
+            ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
+
+        $expressions = [];
+        if (BackendUtility::isTableWorkspaceEnabled($tableName)) {
+            $expressions[] = $queryBuilder->expr()->eq('t3ver_wsid', 0);
+        }
+        if ($this->backendUser->workspace > 0 && BackendUtility::isTableWorkspaceEnabled($tableName)) {
+            // If this is a workspace record (t3ver_wsid = be-user-workspace), then fetch this one
+            // if it is NOT a deleted placeholder (t3ver_state=2), but ok with casual overlay (t3ver_state=0),
+            // new ws-record (t3ver_state=1), or moved record (t3ver_state=4).
+            // It *might* be possible to simplify this since it may be the case that ws-deleted records are
+            // impossible to be incoming here at all? But this query is a safe thing, so we go with it for now.
+            $expressions[] = $queryBuilder->expr()->and(
+                $queryBuilder->expr()->eq('t3ver_wsid', $queryBuilder->createNamedParameter($this->backendUser->workspace, Connection::PARAM_INT)),
                 $queryBuilder->expr()->in(
-                    'uid',
-                    $queryBuilder->createNamedParameter($ids, Connection::PARAM_INT_ARRAY)
-                )
-            )
-            ->execute();
+                    't3ver_state',
+                    $queryBuilder->createNamedParameter(
+                        [VersionState::DEFAULT_STATE, VersionState::NEW_PLACEHOLDER, VersionState::MOVE_POINTER],
+                        Connection::PARAM_INT_ARRAY
+                    )
+                ),
+            );
+        }
 
         $translationValues = [];
-        foreach ($statement as $record) {
-            $translationValues[$record['uid']] = $record;
+        $maxBindParameters = PlatformInformation::getMaxBindParameters($connection->getDatabasePlatform());
+        // We are using the max bind parameter value as way to retrieve the data in chunks. However, we are not
+        // using up the placeholders by providing the id list directly, we keep this calculation to avoid hitting
+        // max query size limitation in most cases. If that is hit, it can be increased by adjusting the dbms setting.
+        foreach (array_chunk($ids, $maxBindParameters, true) as $chunk) {
+            $result = $queryBuilder
+                ->select(...array_values($fieldNames))
+                ->from($tableName)
+                ->where(
+                    $queryBuilder->expr()->in(
+                        'uid',
+                        $queryBuilder->quoteArrayBasedValueListToIntegerList($chunk)
+                    ),
+                    $queryBuilder->expr()->or(...$expressions)
+                )
+                ->executeQuery();
+            while ($record = $result->fetchAssociative()) {
+                $translationValues[$record['uid']] = $record;
+            }
         }
         return $translationValues;
     }
@@ -1043,7 +1068,7 @@ class DataMapProcessor
             // implicit: use origin pointer if table cannot be translated
             if (!$isTranslatable) {
                 $ancestorId = (int)$dependentElement[$fieldNames['origin']];
-            // only consider element if it reflects the desired language
+                // only consider element if it reflects the desired language
             } elseif ((int)$dependentElement[$fieldNames['language']] === $desiredLanguage) {
                 $ancestorId = $this->resolveAncestorId($fieldNames, $dependentElement);
             } else {
@@ -1060,7 +1085,8 @@ class DataMapProcessor
                     $ancestorIdMap[$ancestorId]
                 );
                 if (!empty($possibleChainedIds)) {
-                    $ancestorId = $possibleChainedIds[0];
+                    // use the first found id from `$possibleChainedIds`
+                    $ancestorId = reset($possibleChainedIds);
                     $dependentIdMap[$ancestorId] = $dependentId;
                 }
             }
@@ -1085,70 +1111,75 @@ class DataMapProcessor
             return [];
         }
 
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable($tableName);
-        $queryBuilder->getRestrictions()
-            ->removeAll()
-            ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-            ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->backendUser->workspace));
-
-        $zeroParameter = $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT);
+        $connection = GeneralUtility::makeInstance(ConnectionPool::class)
+            ->getConnectionForTable($tableName);
         $ids = $this->filterNumericIds($ids);
-        $idsParameter = $queryBuilder->createNamedParameter($ids, Connection::PARAM_INT_ARRAY);
-
-        // fetch by language dependency
-        if (!empty($fieldNames['language']) && !empty($fieldNames['parent'])) {
-            $ancestorPredicates = [
-                $queryBuilder->expr()->in(
-                    $fieldNames['parent'],
-                    $idsParameter
-                )
-            ];
-            if (!empty($fieldNames['source'])) {
-                $ancestorPredicates[] = $queryBuilder->expr()->in(
-                    $fieldNames['source'],
-                    $idsParameter
-                );
-            }
-            $predicates = [
-                // must be any kind of localization
-                $queryBuilder->expr()->gt(
-                    $fieldNames['language'],
-                    $zeroParameter
-                ),
-                // must be in connected mode
-                $queryBuilder->expr()->gt(
-                    $fieldNames['parent'],
-                    $zeroParameter
-                ),
-                // any parent or source pointers
-                $queryBuilder->expr()->orX(...$ancestorPredicates),
-            ];
-        } elseif (!empty($fieldNames['origin'])) {
-            // fetch by origin dependency ("copied from")
-            $predicates = [
-                $queryBuilder->expr()->in(
-                    $fieldNames['origin'],
-                    $idsParameter
-                )
-            ];
-        } else {
-            // otherwise: stop execution
-            throw new \InvalidArgumentException(
-                'Invalid combination of query field names given',
-                1487192370
-            );
-        }
-
-        $statement = $queryBuilder
-            ->select(...array_values($fieldNames))
-            ->from($tableName)
-            ->andWhere(...$predicates)
-            ->execute();
+        $maxBindParameters = PlatformInformation::getMaxBindParameters($connection->getDatabasePlatform());
 
         $dependentElements = [];
-        foreach ($statement as $record) {
-            $dependentElements[] = $record;
+        foreach (array_chunk($ids, $maxBindParameters, true) as $idsChunked) {
+            $queryBuilder = $connection->createQueryBuilder();
+            $queryBuilder->getRestrictions()
+                ->removeAll()
+                ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
+                ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->backendUser->workspace));
+
+            $zeroParameter = $queryBuilder->createNamedParameter(0, Connection::PARAM_INT);
+            $idsParameter = $queryBuilder->quoteArrayBasedValueListToIntegerList($idsChunked);
+
+            // fetch by language dependency
+            if (!empty($fieldNames['language']) && !empty($fieldNames['parent'])) {
+                $ancestorPredicates = [
+                    $queryBuilder->expr()->in(
+                        $fieldNames['parent'],
+                        $idsParameter
+                    ),
+                ];
+                if (!empty($fieldNames['source'])) {
+                    $ancestorPredicates[] = $queryBuilder->expr()->in(
+                        $fieldNames['source'],
+                        $idsParameter
+                    );
+                }
+                $predicates = [
+                    // must be any kind of localization
+                    $queryBuilder->expr()->gt(
+                        $fieldNames['language'],
+                        $zeroParameter
+                    ),
+                    // must be in connected mode
+                    $queryBuilder->expr()->gt(
+                        $fieldNames['parent'],
+                        $zeroParameter
+                    ),
+                    // any parent or source pointers
+                    $queryBuilder->expr()->or(...$ancestorPredicates),
+                ];
+            } elseif (!empty($fieldNames['origin'])) {
+                // fetch by origin dependency ("copied from")
+                $predicates = [
+                    $queryBuilder->expr()->in(
+                        $fieldNames['origin'],
+                        $idsParameter
+                    ),
+                ];
+            } else {
+                // otherwise: stop execution
+                throw new \InvalidArgumentException(
+                    'Invalid combination of query field names given',
+                    1487192370
+                );
+            }
+
+            $statement = $queryBuilder
+                ->select(...array_values($fieldNames))
+                ->from($tableName)
+                ->andWhere(...$predicates)
+                ->executeQuery();
+
+            while ($record = $statement->fetchAssociative()) {
+                $dependentElements[] = $record;
+            }
         }
         return $dependentElements;
     }
@@ -1164,7 +1195,7 @@ class DataMapProcessor
     {
         return array_filter(
             $items,
-            function (DataMapItem $item) use ($type) {
+            static function (DataMapItem $item) use ($type) {
                 return $item->getType() === $type;
             }
         );
@@ -1180,7 +1211,7 @@ class DataMapProcessor
     {
         $ids = array_filter(
             $ids,
-            function ($id) {
+            static function ($id) {
                 return MathUtility::canBeInterpretedAsInteger($id);
             }
         );
@@ -1213,7 +1244,7 @@ class DataMapProcessor
     protected function mapRelationItemId(array $relationItems)
     {
         return array_map(
-            function (array $relationItem) {
+            static function (array $relationItem) {
                 return (int)$relationItem['id'];
             },
             $relationItems
@@ -1275,30 +1306,6 @@ class DataMapProcessor
     }
 
     /**
-     * Duplicates an item from data-map and prefixes language title,
-     * if applicable for the accordant field name.
-     *
-     * @param string $tableName
-     * @param string|int $fromId
-     * @param int $language
-     * @param array $fieldNames
-     * @param bool $localize
-     * @return array
-     * @deprecated Not used anymore, split into applyLocalizationReferences() and prefixLanguageTitle()
-     */
-    protected function duplicateFromDataMap(string $tableName, $fromId, int $language, array $fieldNames, bool $localize): array
-    {
-        $data = $this->allDataMap[$tableName][$fromId] ?? [];
-        // just return if localization cannot be applied
-        if (empty($language) || !$localize) {
-            return $data;
-        }
-        $data = $this->applyLocalizationReferences($tableName, $fromId, $language, $fieldNames, $data);
-        $data = $this->prefixLanguageTitle($tableName, $fromId, $language, $data);
-        return $data;
-    }
-
-    /**
      * Applies localization references to given raw data-map item.
      *
      * @param string $tableName
@@ -1346,7 +1353,6 @@ class DataMapProcessor
      */
     protected function prefixLanguageTitle(string $tableName, $fromId, int $language, array $data): array
     {
-        $prefix = '';
         $prefixFieldNames = array_intersect(
             array_keys($data),
             $this->getPrefixLanguageTitleFieldNames($tableName)
@@ -1355,25 +1361,46 @@ class DataMapProcessor
             return $data;
         }
 
-        $languageService = $this->getLanguageService();
-        $languageRecord = BackendUtility::getRecord('sys_language', $language, 'title');
-        [$pageId] = BackendUtility::getTSCpid($tableName, $fromId, $data['pid'] ?? null);
-
-        $tsConfigTranslateToMessage = BackendUtility::getPagesTSconfig($pageId)['TCEMAIN.']['translateToMessage'] ?? '';
-        if (!empty($tsConfigTranslateToMessage)) {
-            $prefix = $tsConfigTranslateToMessage;
-            if ($languageService !== null) {
-                $prefix = $languageService->sL($prefix);
-            }
-            $prefix = sprintf($prefix, $languageRecord['title']);
+        [$pageId] = BackendUtility::getTSCpid($tableName, (int)$fromId, $data['pid'] ?? null);
+        $tsConfig = BackendUtility::getPagesTSconfig($pageId)['TCEMAIN.'] ?? [];
+        if (($translateToMessage = (string)($tsConfig['translateToMessage'] ?? '')) === '') {
+            // Return in case translateToMessage had been unset
+            return $data;
         }
-        if (empty($prefix)) {
-            $prefix = 'Translate to ' . $languageRecord['title'] . ':';
+
+        $tableRelatedConfig = $tsConfig['default.'] ?? [];
+        ArrayUtility::mergeRecursiveWithOverrule(
+            $tableRelatedConfig,
+            $tsConfig['table.'][$tableName . '.'] ?? []
+        );
+        if ($tableRelatedConfig['disablePrependAtCopy'] ?? false) {
+            // Return in case "disablePrependAtCopy" is set for this table
+            return $data;
+        }
+
+        try {
+            $site = GeneralUtility::makeInstance(SiteFinder::class)->getSiteByPageId($pageId);
+            $siteLanguage = $site->getLanguageById($language);
+            $languageTitle = $siteLanguage->getTitle();
+        } catch (SiteNotFoundException | \InvalidArgumentException $e) {
+            $languageTitle = '';
+        }
+
+        $languageService = $this->getLanguageService();
+        if ($languageService !== null) {
+            $translateToMessage = $languageService->sL($translateToMessage);
+        }
+        $translateToMessage = sprintf($translateToMessage, $languageTitle);
+
+        if ($translateToMessage === '') {
+            // Return for edge cases when the translateToMessage got empty, e.g. because the referenced LLL
+            // label is empty or only contained a placeholder which is replaced by an empty language title.
+            return $data;
         }
 
         foreach ($prefixFieldNames as $prefixFieldName) {
             // @todo The hook in DataHandler is not applied here
-            $data[$prefixFieldName] = '[' . $prefix . '] ' . $data[$prefixFieldName];
+            $data[$prefixFieldName] = '[' . $translateToMessage . '] ' . $data[$prefixFieldName];
         }
 
         return $data;
@@ -1489,16 +1516,12 @@ class DataMapProcessor
 
         $configuration = $GLOBALS['TCA'][$tableName]['columns'][$fieldName]['config'];
 
-        return
-            $configuration['type'] === 'group'
-                && ($configuration['internal_type'] ?? null) === 'db'
-                && !empty($configuration['allowed'])
-            || $configuration['type'] === 'select'
-                && (
-                    !empty($configuration['foreign_table'])
-                        && !empty($GLOBALS['TCA'][$configuration['foreign_table']])
-                    || ($configuration['special'] ?? null) === 'languages'
-                )
+        return ($configuration['type'] === 'group' && !empty($configuration['allowed']))
+            || (
+                ($configuration['type'] === 'select' || $configuration['type'] === 'category')
+                && !empty($configuration['foreign_table'])
+                && !empty($GLOBALS['TCA'][$configuration['foreign_table']])
+            )
             || $this->isInlineRelationField($tableName, $fieldName)
         ;
     }

@@ -112,6 +112,21 @@ var cookieman = (function () {
         }
     }
 
+    /**
+     * Intercepts clicks on elements with `data-cookieman-show` attribute
+     * even when they are not yet in the DOM.
+     */
+    function onBodyClick(e) {
+        const target = e.target
+        if (!target) {
+            return
+        }
+
+        if (target.dataset.hasOwnProperty('cookiemanShow')) {
+            cookieman.show()
+        }
+    }
+
     function onSaveClick(e) {
         e.preventDefault()
         saveSelections()
@@ -352,9 +367,11 @@ var cookieman = (function () {
         // xxx.yy
         var secondLevelDomain = fullDomain.split('.').slice(-2).join('.')
         Cookies.remove(name)
-        Cookies.remove(name, {path: ''})
+        Cookies.remove(name, {path: '/'})
         Cookies.remove(name, {path: '', domain: fullDomain})
+        Cookies.remove(name, {path: '/', domain: fullDomain})
         Cookies.remove(name, {path: '', domain: '.' + secondLevelDomain})
+        Cookies.remove(name, {path: '/', domain: '.' + secondLevelDomain})
     }
 
     function init() {
@@ -377,6 +394,13 @@ var cookieman = (function () {
                 onSaveClick
             )
         }
+
+        // Intercepts clicks on elements with `data-cookieman-show` attribute
+        // even when they are not yet in the DOM.
+        document.body.addEventListener(
+            'click',
+            onBodyClick
+        )
 
         // load form state
         loadCheckboxStates()
@@ -466,4 +490,4 @@ var cookieman = (function () {
          */
         eventsEl: eventsEl
     }
-}())
+}());

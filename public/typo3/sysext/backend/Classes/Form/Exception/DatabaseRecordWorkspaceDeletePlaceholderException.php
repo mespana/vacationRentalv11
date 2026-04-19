@@ -27,12 +27,12 @@ class DatabaseRecordWorkspaceDeletePlaceholderException extends Exception
     /**
      * @var string Table name
      */
-    protected $tableName;
+    protected string $tableName;
 
     /**
      * @var int Table row uid
      */
-    protected $uid;
+    protected int $uid;
 
     /**
      * Constructor overwrites default constructor.

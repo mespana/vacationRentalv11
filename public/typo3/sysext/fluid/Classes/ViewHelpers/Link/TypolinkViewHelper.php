@@ -51,6 +51,21 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
  *
  * Depending on current page, routing and page path configuration.
  *
+ * TextWrap usage
+ * --------------
+ *
+ * ::
+ *
+ *    <f:link.typolink parameter="123" textWrap="<span>|</span>"/>
+ *
+ * Output::
+ *
+ *    <a href="/some/page">
+ *       <span>Page title of some page wrapped in span</span>
+ *    </a>
+ *
+ * Depending on current page, routing and page path configuration.
+ *
  * Full parameter usage
  * --------------------
  *
@@ -95,13 +110,12 @@ class TypolinkViewHelper extends AbstractViewHelper
         $this->registerArgument('language', 'string', 'link to a specific language - defaults to the current language, use a language ID or "current" to enforce a specific language', false, null);
         $this->registerArgument('additionalParams', 'string', 'Additional query parameters to be attached to the resulting URL', false, '');
         $this->registerArgument('additionalAttributes', 'array', 'Additional tag attributes to be added directly to the resulting HTML tag', false, []);
-        // @deprecated useCacheHash
-        $this->registerArgument('useCacheHash', 'bool', 'Deprecated: You should not need this.', false, null);
         $this->registerArgument('addQueryString', 'bool', 'If set, the current query parameters will be kept in the URL', false, false);
-        $this->registerArgument('addQueryStringMethod', 'string', 'Method to use when keeping query parameters (only active if addQueryString is set)', false, 'GET');
+        $this->registerArgument('addQueryStringMethod', 'string', 'This argument is not evaluated anymore and will be removed in TYPO3 v12.');
         $this->registerArgument('addQueryStringExclude', 'string', 'Define parameters to be excluded from the query string (only active if addQueryString is set)', false, '');
         $this->registerArgument('absolute', 'bool', 'Ensure the resulting URL is an absolute URL', false, false);
         $this->registerArgument('parts-as', 'string', 'Variable name containing typoLink parts (if any)', false, 'typoLinkParts');
+        $this->registerArgument('textWrap', 'string', 'Wrap the link using the typoscript "wrap" data type', false, '');
     }
 
     /**
@@ -116,9 +130,6 @@ class TypolinkViewHelper extends AbstractViewHelper
      */
     public static function renderStatic(array $arguments, \Closure $renderChildrenClosure, RenderingContextInterface $renderingContext)
     {
-        if (isset($arguments['useCacheHash'])) {
-            trigger_error('Using the argument "useCacheHash" in <f:link.typolink> ViewHelper has no effect anymore. Remove the argument in your fluid template, as it will result in a fatal error.', E_USER_DEPRECATED);
-        }
         $parameter = $arguments['parameter'] ?? '';
         $partsAs = $arguments['parts-as'] ?? 'typoLinkParts';
 
@@ -144,8 +155,10 @@ class TypolinkViewHelper extends AbstractViewHelper
 
     protected static function invokeContentObjectRenderer(array $arguments, string $typoLinkParameter, string $content): string
     {
+        if (isset($arguments['addQueryStringMethod'])) {
+            trigger_error('Using the argument "addQueryStringMethod" in <f:link.typolink> ViewHelper has no effect anymore and will be removed in TYPO3 v12. Remove the argument in your fluid template, as it will result in a fatal error.', E_USER_DEPRECATED);
+        }
         $addQueryString = $arguments['addQueryString'] ?? false;
-        $addQueryStringMethod = $arguments['addQueryStringMethod'] ?? 'GET';
         $addQueryStringExclude = $arguments['addQueryStringExclude'] ?? '';
         $absolute = $arguments['absolute'] ?? false;
         $aTagParams = static::serializeTagParameters($arguments);
@@ -161,9 +174,12 @@ class TypolinkViewHelper extends AbstractViewHelper
         if ($addQueryString) {
             $instructions['addQueryString'] = $addQueryString;
             $instructions['addQueryString.'] = [
-                'method' => $addQueryStringMethod,
                 'exclude' => $addQueryStringExclude,
             ];
+        }
+        if ((string)($arguments['textWrap'] ?? '') !== '') {
+            $instructions['ATagBeforeWrap'] = true;
+            $instructions['wrap'] = $arguments['textWrap'];
         }
 
         $contentObject = GeneralUtility::makeInstance(ContentObjectRenderer::class);
@@ -176,7 +192,7 @@ class TypolinkViewHelper extends AbstractViewHelper
         $extraAttributes = [];
         $additionalAttributes = $arguments['additionalAttributes'] ?? [];
         foreach ($additionalAttributes as $attributeName => $attributeValue) {
-            $extraAttributes[] = $attributeName . '="' . htmlspecialchars($attributeValue) . '"';
+            $extraAttributes[] = $attributeName . '="' . htmlspecialchars((string)$attributeValue) . '"';
         }
         return implode(' ', $extraAttributes);
     }

@@ -17,12 +17,18 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Database\Driver;
 
-use Doctrine\DBAL\Driver\PDOException;
-use Doctrine\DBAL\Driver\PDOStatement as DoctrineDbalPDOStatement;
+use Doctrine\DBAL\Driver\PDO\Exception as PDOException;
+use Doctrine\DBAL\Driver\PDO\Statement as DoctrineDbalPDOStatement;
 use PDO;
 
 class PDOStatement extends DoctrineDbalPDOStatement
 {
+    /**
+     * The method fetchAll() is moved into a separate trait to switch method signatures
+     * depending on the PHP major version in use to support PHP8
+     */
+    use PDOStatementImplementation;
+
     /**
      * Map resources to string like is done for e.g. in mysqli driver
      *
@@ -32,16 +38,11 @@ class PDOStatement extends DoctrineDbalPDOStatement
     protected function mapResourceToString($record)
     {
         if (is_array($record)) {
-            return array_map(
-                static function ($value) {
-                    if (is_resource($value)) {
-                        $value = stream_get_contents($value);
-                    }
-
-                    return $value;
-                },
-                $record
-            );
+            foreach ($record as $k => $value) {
+                if (is_resource($value)) {
+                    $record[$k] = stream_get_contents($value);
+                }
+            }
         }
 
         return $record;
@@ -64,16 +65,12 @@ class PDOStatement extends DoctrineDbalPDOStatement
     /**
      * {@inheritdoc}
      */
-    public function fetchAll($fetchMode = null, $fetchArgument = null, $ctorArgs = null)
+    public function fetchOne($columnIndex = 0)
     {
         try {
-            $records = parent::fetchAll($fetchMode, $fetchArgument, $ctorArgs);
-
-            if ($records !== false) {
-                $records = array_map([$this, 'mapResourceToString'], $records);
-            }
-
-            return $records;
+            $record = parent::fetchColumn($columnIndex);
+            $record = $this->mapResourceToString($record);
+            return $record;
         } catch (\PDOException $exception) {
             throw new PDOException($exception);
         }
@@ -84,12 +81,6 @@ class PDOStatement extends DoctrineDbalPDOStatement
      */
     public function fetchColumn($columnIndex = 0)
     {
-        try {
-            $record = parent::fetchColumn($columnIndex);
-            $record = $this->mapResourceToString($record);
-            return $record;
-        } catch (\PDOException $exception) {
-            throw new PDOException($exception);
-        }
+        return $this->fetchOne($columnIndex);
     }
 }

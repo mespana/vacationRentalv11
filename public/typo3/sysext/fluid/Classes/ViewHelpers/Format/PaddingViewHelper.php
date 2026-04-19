@@ -22,7 +22,7 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithContentArgumentAndRenderS
 
 /**
  * Formats a string using PHPs :php:`str_pad` function.
- * See https://www.php.net/manual/function.str_pad.php.
+ * See https://www.php.net/manual/en/function.str-pad.
  *
  * Examples
  * ========
@@ -96,7 +96,7 @@ class PaddingViewHelper extends AbstractViewHelper
         $padTypes = [
             'left' => STR_PAD_LEFT,
             'right' => STR_PAD_RIGHT,
-            'both' => STR_PAD_BOTH
+            'both' => STR_PAD_BOTH,
         ];
         $padType = $arguments['padType'];
         if (!isset($padTypes[$padType])) {

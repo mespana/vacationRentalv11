@@ -33,7 +33,7 @@ class TcaInlineExpandCollapseState implements FormDataProviderInterface
     public function addData(array $result)
     {
         if (empty($result['inlineExpandCollapseStateArray'])) {
-            $fullInlineState = json_decode($this->getBackendUser()->uc['inlineView'] ?? null, true);
+            $fullInlineState = json_decode($this->getBackendUser()->uc['inlineView'] ?? '', true);
             if (!is_array($fullInlineState)) {
                 $fullInlineState = [];
             }
@@ -51,7 +51,7 @@ class TcaInlineExpandCollapseState implements FormDataProviderInterface
                 // Default case for a single record
                 if ($result['command'] !== 'new') {
                     $table = $result['tableName'];
-                    $uid = $result['databaseRow']['uid'];
+                    $uid = $result['databaseRow']['uid'] ?? 0;
                     if (!empty($fullInlineState[$table][$uid])) {
                         $inlineStateForTable = $fullInlineState[$table][$uid];
                     }
@@ -67,7 +67,7 @@ class TcaInlineExpandCollapseState implements FormDataProviderInterface
             $collapseAll = isset($inlineConfig['appearance']['collapseAll']) && $inlineConfig['appearance']['collapseAll'];
             $expandAll = isset($inlineConfig['appearance']['collapseAll']) && !$inlineConfig['appearance']['collapseAll'];
             $expandCollapseStateArray = $result['inlineExpandCollapseStateArray'];
-            $foreignTable = $result['inlineParentConfig']['foreign_table'];
+            $foreignTable = $result['inlineParentConfig']['foreign_table'] ?? null;
             $isExpandedByUcState = isset($expandCollapseStateArray[$foreignTable])
                 && is_array($expandCollapseStateArray[$foreignTable])
                 && in_array($result['databaseRow']['uid'], $expandCollapseStateArray[$foreignTable]) !== false;

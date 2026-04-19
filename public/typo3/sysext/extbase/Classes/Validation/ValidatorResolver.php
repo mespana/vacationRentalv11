@@ -18,7 +18,6 @@ namespace TYPO3\CMS\Extbase\Validation;
 use TYPO3\CMS\Core\Log\LogManager;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
 use TYPO3\CMS\Extbase\Reflection\ReflectionService;
 use TYPO3\CMS\Extbase\Utility\TypeHandlingUtility;
 use TYPO3\CMS\Extbase\Validation\Exception\NoSuchValidatorException;
@@ -34,11 +33,6 @@ use TYPO3\CMS\Extbase\Validation\Validator\ValidatorInterface;
 class ValidatorResolver implements SingletonInterface
 {
     /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
-     */
-    protected $objectManager;
-
-    /**
      * @var \TYPO3\CMS\Extbase\Reflection\ReflectionService
      */
     protected $reflectionService;
@@ -47,14 +41,6 @@ class ValidatorResolver implements SingletonInterface
      * @var array
      */
     protected $baseValidatorConjunctions = [];
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
-    {
-        $this->objectManager = $objectManager;
-    }
 
     /**
      * @param \TYPO3\CMS\Extbase\Reflection\ReflectionService $reflectionService
@@ -83,7 +69,15 @@ class ValidatorResolver implements SingletonInterface
              */
             $validatorObjectName = ValidatorClassNameResolver::resolve($validatorType);
 
-            $validator = $this->objectManager->get($validatorObjectName, $validatorOptions);
+            if (method_exists($validatorObjectName, 'setOptions')) {
+                /** @var ValidatorInterface $validator */
+                $validator = GeneralUtility::makeInstance($validatorObjectName);
+                $validator->setOptions($validatorOptions);
+            } else {
+                // @deprecated since v11: v12 ValidatorInterface requires setOptions() to be implemented and skips the above test.
+                /** @var ValidatorInterface $validator */
+                $validator = GeneralUtility::makeInstance($validatorObjectName, $validatorOptions);
+            }
 
             // Move this check into ClassSchema
             if (!($validator instanceof ValidatorInterface)) {
@@ -147,8 +141,8 @@ class ValidatorResolver implements SingletonInterface
             $classSchema = $this->reflectionService->getClassSchema($targetClassName);
 
             // Model based validator
-            /** @var \TYPO3\CMS\Extbase\Validation\Validator\GenericObjectValidator $objectValidator */
-            $objectValidator = $this->objectManager->get(GenericObjectValidator::class, []);
+            /** @var GenericObjectValidator $objectValidator */
+            $objectValidator = GeneralUtility::makeInstance(GenericObjectValidator::class, []);
             foreach ($classSchema->getProperties() as $property) {
                 if ($property->getType() === null) {
                     // todo: The type is only necessary here for further analyzations whether it's a simple type or
@@ -168,11 +162,11 @@ class ValidatorResolver implements SingletonInterface
                             CollectionValidator::class,
                             [
                                 'elementType' => $property->getElementType(),
-                                'validationGroups' => $validationGroups
+                                'validationGroups' => $validationGroups,
                             ]
                         );
                         $objectValidator->addPropertyValidator($property->getName(), $collectionValidator);
-                    } elseif (class_exists($propertyTargetClassName) && !TypeHandlingUtility::isCoreType($propertyTargetClassName) && !in_array(SingletonInterface::class, class_implements($propertyTargetClassName, true), true)) {
+                    } elseif (class_exists($propertyTargetClassName) && !TypeHandlingUtility::isCoreType($propertyTargetClassName) && !in_array(SingletonInterface::class, class_implements($propertyTargetClassName, true) ?: [], true)) {
                         /*
                          * class_exists($propertyTargetClassName) checks, if the type of the property is an object
                          * instead of a simple type. Like DateTime or another model.

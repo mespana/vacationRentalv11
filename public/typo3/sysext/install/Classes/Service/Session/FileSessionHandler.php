@@ -78,12 +78,13 @@ class FileSessionHandler implements \SessionHandlerInterface
      * @param string $id
      * @return string A filename
      */
-    private function getSessionFile($id)
+    private function getSessionFile(string $id)
     {
         $sessionSavePath = $this->getSessionSavePath();
         return $sessionSavePath . '/hash_' . $this->getSessionHash($id);
     }
 
+    #[\ReturnTypeWillChange]
     /**
      * Open function. See @session_set_save_handler
      *
@@ -96,6 +97,7 @@ class FileSessionHandler implements \SessionHandlerInterface
         return true;
     }
 
+    #[\ReturnTypeWillChange]
     /**
      * Close function. See @session_set_save_handler
      *
@@ -106,6 +108,7 @@ class FileSessionHandler implements \SessionHandlerInterface
         return true;
     }
 
+    #[\ReturnTypeWillChange]
     /**
      * Read session data. See @session_set_save_handler
      *
@@ -136,6 +139,7 @@ class FileSessionHandler implements \SessionHandlerInterface
         return $content;
     }
 
+    #[\ReturnTypeWillChange]
     /**
      * Write session data. See @session_set_save_handler
      *
@@ -175,6 +179,7 @@ class FileSessionHandler implements \SessionHandlerInterface
         return $result;
     }
 
+    #[\ReturnTypeWillChange]
     /**
      * Destroys one session. See @session_set_save_handler
      *
@@ -193,6 +198,7 @@ class FileSessionHandler implements \SessionHandlerInterface
      * @param int $maxLifeTime The setting of session.gc_maxlifetime
      * @return bool
      */
+    #[\ReturnTypeWillChange]
     public function gc($maxLifeTime)
     {
         $sessionSavePath = $this->getSessionSavePath();
@@ -227,7 +233,7 @@ class FileSessionHandler implements \SessionHandlerInterface
     /**
      * Returns the session ID of the running session.
      *
-     * @return string the session ID
+     * @return string|false the session ID
      */
     public function getSessionId()
     {
@@ -242,7 +248,7 @@ class FileSessionHandler implements \SessionHandlerInterface
      * @throws \TYPO3\CMS\Install\Exception
      * @return string the session hash
      */
-    private function getSessionHash($sessionId = '')
+    private function getSessionHash(string $sessionId = '')
     {
         if (empty($GLOBALS['TYPO3_CONF_VARS']['SYS']['encryptionKey'])) {
             throw new \TYPO3\CMS\Install\Exception(
@@ -263,7 +269,7 @@ class FileSessionHandler implements \SessionHandlerInterface
      * @param string $sessionSavePath The absolute path to the session files
      * @throws \TYPO3\CMS\Install\Exception
      */
-    private function ensureSessionSavePathExists($sessionSavePath)
+    private function ensureSessionSavePathExists(string $sessionSavePath)
     {
         if (!is_dir($sessionSavePath)) {
             try {

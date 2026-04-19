@@ -37,7 +37,7 @@ class TreelistCacheUpdateHooks
     private $updateRequiringFields = [
         'pid',
         'php_tree_stop',
-        'extendToSubpages'
+        'extendToSubpages',
     ];
 
     /**
@@ -94,7 +94,7 @@ class TreelistCacheUpdateHooks
     }
 
     /**
-     * Waits for DataHandler commands and looks for deleted pages or swapped pages, if found
+     * Waits for DataHandler commands and looks for deleted pages or published pages, if found
      * further changes take place to determine whether the cache needs to be updated
      *
      * @param string $command The TCE command
@@ -106,8 +106,11 @@ class TreelistCacheUpdateHooks
     public function processCmdmap_postProcess($command, $table, $recordId, $commandValue, DataHandler $dataHandler)
     {
         $action = (is_array($commandValue) && isset($commandValue['action'])) ? (string)$commandValue['action'] : '';
-        if ($table === 'pages' && ($command === 'delete' || ($command === 'version' && $action === 'swap'))) {
+        if ($table === 'pages' && ($command === 'delete' || ($command === 'version' && $action === 'publish'))) {
             $affectedRecord = BackendUtility::getRecord($table, $recordId, '*', '', false);
+            if (!is_array($affectedRecord)) {
+                return;
+            }
             $affectedPageUid = $affectedRecord['uid'];
             $affectedPagePid = $affectedRecord['pid'];
 
@@ -116,7 +119,7 @@ class TreelistCacheUpdateHooks
             if ($command === 'delete') {
                 $updatedFields['deleted'] = 1;
             } else {
-                // page was published to live (swapped)
+                // page was published to live
                 $updatedFields['t3ver_wsid'] = 0;
             }
             $clearCacheActions = $this->determineClearCacheActions(
@@ -258,7 +261,7 @@ class TreelistCacheUpdateHooks
                         $queryBuilder->createNamedParameter($rootLineIds, Connection::PARAM_INT_ARRAY)
                     )
                 )
-                ->execute();
+                ->executeStatement();
         }
     }
 
@@ -277,7 +280,7 @@ class TreelistCacheUpdateHooks
             ->where(
                 $queryBuilder->expr()->inSet('treelist', $queryBuilder->quote($affectedPage))
             )
-            ->execute();
+            ->executeStatement();
     }
 
     /**
@@ -297,7 +300,7 @@ class TreelistCacheUpdateHooks
                 $queryBuilder->expr()->inSet('treelist', $queryBuilder->quote($affectedPage))
             )
             ->set('expires', $expirationTime)
-            ->execute();
+            ->executeStatement();
     }
 
     /**
@@ -312,10 +315,10 @@ class TreelistCacheUpdateHooks
             ->where(
                 $queryBuilder->expr()->lte(
                     'expires',
-                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], Connection::PARAM_INT)
                 )
             )
-            ->execute();
+            ->executeStatement();
     }
 
     /**

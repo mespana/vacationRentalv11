@@ -85,11 +85,11 @@ class TableBuilder
     /**
      * TableBuilder constructor.
      *
-     * @param \Doctrine\DBAL\Platforms\AbstractPlatform $platform
+     * @param \Doctrine\DBAL\Platforms\AbstractPlatform|null $platform
      * @throws \InvalidArgumentException
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      */
-    public function __construct(AbstractPlatform $platform = null)
+    public function __construct(?AbstractPlatform $platform = null)
     {
         // Register custom data types as no connection might have
         // been established yet so the types would not be available
@@ -229,7 +229,7 @@ class TableBuilder
         $indexName = $item->indexName->getQuotedName();
 
         $columnNames = array_map(
-            function (IndexColumnName $columnName) {
+            static function (IndexColumnName $columnName) {
                 if ($columnName->length) {
                     return $columnName->columnName->getQuotedName() . '(' . $columnName->length . ')';
                 }
@@ -256,8 +256,7 @@ class TableBuilder
                 $index->addFlag('spatial');
             }
 
-            $this->table = GeneralUtility::makeInstance(
-                Table::class,
+            $this->table = new Table(
                 $this->table->getQuotedName($this->platform),
                 $this->table->getColumns(),
                 array_merge($this->table->getIndexes(), [strtolower($indexName) => $index]),
@@ -279,7 +278,7 @@ class TableBuilder
     {
         $indexName = $item->indexName->getQuotedName() ?: null;
         $localColumnNames = array_map(
-            function (IndexColumnName $columnName) {
+            static function (IndexColumnName $columnName) {
                 return $columnName->columnName->getQuotedName();
             },
             $item->columnNames
@@ -292,16 +291,16 @@ class TableBuilder
      *
      * @param string[] $localColumnNames
      * @param \TYPO3\CMS\Core\Database\Schema\Parser\AST\ReferenceDefinition $referenceDefinition
-     * @param string $indexName
+     * @param string|null $indexName
      */
     protected function addForeignKeyConstraint(
         array $localColumnNames,
         ReferenceDefinition $referenceDefinition,
-        string $indexName = null
+        ?string $indexName = null
     ) {
         $foreignTableName = $referenceDefinition->tableName->getQuotedName();
         $foreignColumnNames = array_map(
-            function (IndexColumnName $columnName) {
+            static function (IndexColumnName $columnName) {
                 return $columnName->columnName->getQuotedName();
             },
             $referenceDefinition->columnNames
@@ -328,7 +327,6 @@ class TableBuilder
      */
     protected function getDoctrineColumnTypeName(AbstractDataType $dataType): string
     {
-        $doctrineType = null;
         switch (get_class($dataType)) {
             case TinyIntDataType::class:
                 // TINYINT is MySQL specific and mapped to a standard SMALLINT

@@ -24,6 +24,7 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
  * Class to register category configurations.
+ * @deprecated since v11, will be removed in v12
  */
 class CategoryRegistry implements SingletonInterface
 {
@@ -248,6 +249,12 @@ class CategoryRegistry implements SingletonInterface
             $GLOBALS['TYPO3_CONF_VARS']['SYS']['defaultCategorizedTables'],
             true
         );
+        if ($defaultCategorizedTables !== []) {
+            trigger_error(
+                '$GLOBALS[\'TYPO3_CONF_VARS\'][\'SYS\'][\'defaultCategorizedTables\'] is deprecated and will be removed in v12. Register category fields with the TCA type "category" instead.',
+                E_USER_DEPRECATED
+            );
+        }
         foreach ($defaultCategorizedTables as $defaultCategorizedTable) {
             if (!$this->isRegistered($defaultCategorizedTable)) {
                 $this->add('core', $defaultCategorizedTable, 'categories');
@@ -267,7 +274,6 @@ class CategoryRegistry implements SingletonInterface
      */
     protected function addToAllTCAtypes($tableName, $fieldName, array $options)
     {
-
         // Makes sure to add more TCA to an existing structure
         if (isset($GLOBALS['TCA'][$tableName]['columns'])) {
             if (empty($options['fieldList'])) {
@@ -391,7 +397,7 @@ class CategoryRegistry implements SingletonInterface
             'type' => 'select',
             'renderType' => 'selectTree',
             'foreign_table' => 'sys_category',
-            'foreign_table_where' => ' AND sys_category.sys_language_uid IN (-1, 0)',
+            'foreign_table_where' => ' AND {#sys_category}.{#sys_language_uid} IN (-1, 0)',
             'MM' => 'sys_category_record_mm',
             'MM_opposite_field' => 'items',
             'MM_match_fields' => [

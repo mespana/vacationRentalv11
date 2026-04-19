@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Core\TimeTracker;
 
+use Psr\Log\LogLevel;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\SingletonInterface;
@@ -44,7 +45,7 @@ class TimeTracker implements SingletonInterface
     /**
      * Is set via finish() with the millisecond time when the request handler is finished.
      *
-     * @var int
+     * @var float
      */
     protected $finishtime = 0;
 
@@ -69,27 +70,37 @@ class TimeTracker implements SingletonInterface
         'flag_messages' => 1,
         'flag_content' => 0,
         'allTime' => 0,
-        'keyLgd' => 40
+        'keyLgd' => 40,
     ];
 
     /**
      * @var array
      */
     public $wrapError = [
+        // the numeric items can be removed in TYPO3 v12.0.
         0 => ['', ''],
         1 => ['<strong>', '</strong>'],
         2 => ['<strong style="color:#ff6600;">', '</strong>'],
-        3 => ['<strong style="color:#ff0000;">', '</strong>']
+        3 => ['<strong style="color:#ff0000;">', '</strong>'],
+        LogLevel::INFO => ['', ''],
+        LogLevel::NOTICE => ['<strong>', '</strong>'],
+        LogLevel::WARNING => ['<strong style="color:#ff6600;">', '</strong>'],
+        LogLevel::ERROR => ['<strong style="color:#ff0000;">', '</strong>'],
     ];
 
     /**
      * @var array
      */
     public $wrapIcon = [
+        // the numeric items can be removed in TYPO3 v12.0.
         0 => '',
         1 => 'actions-document-info',
         2 => 'status-dialog-warning',
-        3 => 'status-dialog-error'
+        3 => 'status-dialog-error',
+        LogLevel::INFO => '',
+        LogLevel::NOTICE => 'actions-document-info',
+        LogLevel::WARNING => 'status-dialog-warning',
+        LogLevel::ERROR => 'status-dialog-error',
     ];
 
     /**
@@ -196,7 +207,7 @@ class TimeTracker implements SingletonInterface
             'tsStack' => $this->tsStack,
             'value' => $value,
             'starttime' => microtime(true),
-            'stackPointer' => $this->tsStackPointer
+            'stackPointer' => $this->tsStackPointer,
         ];
     }
 
@@ -224,10 +235,10 @@ class TimeTracker implements SingletonInterface
      * Logs the TypoScript entry
      *
      * @param string $content The message string
-     * @param int $num Message type: 0: information, 1: message, 2: warning, 3: error
+     * @param string|int $logLevel Message type: 0: information, 1: message, 2: warning, 3: error or the LogLevel constants - will become the LogLevel constants only in TYPO3 v12.0.
      * @see \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer::CONTENT()
      */
-    public function setTSlogMessage($content, $num = 0)
+    public function setTSlogMessage($content, $logLevel = LogLevel::INFO)
     {
         if (!$this->isEnabled) {
             return;
@@ -240,7 +251,7 @@ class TimeTracker implements SingletonInterface
             $placeholder = '<br /><span style="width: 300px; height: 1px; display: inline-block;"></span>';
         }
         $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        $this->tsStackLog[$k]['message'][] = $iconFactory->getIcon($this->wrapIcon[$num], Icon::SIZE_SMALL)->render() . $this->wrapError[$num][0] . htmlspecialchars($content) . $this->wrapError[$num][1] . $placeholder;
+        $this->tsStackLog[$k]['message'][] = $iconFactory->getIcon($this->wrapIcon[$logLevel], Icon::SIZE_SMALL)->render() . $this->wrapError[$logLevel][0] . htmlspecialchars($content) . $this->wrapError[$logLevel][1] . $placeholder;
     }
 
     /**
@@ -367,10 +378,10 @@ class TimeTracker implements SingletonInterface
         }
         // Calculate times and keys for the tsStackLog
         foreach ($this->tsStackLog as $uniqueId => &$data) {
-            $data['endtime'] = $this->getDifferenceToStarttime($data['endtime']);
-            $data['starttime'] = $this->getDifferenceToStarttime($data['starttime']);
+            $data['endtime'] = $this->getDifferenceToStarttime($data['endtime'] ?? 0);
+            $data['starttime'] = $this->getDifferenceToStarttime($data['starttime'] ?? 0);
             $data['deltatime'] = $data['endtime'] - $data['starttime'];
-            if (is_array($data['tsStack'])) {
+            if (isset($data['tsStack']) && is_array($data['tsStack'])) {
                 $data['key'] = implode($data['stackPointer'] ? '.' : '/', end($data['tsStack']));
             }
         }
@@ -378,7 +389,7 @@ class TimeTracker implements SingletonInterface
         // Create hierarchical array of keys pointing to the stack
         $arr = [];
         foreach ($this->tsStackLog as $uniqueId => $data) {
-            $this->createHierarchyArray($arr, $data['level'], $uniqueId);
+            $this->createHierarchyArray($arr, $data['level'] ?? 0, $uniqueId);
         }
         // Parsing the registered content and create icon-html for the tree
         $this->tsStackLog[$arr['0.'][0]]['content'] = $this->fixContent($arr['0.'], $this->tsStackLog[$arr['0.'][0]]['content'] ?? '', '', $arr['0.'][0]);
@@ -419,7 +430,8 @@ class TimeTracker implements SingletonInterface
             }
             // Key label:
             $keyLabel = '';
-            if (!$flag_tree && $data['stackPointer']) {
+            $stackPointer = $data['stackPointer'] ?? false;
+            if (!$flag_tree && $stackPointer) {
                 $temp = [];
                 foreach ($data['tsStack'] as $k => $v) {
                     $temp[] = GeneralUtility::fixed_lgd_cs(implode($k ? '.' : '/', $v), -$keyLgd);
@@ -438,24 +450,25 @@ class TimeTracker implements SingletonInterface
                 $theLabel = $data['key'];
             }
             $theLabel = GeneralUtility::fixed_lgd_cs($theLabel, -$keyLgd);
-            $theLabel = $data['stackPointer'] ? '<span class="stackPointer">' . $theLabel . '</span>' : $theLabel;
+            $theLabel = $stackPointer ? '<span class="stackPointer">' . $theLabel . '</span>' : $theLabel;
             $keyLabel = $theLabel . $keyLabel;
             $item .= '<th scope="row" class="typo3-adminPanel-table-cell-key ' . $logRowClass . '">' . ($flag_tree ? $data['icons'] : '') . $this->fw($keyLabel) . '</th>';
             // Key value:
             $keyValue = $data['value'];
             $item .= '<td class="' . $logRowClass . ' typo3-adminPanel-tsLogTime">' . $this->fw(htmlspecialchars($keyValue)) . '</td>';
+            $ownTime = (string)($data['owntime'] ?? '');
             if ($this->printConf['allTime']) {
-                $item .= '<td class="' . $logRowClass . ' typo3-adminPanel-tsLogTime"> ' . $this->fw($data['starttime']) . '</td>';
-                $item .= '<td class="' . $logRowClass . ' typo3-adminPanel-tsLogTime"> ' . $this->fw($data['owntime']) . '</td>';
+                $item .= '<td class="' . $logRowClass . ' typo3-adminPanel-tsLogTime"> ' . $this->fw((string)$data['starttime']) . '</td>';
+                $item .= '<td class="' . $logRowClass . ' typo3-adminPanel-tsLogTime"> ' . $this->fw($ownTime) . '</td>';
                 $item .= '<td class="' . $logRowClass . ' typo3-adminPanel-tsLogTime"> ' . $this->fw(($data['subtime'] ? '+' . $data['subtime'] : '')) . '</td>';
                 $item .= '<td class="' . $logRowClass . ' typo3-adminPanel-tsLogTime"> ' . $this->fw(($data['subtime'] ? '=' . $data['deltatime'] : '')) . '</td>';
             } else {
-                $item .= '<td class="' . $logRowClass . ' typo3-adminPanel-tsLogTime"> ' . $this->fw($data['owntime']) . '</td>';
+                $item .= '<td class="' . $logRowClass . ' typo3-adminPanel-tsLogTime"> ' . $this->fw($ownTime) . '</td>';
             }
             // Messages:
             $msgArr = [];
             $msg = '';
-            if ($flag_messages && is_array($data['message'])) {
+            if ($flag_messages && is_array($data['message'] ?? null)) {
                 foreach ($data['message'] as $v) {
                     $msgArr[] = nl2br($v);
                 }
@@ -513,14 +526,19 @@ class TimeTracker implements SingletonInterface
                 $PM = '<span class="treeline-icon treeline-icon-join' . ($lastEntry ? 'bottom' : '') . '"></span>';
 
                 $this->tsStackLog[$v]['icons'] = $depthData . $PM;
-                if ($this->tsStackLog[$v]['content'] !== '') {
+                if (($this->tsStackLog[$v]['content'] ?? '') !== '') {
                     $content = str_replace($this->tsStackLog[$v]['content'], $v, $content);
                 }
                 if ($hasChildren) {
                     $lineClass = $lastEntry ? 'treeline-icon-clear' : 'treeline-icon-line';
-                    $this->tsStackLog[$v]['content'] = $this->fixContent($arr[$k . '.'], $this->tsStackLog[$v]['content'], $depthData . '<span class="treeline-icon ' . $lineClass . '"></span>', $v);
+                    $this->tsStackLog[$v]['content'] = $this->fixContent(
+                        $arr[$k . '.'],
+                        ($this->tsStackLog[$v]['content'] ?? ''),
+                        $depthData . '<span class="treeline-icon ' . $lineClass . '"></span>',
+                        $v
+                    );
                 } else {
-                    $this->tsStackLog[$v]['content'] = $this->fixCLen($this->tsStackLog[$v]['content'], $this->tsStackLog[$v]['value']);
+                    $this->tsStackLog[$v]['content'] = $this->fixCLen(($this->tsStackLog[$v]['content'] ?? ''), $this->tsStackLog[$v]['value']);
                     $this->tsStackLog[$v]['subtime'] = '';
                     $this->tsStackLog[$v]['owntime'] = $this->tsStackLog[$v]['deltatime'];
                 }
@@ -591,6 +609,9 @@ class TimeTracker implements SingletonInterface
         if ($pointer > 0) {
             end($arr);
             $k = key($arr);
+            if (!is_array($arr[(int)$k . '.'] ?? null)) {
+                $arr[(int)$k . '.'] = [];
+            }
             $this->createHierarchyArray($arr[(int)$k . '.'], $pointer - 1, $uniqueId);
         } else {
             $arr[] = $uniqueId;

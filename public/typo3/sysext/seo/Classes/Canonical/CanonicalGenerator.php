@@ -47,15 +47,19 @@ class CanonicalGenerator
      */
     protected $eventDispatcher;
 
-    public function __construct(TypoScriptFrontendController $typoScriptFrontendController = null, EventDispatcherInterface $eventDispatcher = null)
+    public function __construct(?TypoScriptFrontendController $typoScriptFrontendController = null, ?EventDispatcherInterface $eventDispatcher = null)
     {
-        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::getContainer()->get(EventDispatcherInterface::class);
+        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::makeInstance(EventDispatcherInterface::class);
         $this->typoScriptFrontendController = $typoScriptFrontendController ?? $this->getTypoScriptFrontendController();
         $this->pageRepository = GeneralUtility::makeInstance(PageRepository::class);
     }
 
     public function generate(): string
     {
+        if ($this->typoScriptFrontendController->config['config']['disableCanonical'] ?? false) {
+            return '';
+        }
+
         $event = $this->eventDispatcher->dispatch(new ModifyUrlForCanonicalTagEvent(''));
         $href = $event->getUrl();
 
@@ -64,12 +68,12 @@ class CanonicalGenerator
         }
 
         if (empty($href)) {
-            // 1) Check if page show content from other page
-            $href = $this->checkContentFromPid();
+            // 1) Check if page has canonical URL set
+            $href = $this->checkForCanonicalLink();
         }
         if (empty($href)) {
-            // 2) Check if page has canonical URL set
-            $href = $this->checkForCanonicalLink();
+            // 2) Check if page show content from other page
+            $href = $this->checkContentFromPid();
         }
         if (empty($href)) {
             // 3) Fallback, create canonical URL
@@ -78,9 +82,9 @@ class CanonicalGenerator
 
         if (!empty($href)) {
             $canonical = '<link ' . GeneralUtility::implodeAttributes([
-                    'rel' => 'canonical',
-                    'href' => $href
-                ], true) . '/>' . LF;
+                'rel' => 'canonical',
+                'href' => $href,
+            ], true) . '/>' . LF;
             $this->typoScriptFrontendController->additionalHeaderData[] = $canonical;
             return $canonical;
         }
@@ -144,15 +148,14 @@ class CanonicalGenerator
             'forceAbsoluteUrl' => true,
             'addQueryString' => true,
             'addQueryString.' => [
-                'method' => 'GET',
                 'exclude' => implode(
                     ',',
                     CanonicalizationUtility::getParamsToExcludeForCanonicalizedUrl(
                         (int)$this->typoScriptFrontendController->id,
                         (array)$GLOBALS['TYPO3_CONF_VARS']['FE']['additionalCanonicalizedUrlParameters']
                     )
-                )
-            ]
+                ),
+            ],
         ]);
         $this->typoScriptFrontendController->MP = $previousMp;
         return $link;

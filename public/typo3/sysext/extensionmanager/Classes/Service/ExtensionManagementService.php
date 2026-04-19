@@ -16,14 +16,17 @@
 namespace TYPO3\CMS\Extensionmanager\Service;
 
 use Psr\EventDispatcher\EventDispatcherInterface;
+use TYPO3\CMS\Core\Configuration\ExtensionConfiguration;
+use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Package\Event\BeforePackageActivationEvent;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extensionmanager\Domain\Model\DownloadQueue;
 use TYPO3\CMS\Extensionmanager\Domain\Model\Extension;
+use TYPO3\CMS\Extensionmanager\Exception\ExtensionManagerException;
+use TYPO3\CMS\Extensionmanager\Remote\RemoteRegistry;
 use TYPO3\CMS\Extensionmanager\Utility\DependencyUtility;
-use TYPO3\CMS\Extensionmanager\Utility\DownloadUtility;
-use TYPO3\CMS\Extensionmanager\Utility\ExtensionModelUtility;
+use TYPO3\CMS\Extensionmanager\Utility\FileHandlingUtility;
 use TYPO3\CMS\Extensionmanager\Utility\InstallUtility;
 
 /**
@@ -47,16 +50,6 @@ class ExtensionManagementService implements SingletonInterface
     protected $installUtility;
 
     /**
-     * @var ExtensionModelUtility
-     */
-    protected $extensionModelUtility;
-
-    /**
-     * @var DownloadUtility
-     */
-    protected $downloadUtility;
-
-    /**
      * @var bool
      */
     protected $automaticInstallationEnabled = true;
@@ -70,6 +63,27 @@ class ExtensionManagementService implements SingletonInterface
      * @var EventDispatcherInterface
      */
     protected $eventDispatcher;
+
+    /**
+     * @var FileHandlingUtility
+     */
+    protected $fileHandlingUtility;
+
+    /**
+     * @var RemoteRegistry
+     */
+    protected $remoteRegistry;
+
+    /**
+     * @var string
+     */
+    protected $downloadPath = 'Local';
+
+    public function __construct(RemoteRegistry $remoteRegistry, FileHandlingUtility $fileHandlingUtility)
+    {
+        $this->remoteRegistry = $remoteRegistry;
+        $this->fileHandlingUtility = $fileHandlingUtility;
+    }
 
     public function injectEventDispatcher(EventDispatcherInterface $eventDispatcher)
     {
@@ -101,22 +115,6 @@ class ExtensionManagementService implements SingletonInterface
     }
 
     /**
-     * @param ExtensionModelUtility $extensionModelUtility
-     */
-    public function injectExtensionModelUtility(ExtensionModelUtility $extensionModelUtility)
-    {
-        $this->extensionModelUtility = $extensionModelUtility;
-    }
-
-    /**
-     * @param DownloadUtility $downloadUtility
-     */
-    public function injectDownloadUtility(DownloadUtility $downloadUtility)
-    {
-        $this->downloadUtility = $downloadUtility;
-    }
-
-    /**
      * @param string $extensionKey
      */
     public function markExtensionForInstallation($extensionKey)
@@ -127,17 +125,6 @@ class ExtensionManagementService implements SingletonInterface
         $extension = $this->getExtension($extensionKey);
         $this->dependencyUtility->checkDependencies($extension);
         $this->downloadQueue->addExtensionToInstallQueue($extension);
-    }
-
-    /**
-     * Mark an extension for copy
-     *
-     * @param string $extensionKey
-     * @param string $sourceFolder
-     */
-    public function markExtensionForCopy($extensionKey, $sourceFolder)
-    {
-        $this->downloadQueue->addExtensionToCopyQueue($extensionKey, $sourceFolder);
     }
 
     /**
@@ -192,7 +179,7 @@ class ExtensionManagementService implements SingletonInterface
      */
     public function installExtension(Extension $extension)
     {
-        $this->downloadExtension($extension);
+        $this->downloadMainExtension($extension);
         if (!$this->checkDependencies($extension)) {
             return false;
         }
@@ -205,16 +192,9 @@ class ExtensionManagementService implements SingletonInterface
         // added each time
         // Extensions have to be installed in reverse order. Extensions which were added at last are dependencies of
         // earlier ones and need to be available before
-        while (!$this->downloadQueue->isCopyQueueEmpty()
-            || !$this->downloadQueue->isQueueEmpty('download')
+        while (!$this->downloadQueue->isQueueEmpty('download')
             || !$this->downloadQueue->isQueueEmpty('update')
         ) {
-            // First copy all available extension
-            // This might change other queues again
-            $copyQueue = $this->downloadQueue->resetExtensionCopyStorage();
-            if (!empty($copyQueue)) {
-                $this->copyDependencies($copyQueue);
-            }
             $installQueue = array_merge($this->downloadQueue->resetExtensionInstallStorage(), $installQueue);
             // Get download and update information
             $queue = $this->downloadQueue->resetExtensionQueue();
@@ -264,7 +244,7 @@ class ExtensionManagementService implements SingletonInterface
      */
     public function getExtension($extensionKey)
     {
-        return $this->extensionModelUtility->mapExtensionArrayToModel(
+        return Extension::createFromExtensionArray(
             $this->installUtility->enrichExtensionWithDetails($extensionKey)
         );
     }
@@ -293,17 +273,6 @@ class ExtensionManagementService implements SingletonInterface
     }
 
     /**
-     * Download an extension
-     *
-     * @param Extension $extension
-     */
-    protected function downloadExtension(Extension $extension)
-    {
-        $this->downloadMainExtension($extension);
-        $this->setInExtensionRepository($extension->getExtensionKey());
-    }
-
-    /**
      * Check dependencies for an extension and its required extensions
      *
      * @param Extension $extension
@@ -315,41 +284,6 @@ class ExtensionManagementService implements SingletonInterface
         $this->dependencyUtility->checkDependencies($extension);
 
         return !$this->dependencyUtility->hasDependencyErrors();
-    }
-
-    /**
-     * Sets the path to the repository in an extension
-     * (Initialisation/Extensions) depending on the extension
-     * that is currently installed
-     *
-     * @param string $extensionKey
-     */
-    protected function setInExtensionRepository($extensionKey)
-    {
-        $paths = Extension::returnInstallPaths();
-        $path = $paths[$this->downloadUtility->getDownloadPath()] ?? '';
-        if (empty($path)) {
-            return;
-        }
-        $localExtensionStorage = $path . $extensionKey . '/Initialisation/Extensions/';
-        $this->dependencyUtility->setLocalExtensionStorage($localExtensionStorage);
-    }
-
-    /**
-     * Copies locally provided extensions to typo3conf/ext
-     *
-     * @param array $copyQueue
-     */
-    protected function copyDependencies(array $copyQueue)
-    {
-        $installPaths = Extension::returnAllowedInstallPaths();
-        foreach ($copyQueue as $extensionKey => $sourceFolder) {
-            $destination = $installPaths['Local'] . $extensionKey;
-            GeneralUtility::mkdir($destination);
-            GeneralUtility::copyDirectory($sourceFolder . $extensionKey, $destination);
-            $this->markExtensionForInstallation($extensionKey);
-            $this->downloadQueue->removeExtensionFromCopyQueue($extensionKey);
-        }
     }
 
     /**
@@ -403,7 +337,7 @@ class ExtensionManagementService implements SingletonInterface
     {
         $resolvedDependencies = [];
         foreach ($downloadQueue as $extensionToDownload) {
-            $this->downloadUtility->download($extensionToDownload);
+            $this->rawDownload($extensionToDownload);
             $this->downloadQueue->removeExtensionFromQueue($extensionToDownload);
             $resolvedDependencies['downloaded'][$extensionToDownload->getExtensionKey()] = $extensionToDownload;
             $this->markExtensionForInstallation($extensionToDownload->getExtensionKey());
@@ -440,7 +374,45 @@ class ExtensionManagementService implements SingletonInterface
         // The extension object has a uid if the extension is not present in the system
         // or an update of a present extension is triggered.
         if ($extension->getUid()) {
-            $this->downloadUtility->download($extension);
+            $this->rawDownload($extension);
         }
+    }
+
+    protected function rawDownload(Extension $extension): void
+    {
+        if (
+            Environment::isComposerMode()
+            || (bool)GeneralUtility::makeInstance(ExtensionConfiguration::class)->get('extensionmanager', 'offlineMode')
+        ) {
+            throw new ExtensionManagerException('Extension Manager is in offline mode. No TER connection available.', 1437078620);
+        }
+
+        $remoteIdentifier = $extension->getRemoteIdentifier();
+
+        if ($this->remoteRegistry->hasRemote($remoteIdentifier)) {
+            $this->remoteRegistry
+                ->getRemote($remoteIdentifier)
+                ->downloadExtension(
+                    $extension->getExtensionKey(),
+                    $extension->getVersion(),
+                    $this->fileHandlingUtility,
+                    $extension->getMd5hash(),
+                    $this->downloadPath
+                );
+        }
+    }
+
+    /**
+     * Set the download path
+     *
+     * @param string $downloadPath
+     * @throws ExtensionManagerException
+     */
+    public function setDownloadPath(string $downloadPath): void
+    {
+        if (!in_array($downloadPath, Extension::returnAllowedInstallTypes(), true)) {
+            throw new ExtensionManagerException($downloadPath . ' not in allowed download paths', 1344766387);
+        }
+        $this->downloadPath = $downloadPath;
     }
 }

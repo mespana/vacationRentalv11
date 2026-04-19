@@ -11,7 +11,7 @@
 	}],
 	"support": {
 		"chat": "https://typo3.org/help",
-		"docs": "https://docs.typo3.org/other/typo3/view-helper-reference/10.4/en-us/",
+		"docs": "https://docs.typo3.org/other/typo3/view-helper-reference/main/en-us/",
 		"issues": "https://forge.typo3.org",
 		"source": "https://github.com/typo3/typo3"
 	},
@@ -19,20 +19,21 @@
 		"sort-packages": true
 	},
 	"require": {
-		"symfony/dependency-injection": "^4.4 || ^5.0",
-		"typo3/cms-core": "10.4.23",
-		"typo3/cms-extbase": "10.4.23",
-		"typo3fluid/fluid": "^2.6.10"
+		"symfony/dependency-injection": "^5.4",
+		"typo3/cms-core": "11.5.41",
+		"typo3/cms-extbase": "11.5.41",
+		"typo3fluid/fluid": "^2.7.2"
 	},
 	"conflict": {
 		"typo3/cms": "*"
 	},
 	"extra": {
 		"branch-alias": {
-			"dev-master": "10.4.x-dev"
+			"dev-master": "11.5.x-dev"
 		},
 		"typo3/cms": {
 			"Package": {
+				"serviceProvider": "TYPO3\\CMS\\Fluid\\ServiceProvider",
 				"protected": true,
 				"partOfFactoryDefault": true,
 				"partOfMinimalUsableSystem": true
@@ -44,13 +45,5 @@
 		"psr-4": {
 			"TYPO3\\CMS\\Fluid\\": "Classes/"
 		}
-	},
-	"autoload-dev": {
-		"psr-4": {
-			"TYPO3\\CMS\\Fluid\\Tests\\": "Tests/"
-		},
-		"classmap": [
-			"Tests/Functional/Fixtures/Extensions/fluid_test/Classes/"
-		]
 	}
 }

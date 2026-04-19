@@ -1,17 +1,16 @@
 <?php
-namespace TYPO3Fluid\Fluid\ViewHelpers;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\ViewHelpers;
+
+use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
 use TYPO3Fluid\Fluid\Core\Variables\VariableProviderInterface;
 use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
-use TYPO3Fluid\Fluid\Core\ViewHelper\PostParseInterface;
-use TYPO3Fluid\Fluid\Core\ViewHelper\TemplateVariableContainer;
-use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\ParserRuntimeOnly;
 
 /**
  * With this tag, you can select a layout to be used for the current template.
@@ -31,17 +30,33 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\ParserRuntimeOnly;
  */
 class LayoutViewHelper extends AbstractViewHelper
 {
-    use ParserRuntimeOnly;
-
     /**
      * Initialize arguments
      *
-     * @return void
      * @api
      */
     public function initializeArguments()
     {
         $this->registerArgument('name', 'string', 'Name of layout to use. If none given, "Default" is used.');
+    }
+
+    public function render()
+    {
+        return '';
+    }
+
+    /**
+     * This VH does not ever output anything as such: Layouts are
+     * handled differently in the compiler / parser and the f:render
+     * VH invokes section body execution.
+     * We optimize compilation to always return an empty here.
+     */
+    final public function convert(TemplateCompiler $templateCompiler): array
+    {
+        return [
+            'initialization' => '',
+            'execution' => '\'\'',
+        ];
     }
 
     /**
@@ -50,12 +65,11 @@ class LayoutViewHelper extends AbstractViewHelper
      * @param ViewHelperNode $node
      * @param array $arguments
      * @param VariableProviderInterface $variableContainer
-     * @return void
      */
     public static function postParseEvent(
         ViewHelperNode $node,
         array $arguments,
-        VariableProviderInterface $variableContainer
+        VariableProviderInterface $variableContainer,
     ) {
         if (isset($arguments['name'])) {
             $layoutNameNode = $arguments['name'];

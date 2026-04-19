@@ -15,8 +15,9 @@
 
 namespace TYPO3\CMS\Extbase\Mvc;
 
-use TYPO3\CMS\Extbase\Configuration\RequestHandlersConfigurationFactory;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
+use Psr\Container\ContainerInterface;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Extbase\Configuration\RequestHandlersConfiguration;
 
 /**
  * Analyzes the raw request and delivers a request handler which can handle it.
@@ -25,45 +26,39 @@ use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
 class RequestHandlerResolver
 {
     /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
+     * @var ContainerInterface
      */
-    protected $objectManager;
+    private $container;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Configuration\RequestHandlersConfiguration
+     * @var RequestHandlersConfiguration
      */
     private $requestHandlersConfiguration;
 
-    /**
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
+    public function __construct(ContainerInterface $container, RequestHandlersConfiguration $requestHandlersConfiguration)
     {
-        $this->objectManager = $objectManager;
-    }
-
-    /**
-     * @param RequestHandlersConfigurationFactory $requestHandlersConfigurationFactory
-     */
-    public function __construct(RequestHandlersConfigurationFactory $requestHandlersConfigurationFactory)
-    {
-        $this->requestHandlersConfiguration = $requestHandlersConfigurationFactory->createRequestHandlersConfiguration();
+        $this->container = $container;
+        $this->requestHandlersConfiguration = $requestHandlersConfiguration;
     }
 
     /**
      * Analyzes the raw request and tries to find a request handler which can handle
      * it. If none is found, an exception is thrown.
      *
+     * @param \TYPO3\CMS\Extbase\Mvc\RequestInterface $request A request
      * @return \TYPO3\CMS\Extbase\Mvc\RequestHandlerInterface A request handler
      * @throws \TYPO3\CMS\Extbase\Mvc\Exception
      */
-    public function resolveRequestHandler()
+    public function resolveRequestHandler(RequestInterface $request)
     {
         $suitableRequestHandlers = [];
         foreach ($this->requestHandlersConfiguration->getRegisteredRequestHandlers() as $requestHandlerClassName) {
             /** @var RequestHandlerInterface $requestHandler */
-            $requestHandler = $this->objectManager->get($requestHandlerClassName);
-            if ($requestHandler->canHandleRequest()) {
+            $requestHandler = $this->container->has($requestHandlerClassName)
+                ? $this->container->get($requestHandlerClassName)
+                : GeneralUtility::makeInstance($requestHandlerClassName)
+            ;
+            if ($requestHandler->canHandleRequest($request)) {
                 $priority = $requestHandler->getPriority();
                 if (isset($suitableRequestHandlers[$priority])) {
                     throw new Exception('More than one request handler with the same priority can handle the request, but only one handler may be active at a time!', 1176475350);

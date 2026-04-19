@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 use TYPO3Fluid\Fluid\Core\Parser\Exception as ParserException;
 use TYPO3Fluid\Fluid\Core\Parser\Patterns;
@@ -22,7 +23,6 @@ use TYPO3Fluid\Fluid\Core\Parser\Patterns;
  */
 class ViewHelperResolver
 {
-
     /**
      * @var array
      */
@@ -35,7 +35,7 @@ class ViewHelperResolver
      * @var array
      */
     protected $namespaces = [
-        'f' => ['TYPO3Fluid\\Fluid\\ViewHelpers']
+        'f' => ['TYPO3Fluid\\Fluid\\ViewHelpers'],
     ];
 
     /**
@@ -81,12 +81,11 @@ class ViewHelperResolver
      *
      * @param string $identifier
      * @param string|array $phpNamespace
-     * @return void
      */
     public function addNamespace($identifier, $phpNamespace)
     {
         if (!array_key_exists($identifier, $this->namespaces) || $this->namespaces[$identifier] === null) {
-            $this->namespaces[$identifier] = $phpNamespace === null ? null : (array) $phpNamespace;
+            $this->namespaces[$identifier] = $phpNamespace === null ? null : (array)$phpNamespace;
         } elseif (is_array($phpNamespace)) {
             $this->namespaces[$identifier] = array_unique(array_merge($this->namespaces[$identifier], $phpNamespace));
         } elseif (isset($this->namespaces[$identifier]) && !in_array($phpNamespace, $this->namespaces[$identifier])) {
@@ -101,7 +100,6 @@ class ViewHelperResolver
      * from outside and some can be added from compiled values.
      *
      * @param array $namespaces
-     * @return void
      */
     public function addNamespaces(array $namespaces)
     {
@@ -153,23 +151,22 @@ class ViewHelperResolver
      * Use getNamespaces() to get an array of currently added namespaces.
      *
      * @param array $namespaces
-     * @return void
      */
     public function setNamespaces(array $namespaces)
     {
         $this->namespaces = [];
         foreach ($namespaces as $identifier => $phpNamespace) {
-            $this->namespaces[$identifier] = $phpNamespace === null ? null : (array) $phpNamespace;
+            $this->namespaces[$identifier] = $phpNamespace === null ? null : (array)$phpNamespace;
         }
     }
 
     /**
-     * Validates the given namespaceIdentifier and returns FALSE
+     * Validates the given namespaceIdentifier and returns false
      * if the namespace is unknown, causing the tag to be rendered
      * without processing.
      *
      * @param string $namespaceIdentifier
-     * @return boolean TRUE if the given namespace is valid, otherwise FALSE
+     * @return bool true if the given namespace is valid
      */
     public function isNamespaceValid($namespaceIdentifier)
     {
@@ -181,11 +178,11 @@ class ViewHelperResolver
     }
 
     /**
-     * Validates the given namespaceIdentifier and returns FALSE
+     * Validates the given namespaceIdentifier and returns false
      * if the namespace is unknown and not ignored
      *
      * @param string $namespaceIdentifier
-     * @return boolean TRUE if the given namespace is valid, otherwise FALSE
+     * @return bool true if the given namespace is valid
      */
     public function isNamespaceValidOrIgnored($namespaceIdentifier)
     {
@@ -206,7 +203,7 @@ class ViewHelperResolver
 
     /**
      * @param string $namespaceIdentifier
-     * @return boolean
+     * @return bool
      */
     public function isNamespaceIgnored($namespaceIdentifier)
     {
@@ -239,7 +236,7 @@ class ViewHelperResolver
      *
      * @param string $namespaceIdentifier
      * @param string $methodIdentifier
-     * @return string|NULL
+     * @return string|null
      * @throws ParserException
      */
     public function resolveViewHelperClassName($namespaceIdentifier, $methodIdentifier)
@@ -253,7 +250,7 @@ class ViewHelperResolver
                     'Based on your spelling, the system would load the class "%s", however this class does not exist.',
                     $namespaceIdentifier,
                     $methodIdentifier,
-                    $resolvedViewHelperClassName
+                    $resolvedViewHelperClassName,
                 ), 1407060572);
             }
             $this->resolvedViewHelperClassNames[$namespaceIdentifier][$methodIdentifier] = $actualViewHelperClassName;
@@ -322,7 +319,7 @@ class ViewHelperResolver
         }
         $className .= 'ViewHelper';
 
-        $namespaces = (array) $this->namespaces[$namespaceIdentifier];
+        $namespaces = (array)$this->namespaces[$namespaceIdentifier];
 
         do {
             $name = rtrim((string)array_pop($namespaces), '\\') . '\\' . $className;

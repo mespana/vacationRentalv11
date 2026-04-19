@@ -17,15 +17,17 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Extbase\Mvc\View;
 
+use TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext;
 use TYPO3\CMS\Extbase\Persistence\PersistenceManagerInterface;
 use TYPO3\CMS\Extbase\Reflection\ObjectAccess;
-use TYPO3\CMS\Extbase\Reflection\ReflectionService;
-use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
+use TYPO3Fluid\Fluid\View\AbstractView;
 
 /**
  * A JSON view
+ *
+ * @todo v12: Drop 'implements ViewInterface' together with removal of extbase ViewInterface
  */
-class JsonView extends AbstractView
+class JsonView extends AbstractView implements ViewInterface
 {
     /**
      * Definition for the class name exposure configuration,
@@ -35,23 +37,13 @@ class JsonView extends AbstractView
      * Setting this value, the object's class name is fully
      * put out, including the namespace.
      */
-    const EXPOSE_CLASSNAME_FULLY_QUALIFIED = 1;
+    public const EXPOSE_CLASSNAME_FULLY_QUALIFIED = 1;
 
     /**
      * Puts out only the actual class name without namespace.
      * See EXPOSE_CLASSNAME_FULL for the meaning of the constant at all.
      */
-    const EXPOSE_CLASSNAME_UNQUALIFIED = 2;
-
-    /**
-     * @var ReflectionService
-     */
-    protected $reflectionService;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext
-     */
-    protected $controllerContext;
+    public const EXPOSE_CLASSNAME_UNQUALIFIED = 2;
 
     /**
      * Only variables whose name is contained in this array will be rendered
@@ -59,6 +51,11 @@ class JsonView extends AbstractView
      * @var string[]
      */
     protected $variablesToRender = ['value'];
+
+    /**
+     * @var string
+     */
+    protected $currentVariable = '';
 
     /**
      * The rendering configuration for this JSON view which
@@ -79,7 +76,7 @@ class JsonView extends AbstractView
      *          '_exclude' => ['secretTitle'],
      *          '_descend' => [
      *              'customer' => [
-     *                  '_only' => [array(]'firstName', 'lastName']
+     *                  '_only' => ['firstName', 'lastName']
      *              ]
      *          ]
      *      ],
@@ -166,6 +163,20 @@ class JsonView extends AbstractView
     protected $persistenceManager;
 
     /**
+     * @var ControllerContext
+     * @deprecated since v11, will be removed with v12.
+     */
+    protected $controllerContext;
+
+    /**
+     * View variables and their values
+     *
+     * @var array
+     * @see assign()
+     */
+    protected $variables = [];
+
+    /**
      * @param PersistenceManagerInterface $persistenceManager
      * @internal
      */
@@ -175,13 +186,66 @@ class JsonView extends AbstractView
     }
 
     /**
-     * @param ReflectionService $reflectionService
-     * @internal
+     * Sets the current controller context
+     *
+     * @param ControllerContext $controllerContext
+     * @deprecated since v11, will be removed with v12.
      */
-    public function injectReflectionService(ReflectionService $reflectionService): void
+    public function setControllerContext(ControllerContext $controllerContext)
     {
-        $this->reflectionService = $reflectionService;
+        $this->controllerContext = $controllerContext;
     }
+
+    /**
+     * Add a variable to $this->viewData.
+     * Can be chained, so $this->view->assign(..., ...)->assign(..., ...); is possible
+     *
+     * @param string $key Key of variable
+     * @param mixed $value Value of object
+     * @return self an instance of $this, to enable chaining
+     */
+    public function assign($key, $value)
+    {
+        $this->variables[$key] = $value;
+        return $this;
+    }
+
+    /**
+     * Add multiple variables to $this->viewData.
+     *
+     * @param array $values array in the format array(key1 => value1, key2 => value2).
+     * @return self an instance of $this, to enable chaining
+     */
+    public function assignMultiple(array $values)
+    {
+        foreach ($values as $key => $value) {
+            $this->assign($key, $value);
+        }
+        return $this;
+    }
+
+    /**
+     * Tells if the view implementation can render the view for the given context.
+     *
+     * By default we assume that the view implementation can handle all kinds of
+     * contexts. Override this method if that is not the case.
+     *
+     * @return bool TRUE if the view has something useful to display, otherwise FALSE
+     * @deprecated since TYPO3 v11, will be removed in v12. Legacy method, not part of ViewInterface anymore.
+     */
+    public function canRender()
+    {
+        trigger_error('Method ' . __METHOD__ . ' has been deprecated in v11 and will be removed with v12.', E_USER_DEPRECATED);
+        return true;
+    }
+
+    /**
+     * Initializes this view.
+     *
+     * Override this method for initializing your concrete view implementation.
+     * @deprecated since v11, will be removed with v12. Drop together with removal of extbase ViewInterface.
+     */
+    public function initializeView() {}
 
     /**
      * Specifies which variables this JsonView should render
@@ -203,6 +267,24 @@ class JsonView extends AbstractView
     }
 
     /**
+     * @inheritdoc
+     */
+    public function renderSection($sectionName, array $variables = [], $ignoreUnknown = false)
+    {
+        // No-op: renderSection does not make sense for this view
+        return '';
+    }
+
+    /**
+     * @inheritdoc
+     */
+    public function renderPartial($partialName, $sectionName, array $variables, $ignoreUnknown = false)
+    {
+        // No-op: renderPartial does not make sense for this view
+        return '';
+    }
+
+    /**
      * Transforms the value view variable to a serializable
      * array representation using a YAML view configuration and JSON encodes
      * the result.
@@ -211,24 +293,6 @@ class JsonView extends AbstractView
      */
     public function render(): string
     {
-        $response = $this->controllerContext->getResponse();
-        // @todo Ticket: #63643 This should be solved differently once request/response model is available for TSFE.
-        if (!empty($GLOBALS['TSFE']) && $GLOBALS['TSFE'] instanceof TypoScriptFrontendController) {
-            /** @var TypoScriptFrontendController $typoScriptFrontendController */
-            $typoScriptFrontendController = $GLOBALS['TSFE'];
-            if (empty($typoScriptFrontendController->config['config']['disableCharsetHeader'])) {
-                // If the charset header is *not* disabled in configuration,
-                // TypoScriptFrontendController will send the header later with the Content-Type which we set here.
-                $typoScriptFrontendController->setContentType('application/json');
-            } else {
-                // Although the charset header is disabled in configuration, we *must* send a Content-Type header here.
-                // Content-Type headers optionally carry charset information at the same time.
-                // Since we have the information about the charset, there is no reason to not include the charset information although disabled in TypoScript.
-                $response->setHeader('Content-Type', 'application/json; charset=' . trim($typoScriptFrontendController->metaCharset));
-            }
-        } else {
-            $response->setHeader('Content-Type', 'application/json');
-        }
         $propertiesToRender = $this->renderArray();
         return json_encode($propertiesToRender, JSON_UNESCAPED_UNICODE);
     }
@@ -242,17 +306,20 @@ class JsonView extends AbstractView
     protected function renderArray()
     {
         if (count($this->variablesToRender) === 1) {
+            $firstLevel = false;
             $variableName = current($this->variablesToRender);
+            $this->currentVariable = $variableName;
             $valueToRender = $this->variables[$variableName] ?? null;
             $configuration = $this->configuration[$variableName] ?? [];
         } else {
+            $firstLevel = true;
             $valueToRender = [];
             foreach ($this->variablesToRender as $variableName) {
                 $valueToRender[$variableName] = $this->variables[$variableName] ?? null;
             }
             $configuration = $this->configuration;
         }
-        return $this->transformValue($valueToRender, $configuration);
+        return $this->transformValue($valueToRender, $configuration, $firstLevel);
     }
 
     /**
@@ -261,13 +328,17 @@ class JsonView extends AbstractView
      *
      * @param mixed $value The value to transform
      * @param array $configuration Configuration for transforming the value
+     * @param bool $firstLevel
      * @return mixed The transformed value
      */
-    protected function transformValue($value, array $configuration)
+    protected function transformValue($value, array $configuration, $firstLevel = false)
     {
         if (is_array($value) || $value instanceof \ArrayAccess) {
             $array = [];
             foreach ($value as $key => $element) {
+                if ($firstLevel) {
+                    $this->currentVariable = $key;
+                }
                 if (isset($configuration['_descendAll']) && is_array($configuration['_descendAll'])) {
                     $array[$key] = $this->transformValue($element, $configuration['_descendAll']);
                 } else {
@@ -318,6 +389,8 @@ class JsonView extends AbstractView
                 $propertiesToRender[$propertyName] = $propertyValue;
             } elseif (isset($configuration['_descend']) && array_key_exists($propertyName, $configuration['_descend'])) {
                 $propertiesToRender[$propertyName] = $this->transformValue($propertyValue, $configuration['_descend'][$propertyName]);
+            } elseif (isset($configuration['_recursive']) && in_array($propertyName, $configuration['_recursive'])) {
+                $propertiesToRender[$propertyName] = $this->transformValue($propertyValue, $this->configuration[$this->currentVariable]);
             }
         }
         if (isset($configuration['_exposeObjectIdentifier']) && $configuration['_exposeObjectIdentifier'] === true) {

@@ -15,9 +15,12 @@
 
 namespace TYPO3\CMS\Backend\Tree\View;
 
+use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Backend\Routing\Route;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
@@ -33,17 +36,6 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 abstract class AbstractTreeView
 {
     // EXTERNAL, static:
-    // If set, the first element in the tree is always expanded.
-    /**
-     * @var bool
-     */
-    public $expandFirst = false;
-
-    // If set, then ALL items will be expanded, regardless of stored settings.
-    /**
-     * @var bool
-     */
-    public $expandAll = false;
 
     // Holds the current script to reload to.
     /**
@@ -51,43 +43,11 @@ abstract class AbstractTreeView
      */
     public $thisScript = '';
 
-    // Which HTML attribute to use: alt/title. See init().
-    /**
-     * @var string
-     */
-    public $titleAttrib = 'title';
-
-    // If TRUE, no context menu is rendered on icons. If set to "titlelink" the
-    // icon is linked as the title is.
-    /**
-     * @var bool
-     */
-    public $ext_IconMode = false;
-
-    /**
-     * @var bool
-     */
-    public $ext_showPathAboveMounts = false;
-
-    // If set, the id of the mounts will be added to the internal ids array
-    /**
-     * @var int
-     */
-    public $addSelfId = 0;
-
     // Used if the tree is made of records (not folders for ex.)
     /**
      * @var string
      */
     public $title = 'no title';
-
-    // If TRUE, a default title attribute showing the UID of the record is shown.
-    // This cannot be enabled by default because it will destroy many applications
-    // where another title attribute is in fact applied later.
-    /**
-     * @var bool
-     */
-    public $showDefaultTitleAttribute = false;
 
     /**
      * Needs to be initialized with $GLOBALS['BE_USER']
@@ -98,23 +58,12 @@ abstract class AbstractTreeView
     public $BE_USER = '';
 
     /**
-     * Needs to be initialized with e.g. $GLOBALS['BE_USER']->returnWebmounts()
-     * Default setting in init() is 0 => 0
-     * The keys are mount-ids (can be anything basically) and the
-     * values are the ID of the root element (COULD be zero or anything else.
-     * For pages that would be the uid of the page, zero for the pagetree root.)
-     *
-     * @var array|null
-     */
-    public $MOUNTS;
-
-    /**
      * Database table to get the tree data from.
      * Leave blank if data comes from an array.
      *
      * @var string
      */
-    public $table = '';
+    public $table = 'pages';
 
     /**
      * Defines the field of $table which is the parent id field (like pid for table pages).
@@ -125,7 +74,6 @@ abstract class AbstractTreeView
 
     /**
      * WHERE clause used for selecting records for the tree. Is set by function init.
-     * Only makes sense when $this->table is set.
      *
      * @see init()
      * @var string
@@ -134,7 +82,6 @@ abstract class AbstractTreeView
 
     /**
      * Field for ORDER BY. Is set by function init.
-     * Only makes sense when $this->table is set.
      *
      * @see init()
      * @var string
@@ -148,7 +95,25 @@ abstract class AbstractTreeView
      * @see addField()
      * @var array
      */
-    public $fieldArray = ['uid', 'pid', 'title', 'is_siteroot'];
+    public $fieldArray = [
+        'uid',
+        'pid',
+        'title',
+        'is_siteroot',
+        'doktype',
+        'nav_title',
+        'mount_pid',
+        'php_tree_stop',
+        't3ver_state',
+        'hidden',
+        'starttime',
+        'endtime',
+        'fe_group',
+        'module',
+        'extendToSubpages',
+        'nav_hide',
+        't3ver_wsid',
+    ];
 
     /**
      * List of other fields which are ALLOWED to set (here, based on the "pages" table!)
@@ -159,39 +124,11 @@ abstract class AbstractTreeView
     public $defaultList = 'uid,pid,tstamp,sorting,deleted,perms_userid,perms_groupid,perms_user,perms_group,perms_everybody,crdate,cruser_id';
 
     /**
-     * Unique name for the tree.
-     * Used as key for storing the tree into the BE users settings.
-     * Used as key to pass parameters in links.
-     * MUST NOT contain underscore chars.
-     * etc.
-     *
-     * @var string
-     */
-    public $treeName = '';
-
-    /**
-     * A prefix for table cell id's which will be wrapped around an item.
-     * Can be used for highlighting by JavaScript.
-     * Needs to be unique if multiple trees are on one HTML page.
-     *
-     * @see printTree()
-     * @var string
-     */
-    public $domIdPrefix = 'row';
-
-    /**
      * If 1, HTML code is also accumulated in ->tree array during rendering of the tree
      *
      * @var int
      */
     public $makeHTML = 1;
-
-    /**
-     * If TRUE, records as selected will be stored internally in the ->recs array
-     *
-     * @var int
-     */
-    public $setRecs = 0;
 
     // *********
     // Internal
@@ -221,13 +158,6 @@ abstract class AbstractTreeView
      */
     public $buffer_idH = [];
 
-    // For FOLDER trees:
-    // Special UIDs for folders (integer-hashes of paths)
-    /**
-     * @var array
-     */
-    public $specUIDmap = [];
-
     // For both types
     // Tree is accumulated in this variable
     /**
@@ -235,29 +165,12 @@ abstract class AbstractTreeView
      */
     public $tree = [];
 
-    // Holds (session stored) information about which items in the tree are unfolded and which are not.
-    /**
-     * @var array
-     */
-    public $stored = [];
-
-    // Points to the current mountpoint key
-    /**
-     * @var int
-     */
-    public $bank = 0;
-
-    // Accumulates the displayed records.
-    /**
-     * @var array
-     */
-    public $recs = [];
-
     /**
      * Constructor
      */
     public function __construct()
     {
+        $this->title = $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'];
         $this->determineScriptUrl();
     }
 
@@ -266,11 +179,12 @@ abstract class AbstractTreeView
      */
     protected function determineScriptUrl()
     {
-        if ($routePath = GeneralUtility::_GP('route')) {
-            $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-            $this->thisScript = (string)$uriBuilder->buildUriFromRoutePath($routePath);
-        } else {
-            $this->thisScript = GeneralUtility::getIndpEnv('SCRIPT_NAME');
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ($route = $GLOBALS['TYPO3_REQUEST']->getAttribute('route')) instanceof Route
+        ) {
+            $this->thisScript = (string)GeneralUtility::makeInstance(UriBuilder::class)->buildUriFromRoutePath(
+                $route->getPath()
+            );
         }
     }
 
@@ -279,7 +193,7 @@ abstract class AbstractTreeView
      */
     protected function getThisScript()
     {
-        return strpos($this->thisScript, '?') === false ? $this->thisScript . '?' : $this->thisScript . '&';
+        return !str_contains($this->thisScript, '?') ? $this->thisScript . '?' : $this->thisScript . '&';
     }
 
     /**
@@ -299,12 +213,6 @@ abstract class AbstractTreeView
         if ($orderByFields) {
             $this->orderByFields = $orderByFields;
         }
-        if (!is_array($this->MOUNTS)) {
-            // Dummy
-            $this->MOUNTS = [0 => 0];
-        }
-        // Sets the tree name which is used to identify the tree, used for JavaScript and other things
-        $this->treeName = str_replace('_', '', $this->treeName ?: $this->table);
     }
 
     /**
@@ -315,7 +223,7 @@ abstract class AbstractTreeView
      */
     public function addField($field, $noCheck = false)
     {
-        if ($noCheck || is_array($GLOBALS['TCA'][$this->table]['columns'][$field]) || GeneralUtility::inList($this->defaultList, $field)) {
+        if ($noCheck || is_array($GLOBALS['TCA'][$this->table]['columns'][$field] ?? null) || GeneralUtility::inList($this->defaultList, $field)) {
             $this->fieldArray[] = $field;
         }
     }
@@ -326,136 +234,9 @@ abstract class AbstractTreeView
     public function reset()
     {
         $this->tree = [];
-        $this->recs = [];
         $this->ids = [];
         $this->ids_hierarchy = [];
         $this->orig_ids_hierarchy = [];
-    }
-
-    /*******************************************
-     *
-     * output
-     *
-     *******************************************/
-    /**
-     * Will create and return the HTML code for a browsable tree
-     * Is based on the mounts found in the internal array ->MOUNTS (set in the constructor)
-     *
-     * @return string HTML code for the browsable tree
-     */
-    public function getBrowsableTree()
-    {
-        // Get stored tree structure AND updating it if needed according to incoming PM GET var.
-        $this->initializePositionSaving();
-        // Init done:
-        $lastMountPointPid = 0;
-        $treeArr = [];
-        // Traverse mounts:
-        foreach ($this->MOUNTS as $idx => $uid) {
-            // Set first:
-            $this->bank = $idx;
-            $isOpen = $this->stored[$idx][$uid] || $this->expandFirst;
-            // Save ids while resetting everything else.
-            $curIds = $this->ids;
-            $this->reset();
-            $this->ids = $curIds;
-            // Set PM icon for root of mount:
-            $cmd = $this->bank . '_' . ($isOpen ? '0_' : '1_') . $uid . '_' . $this->treeName;
-
-            $firstHtml = $this->PM_ATagWrap('', $cmd, '', $isOpen);
-            // Preparing rootRec for the mount
-            if ($uid) {
-                $rootRec = $this->getRecord($uid);
-                if (is_array($rootRec)) {
-                    $firstHtml .= $this->getIcon($rootRec);
-                }
-
-                if ($this->ext_showPathAboveMounts) {
-                    $mountPointPid = $rootRec['pid'];
-                    if ($lastMountPointPid !== $mountPointPid) {
-                        $title = $this->getMountPointPath((int)$mountPointPid);
-                        $this->tree[] = ['isMountPointPath' => true, 'title' => $title];
-                    }
-                    $lastMountPointPid = $mountPointPid;
-                }
-            } else {
-                // Artificial record for the tree root, id=0
-                $rootRec = $this->getRootRecord();
-                $firstHtml .= $this->getRootIcon($rootRec);
-            }
-            if (is_array($rootRec)) {
-                // In case it was swapped inside getRecord due to workspaces.
-                $uid = $rootRec['uid'];
-                // Add the root of the mount to ->tree
-                $this->tree[] = ['HTML' => $firstHtml, 'row' => $rootRec, 'hasSub' => $isOpen, 'bank' => $this->bank];
-                // If the mount is expanded, go down:
-                if ($isOpen) {
-                    $depthData = '<span class="treeline-icon treeline-icon-clear"></span>';
-                    if ($this->addSelfId) {
-                        $this->ids[] = $uid;
-                    }
-                    $this->getTree($uid, 999, $depthData);
-                }
-                // Add tree:
-                $treeArr = array_merge($treeArr, $this->tree);
-            }
-        }
-        return $this->printTree($treeArr);
-    }
-
-    /**
-     * Compiles the HTML code for displaying the structure found inside the ->tree array
-     *
-     * @param array|string $treeArr "tree-array" - if blank string, the internal ->tree array is used.
-     * @return string The HTML code for the tree
-     */
-    public function printTree($treeArr = '')
-    {
-        $titleLen = (int)$this->BE_USER->uc['titleLen'];
-        if (!is_array($treeArr)) {
-            $treeArr = $this->tree;
-        }
-        $out = '';
-        $closeDepth = [];
-        foreach ($treeArr as $treeItem) {
-            $classAttr = '';
-            if ($treeItem['isFirst']) {
-                $out .= '<ul class="list-tree">';
-            }
-
-            // Add CSS classes to the list item
-            if ($treeItem['hasSub']) {
-                $classAttr .= ' list-tree-control-open';
-            }
-
-            $idAttr = htmlspecialchars($this->domIdPrefix . $this->getId($treeItem['row']) . '_' . $treeItem['bank']);
-            $out .= '
-				<li id="' . $idAttr . '"' . ($classAttr ? ' class="' . trim($classAttr) . '"' : '') . '>
-					<span class="list-tree-group">
-						<span class="list-tree-icon">' . $treeItem['HTML'] . '</span>
-						<span class="list-tree-title">' . $this->wrapTitle($this->getTitleStr($treeItem['row'], $titleLen), $treeItem['row'], $treeItem['bank']) . '</span>
-					</span>';
-
-            if (!$treeItem['hasSub']) {
-                $out .= '</li>';
-            }
-
-            // We have to remember if this is the last one
-            // on level X so the last child on level X+1 closes the <ul>-tag
-            if ($treeItem['isLast']) {
-                $closeDepth[$treeItem['invertedDepth']] = 1;
-            }
-            // If this is the last one and does not have subitems, we need to close
-            // the tree as long as the upper levels have last items too
-            if ($treeItem['isLast'] && !$treeItem['hasSub']) {
-                for ($i = $treeItem['invertedDepth']; $closeDepth[$i] == 1; $i++) {
-                    $closeDepth[$i] = 0;
-                    $out .= '</ul></li>';
-                }
-            }
-        }
-        $out = '<ul class="list-tree list-tree-root list-tree-root-clean">' . $out . '</ul>';
-        return $out;
     }
 
     /*******************************************
@@ -478,9 +259,7 @@ abstract class AbstractTreeView
     public function PMicon($row, $a, $c, $nextCount, $isOpen)
     {
         if ($nextCount) {
-            $cmd = $this->bank . '_' . ($isOpen ? '0_' : '1_') . $row['uid'] . '_' . $this->treeName;
-            $bMark = $this->bank . '_' . $row['uid'];
-            return $this->PM_ATagWrap('', $cmd, $bMark, $isOpen);
+            return $this->PM_ATagWrap($row['uid'], $isOpen);
         }
         return '';
     }
@@ -488,50 +267,17 @@ abstract class AbstractTreeView
     /**
      * Wrap the plus/minus icon in a link
      *
-     * @param string $icon HTML string to wrap, probably an image tag.
-     * @param string $cmd Command for 'PM' get var
      * @param string $bMark If set, the link will have an anchor point (=$bMark) and a name attribute (=$bMark)
      * @param bool $isOpen
      * @return string Link-wrapped input string
      * @internal
      */
-    public function PM_ATagWrap($icon, $cmd, $bMark = '', $isOpen = false)
+    public function PM_ATagWrap($bMark = '', $isOpen = false)
     {
-        if ($this->thisScript) {
-            $anchor = $bMark ? '#' . $bMark : '';
-            $name = $bMark ? ' name="' . $bMark . '"' : '';
-            $aUrl = $this->getThisScript() . 'PM=' . $cmd . $anchor;
-            return '<a class="list-tree-control ' . ($isOpen ? 'list-tree-control-open' : 'list-tree-control-closed') . '" href="' . htmlspecialchars($aUrl) . '"' . $name . '><i class="fa"></i></a>';
-        }
-        return $icon;
-    }
-
-    /**
-     * Wrapping $title in a-tags.
-     *
-     * @param string $title Title string
-     * @param array $row Item record
-     * @param int $bank Bank pointer (which mount point number)
-     * @return string
-     * @internal
-     */
-    public function wrapTitle($title, $row, $bank = 0)
-    {
-        $aOnClick = 'return jumpTo(' . GeneralUtility::quoteJSvalue($this->getJumpToParam($row)) . ',this,' . GeneralUtility::quoteJSvalue($this->domIdPrefix . $this->getId($row)) . ',' . $bank . ');';
-        return '<a href="#" onclick="' . htmlspecialchars($aOnClick) . '">' . $title . '</a>';
-    }
-
-    /**
-     * Wrapping the image tag, $icon, for the row, $row (except for mount points)
-     *
-     * @param string $icon The image tag for the icon
-     * @param array $row The row for the current element
-     * @return string The processed icon input value.
-     * @internal
-     */
-    public function wrapIcon($icon, $row)
-    {
-        return $icon;
+        $anchor = $bMark ? '#' . $bMark : '';
+        $name = $bMark ? ' name="' . $bMark . '"' : '';
+        $aUrl = $this->getThisScript() . $anchor;
+        return '<a class="list-tree-control ' . ($isOpen ? 'list-tree-control-open' : 'list-tree-control-closed') . '" href="' . htmlspecialchars($aUrl) . '"' . $name . '><i class="fa"></i></a>';
     }
 
     /**
@@ -546,22 +292,6 @@ abstract class AbstractTreeView
         return preg_replace('/ ?\\/?>$/', '', $icon) . ' ' . $attr . ' />';
     }
 
-    /**
-     * Adds a red "+" to the input string, $str, if the field "php_tree_stop" in the $row (pages) is set
-     *
-     * @param string $str Input string, like a page title for the tree
-     * @param array $row record row with "php_tree_stop" field
-     * @return string Modified string
-     * @internal
-     */
-    public function wrapStop($str, $row)
-    {
-        if ($row['php_tree_stop']) {
-            $str .= '<a href="' . htmlspecialchars(GeneralUtility::linkThisScript(['setTempDBmount' => $row['uid']])) . '" class="text-danger">+</a> ';
-        }
-        return $str;
-    }
-
     /*******************************************
      *
      * tree handling
@@ -570,7 +300,7 @@ abstract class AbstractTreeView
     /**
      * Returns TRUE/FALSE if the next level for $id should be expanded - based on
      * data in $this->stored[][] and ->expandAll flag.
-     * Extending parent function
+     * Used in subclasses
      *
      * @param int $id Record id/key
      * @return bool
@@ -579,47 +309,7 @@ abstract class AbstractTreeView
      */
     public function expandNext($id)
     {
-        return !empty($this->stored[$this->bank][$id]) || $this->expandAll;
-    }
-
-    /**
-     * Get stored tree structure AND updating it if needed according to incoming PM GET var.
-     *
-     * @internal
-     */
-    public function initializePositionSaving()
-    {
-        // Get stored tree structure:
-        $this->stored = json_decode($this->BE_USER->uc['browseTrees'][$this->treeName], true);
-        // PM action
-        // (If a plus/minus icon has been clicked, the PM GET var is sent and we
-        // must update the stored positions in the tree):
-        // 0: mount key, 1: set/clear boolean, 2: item ID (cannot contain "_"), 3: treeName
-        $PM = explode('_', GeneralUtility::_GP('PM'));
-        if (count($PM) === 4 && $PM[3] == $this->treeName) {
-            if (isset($this->MOUNTS[$PM[0]])) {
-                // set
-                if ($PM[1]) {
-                    $this->stored[$PM[0]][$PM[2]] = 1;
-                    $this->savePosition();
-                } else {
-                    unset($this->stored[$PM[0]][$PM[2]]);
-                    $this->savePosition();
-                }
-            }
-        }
-    }
-
-    /**
-     * Saves the content of ->stored (keeps track of expanded positions in the tree)
-     * $this->treeName will be used as key for BE_USER->uc[] to store it in
-     *
-     * @internal
-     */
-    public function savePosition()
-    {
-        $this->BE_USER->uc['browseTrees'][$this->treeName] = json_encode($this->stored);
-        $this->BE_USER->writeUC();
+        return false;
     }
 
     /******************************
@@ -636,28 +326,32 @@ abstract class AbstractTreeView
     public function getRootIcon($rec)
     {
         $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        return $this->wrapIcon($iconFactory->getIcon('apps-pagetree-root', Icon::SIZE_SMALL)->render(), $rec);
+        return $iconFactory->getIcon('apps-pagetree-root', Icon::SIZE_SMALL)->render();
     }
 
     /**
-     * Get icon for the row.
+     * Get the icon markup for the row
      *
-     * @param array|int $row Item row or uid
-     * @return string Image tag.
+     * @param array $row The row to get the icon for
+     * @return string The icon markup, wrapped into a span tag, with the records title as title attribute
      */
-    public function getIcon($row)
+    public function getIcon($row): string
     {
         if (is_int($row)) {
+            trigger_error(
+                'Calling ' . __METHOD__ . ' with argument $row containing the records uid is deprecated and will be removed in v12. Use the full row instead.',
+                E_USER_DEPRECATED
+            );
+
             $row = BackendUtility::getRecord($this->table, $row);
             if ($row === null) {
                 return '';
             }
         }
-        $title = $this->showDefaultTitleAttribute ? htmlspecialchars('UID: ' . $row['uid']) : $this->getTitleAttrib($row);
+        $title = $this->getTitleAttrib($row);
         $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
         $icon = $row['is_siteroot'] ? $iconFactory->getIcon('apps-pagetree-folder-root', Icon::SIZE_SMALL) : $iconFactory->getIconForRecord($this->table, $row, Icon::SIZE_SMALL);
-        $icon = '<span title="' . $title . '">' . $icon->render() . '</span>';
-        return $this->wrapIcon($icon, $row);
+        return '<span title="' . $title . '">' . $icon->render() . '</span>';
     }
 
     /**
@@ -671,8 +365,7 @@ abstract class AbstractTreeView
     public function getTitleStr($row, $titleLen = 30)
     {
         $title = htmlspecialchars(GeneralUtility::fixed_lgd_cs($row['title'], $titleLen));
-        $title = trim($row['title']) === '' ? '<em>[' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.no_title')) . ']</em>' : $title;
-        return $title;
+        return trim($title) === '' ? '<em>[' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.no_title')) . ']</em>' : $title;
     }
 
     /**
@@ -680,33 +373,10 @@ abstract class AbstractTreeView
      *
      * @param array $row The input row array (where the key "title" is used for the title)
      * @return string The attribute value (is htmlspecialchared() already)
-     * @see wrapIcon()
      */
     public function getTitleAttrib($row)
     {
         return htmlspecialchars($row['title']);
-    }
-
-    /**
-     * Returns the id from the record (typ. uid)
-     *
-     * @param array $row Record array
-     * @return int The "uid" field value.
-     */
-    public function getId($row)
-    {
-        return $row['uid'];
-    }
-
-    /**
-     * Returns jump-url parameter value.
-     *
-     * @param array $row The record array.
-     * @return string The jump-url parameter.
-     */
-    public function getJumpToParam($row)
-    {
-        return $this->getId($row);
     }
 
     /********************************
@@ -753,18 +423,14 @@ abstract class AbstractTreeView
             end($this->tree);
             // Get the key for this space
             $treeKey = key($this->tree);
-            // If records should be accumulated, do so
-            if ($this->setRecs) {
-                $this->recs[$row['uid']] = $row;
-            }
             // Accumulate the id of the element in the internal arrays
             $this->ids[] = ($idH[$row['uid']]['uid'] = $row['uid']);
             $this->ids_hierarchy[$depth][] = $row['uid'];
-            $this->orig_ids_hierarchy[$depth][] = $row['_ORIG_uid'] ?: $row['uid'];
+            $this->orig_ids_hierarchy[$depth][] = (isset($row['_ORIG_uid']) && !empty($row['_ORIG_uid'])) ? $row['_ORIG_uid'] : $row['uid'];
 
             // Make a recursive call to the next level
             $nextLevelDepthData = $depthData . '<span class="treeline-icon treeline-icon-' . ($a === $c ? 'clear' : 'line') . '"></span>';
-            $hasSub = $this->expandNext($newID) && !$row['php_tree_stop'];
+            $hasSub = $this->expandNext($newID) && !($row['php_tree_stop'] ?? false);
             if ($depth > 1 && $hasSub) {
                 $nextCount = $this->getTree($newID, $depth - 1, $nextLevelDepthData);
                 if (!empty($this->buffer_idH)) {
@@ -779,7 +445,7 @@ abstract class AbstractTreeView
             }
             // Set HTML-icons, if any:
             if ($this->makeHTML) {
-                $HTML = $this->PMicon($row, $a, $c, $nextCount, $isOpen) . $this->wrapStop($this->getIcon($row), $row);
+                $HTML = $this->PMicon($row, $a, $c, $nextCount, $isOpen);
             }
             // Finally, add the row/HTML content to the ->tree array in the reserved key.
             $this->tree[$treeKey] = [
@@ -787,7 +453,6 @@ abstract class AbstractTreeView
                 'HTML' => $HTML,
                 'invertedDepth' => $depth,
                 'depthData' => $depthData,
-                'bank' => $this->bank,
                 'hasSub' => $nextCount && $hasSub,
                 'isFirst' => $a === 1,
                 'isLast' => $a === $c,
@@ -818,19 +483,19 @@ abstract class AbstractTreeView
         $queryBuilder->getRestrictions()
                 ->removeAll()
                 ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-                ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, (int)$this->BE_USER->workspace));
+                ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, (int)$this->getBackendUser()->workspace));
         $count = $queryBuilder
                 ->count('uid')
                 ->from($this->table)
                 ->where(
                     $queryBuilder->expr()->eq(
                         $this->parentField,
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                     ),
                     QueryHelper::stripLogicalOperatorPrefix($this->clause)
                 )
-                ->execute()
-                ->fetchColumn();
+                ->executeQuery()
+                ->fetchOne();
 
         return (int)$count;
     }
@@ -843,19 +508,6 @@ abstract class AbstractTreeView
     public function getRootRecord()
     {
         return ['title' => $this->title, 'uid' => 0];
-    }
-
-    /**
-     * Returns the record for a uid.
-     * For tables: Looks up the record in the database.
-     * For arrays: Returns the fake record for uid id.
-     *
-     * @param int $uid UID to look up
-     * @return array The record
-     */
-    public function getRecord($uid)
-    {
-        return BackendUtility::getRecordWSOL($this->table, $uid);
     }
 
     /**
@@ -874,14 +526,14 @@ abstract class AbstractTreeView
         $queryBuilder->getRestrictions()
                 ->removeAll()
                 ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-                ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, (int)$this->BE_USER->workspace));
+                ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, (int)$this->getBackendUser()->workspace));
         $queryBuilder
                 ->select(...$this->fieldArray)
                 ->from($this->table)
                 ->where(
                     $queryBuilder->expr()->eq(
                         $this->parentField,
-                        $queryBuilder->createNamedParameter($parentId, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($parentId, Connection::PARAM_INT)
                     ),
                     QueryHelper::stripLogicalOperatorPrefix($this->clause)
                 );
@@ -891,7 +543,7 @@ abstract class AbstractTreeView
             $queryBuilder->addOrderBy($fieldName, $order);
         }
 
-        return $queryBuilder->execute();
+        return $queryBuilder->executeQuery();
     }
 
     /**
@@ -918,8 +570,8 @@ abstract class AbstractTreeView
      */
     public function getDataNext(&$res)
     {
-        while ($row = $res->fetch()) {
-            BackendUtility::workspaceOL($this->table, $row, $this->BE_USER->workspace, true);
+        while ($row = $res->fetchAssociative()) {
+            BackendUtility::workspaceOL($this->table, $row, $this->getBackendUser()->workspace, true);
             if (is_array($row)) {
                 break;
             }
@@ -935,34 +587,7 @@ abstract class AbstractTreeView
      */
     public function getDataFree(&$res)
     {
-        $res->closeCursor();
-    }
-
-    /**
-     * Returns the mount point path for a temporary mount or the given id
-     *
-     * @param int $uid
-     * @return string
-     */
-    protected function getMountPointPath(int $uid): string
-    {
-        if ($uid <= 0) {
-            return '';
-        }
-        $rootline = array_reverse(BackendUtility::BEgetRootLine($uid));
-        array_shift($rootline);
-        $path = [];
-        foreach ($rootline as $rootlineElement) {
-            $record = BackendUtility::getRecordWSOL('pages', $rootlineElement['uid'], 'title, nav_title', '', true, true);
-            $text = $record['title'];
-            if ((bool)($this->getBackendUser()->getTSConfig()['options.']['pageTree.']['showNavTitle'] ?? false)
-                && trim($record['nav_title'] ?? '') !== ''
-            ) {
-                $text = $record['nav_title'];
-            }
-            $path[] = htmlspecialchars($text);
-        }
-        return '/' . implode('/', $path);
+        $res->free();
     }
 
     /**

@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 /*
  * This file is part of the TYPO3 CMS project.
  *
@@ -15,52 +17,88 @@
 
 namespace TYPO3\CMS\Backend\Tree\View;
 
+use TYPO3\CMS\Backend\Routing\UriBuilder;
+use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Backend\View\BackendLayoutView;
+use TYPO3\CMS\Core\Imaging\Icon;
+use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
- * Position map class for moving content elements.
+ * Position map class for moving content elements
  *
  * @internal This class is a TYPO3 Backend implementation and is not considered part of the Public TYPO3 API.
  */
-class ContentMovingPagePositionMap extends PagePositionMap
+class ContentMovingPagePositionMap extends AbstractContentPagePositionMap
 {
     /**
-     * @var int
+     * The move uid
      */
-    public $dontPrintPageInsertIcons = 1;
+    public int $moveUid = 0;
 
     /**
-     * Page tree implementation class name
-     *
-     * @var string
+     * The copy mode (either "move" or "copy")
      */
-    protected $pageTreeClassName = PageTreeView::class;
+    public string $copyMode = 'move';
 
     /**
-     * Wrapping page title.
-     *
-     * @param string $str Page title.
-     * @param array $rec Page record (?)
-     * @return string Wrapped title.
+     * The return url, forwarded SimpleDataHandler
      */
-    public function linkPageTitle($str, $rec)
+    public string $R_URI = '';
+
+    protected IconFactory $iconFactory;
+    protected UriBuilder $uriBuilder;
+
+    public function __construct(IconFactory $iconFactory, UriBuilder $uriBuilder, BackendLayoutView $backendLayoutView)
     {
-        $url = GeneralUtility::linkThisScript(['uid' => (int)$rec['uid'], 'moveUid' => $this->moveUid]);
-        return '<a href="' . htmlspecialchars($url) . '">' . $str . '</a>';
+        $this->iconFactory = $iconFactory;
+        $this->uriBuilder = $uriBuilder;
+        parent::__construct($backendLayoutView);
     }
 
     /**
-     * Wrapping the title of the record.
-     *
-     * @param string $str The title value.
-     * @param array $row The record row.
-     * @return string Wrapped title string.
+     * {@inheritdoc}
      */
-    public function wrapRecordTitle($str, $row)
+    protected function insertPositionIcon(?array $row, int $colPos, int $pid): string
     {
-        if ($this->moveUid == $row['uid']) {
-            $str = '<strong>' . $str . '</strong>';
+        if (is_array($row)) {
+            $location = (string)$this->uriBuilder->buildUriFromRoute('tce_db', [
+                'cmd[tt_content][' . $this->moveUid . '][' . $this->copyMode . ']' => '-' . $row['uid'],
+                'redirect' => $this->R_URI,
+            ]);
+        } else {
+            $location = (string)$this->uriBuilder->buildUriFromRoute('tce_db', [
+                'cmd[tt_content][' . $this->moveUid . '][' . $this->copyMode . ']' => $pid,
+                'data[tt_content][' . $this->moveUid . '][colPos]' => $colPos,
+                'redirect' => $this->R_URI,
+            ]);
         }
-        return parent::wrapRecordTitle($str, $row);
+        return '
+            <a href="' . htmlspecialchars($location) . '" title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_misc.xlf:insertNewRecordHere')) . '">
+                ' . $this->iconFactory->getIcon('actions-arrow-left', Icon::SIZE_SMALL)->render() . '
+            </a>';
+    }
+
+    /**
+     * Create record header (includes the record icon, record title etc.)
+     *
+     * @param array $row Record row.
+     * @return string HTML
+     */
+    protected function getRecordHeader(array $row): string
+    {
+        $linkContent = '
+            <span ' . BackendUtility::getRecordToolTip($row, 'tt_content') . '>
+                ' . $this->iconFactory->getIconForRecord('tt_content', $row, Icon::SIZE_SMALL)->render() . '
+            </span>' . BackendUtility::getRecordTitle('tt_content', $row, true);
+
+        if ($this->moveUid === (int)$row['uid']) {
+            $linkContent = '<strong>' . $linkContent . '</strong>';
+        }
+
+        return '
+            <a href="' . htmlspecialchars(GeneralUtility::linkThisScript(['uid' => (int)$row['uid'], 'moveUid' => ''])) . '">
+                ' . $linkContent . '
+            </a>';
     }
 }

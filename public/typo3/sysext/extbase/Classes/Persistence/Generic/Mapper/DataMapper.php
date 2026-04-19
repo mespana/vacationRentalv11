@@ -39,7 +39,6 @@ use TYPO3\CMS\Extbase\Persistence\Generic\Session;
 use TYPO3\CMS\Extbase\Persistence\ObjectStorage;
 use TYPO3\CMS\Extbase\Persistence\QueryInterface;
 use TYPO3\CMS\Extbase\Persistence\QueryResultInterface;
-use TYPO3\CMS\Extbase\Reflection\ClassSchema;
 use TYPO3\CMS\Extbase\Reflection\ClassSchema\Exception\NoSuchPropertyException;
 use TYPO3\CMS\Extbase\Reflection\ReflectionService;
 use TYPO3\CMS\Extbase\Utility\TypeHandlingUtility;
@@ -50,57 +49,20 @@ use TYPO3\CMS\Extbase\Utility\TypeHandlingUtility;
  */
 class DataMapper
 {
-    /**
-     * @var \TYPO3\CMS\Extbase\Reflection\ReflectionService
-     */
-    protected $reflectionService;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\Generic\Qom\QueryObjectModelFactory
-     */
-    protected $qomFactory;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\Generic\Session
-     */
-    protected $persistenceSession;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapFactory
-     */
-    protected $dataMapFactory;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\Generic\QueryFactoryInterface
-     */
-    protected $queryFactory;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
-     */
-    protected $objectManager;
-
-    /**
-     * @var EventDispatcherInterface
-     */
-    protected $eventDispatcher;
+    protected ReflectionService $reflectionService;
+    protected QueryObjectModelFactory $qomFactory;
+    protected Session $persistenceSession;
+    protected DataMapFactory $dataMapFactory;
+    protected QueryFactoryInterface $queryFactory;
+    // @deprecated since v11, will be removed in v12
+    protected ObjectManagerInterface $objectManager;
+    protected EventDispatcherInterface $eventDispatcher;
 
     /**
      * @var QueryInterface|null
      */
     protected $query;
 
-    /**
-     * DataMapper constructor.
-     * @param \TYPO3\CMS\Extbase\Reflection\ReflectionService $reflectionService
-     * @param \TYPO3\CMS\Extbase\Persistence\Generic\Qom\QueryObjectModelFactory $qomFactory
-     * @param \TYPO3\CMS\Extbase\Persistence\Generic\Session $persistenceSession
-     * @param \TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapFactory $dataMapFactory
-     * @param \TYPO3\CMS\Extbase\Persistence\Generic\QueryFactoryInterface $queryFactory
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     * @param EventDispatcherInterface $eventDispatcher
-     * @param QueryInterface|null $query
-     */
     public function __construct(
         ReflectionService $reflectionService,
         QueryObjectModelFactory $qomFactory,
@@ -108,25 +70,16 @@ class DataMapper
         DataMapFactory $dataMapFactory,
         QueryFactoryInterface $queryFactory,
         ObjectManagerInterface $objectManager,
-        EventDispatcherInterface $eventDispatcher,
-        ?QueryInterface $query = null
+        EventDispatcherInterface $eventDispatcher
     ) {
-        $this->query = $query;
         $this->reflectionService = $reflectionService;
         $this->qomFactory = $qomFactory;
         $this->persistenceSession = $persistenceSession;
         $this->dataMapFactory = $dataMapFactory;
         $this->queryFactory = $queryFactory;
+        // @deprecated since v11, will be removed in v12.
         $this->objectManager = $objectManager;
         $this->eventDispatcher = $eventDispatcher;
-
-        if ($query !== null) {
-            trigger_error(
-                'Constructor argument $query will be removed in TYPO3 v11.0, use setQuery method instead.',
-                E_USER_DEPRECATED
-            );
-            $this->query = $query;
-        }
     }
 
     /**
@@ -210,10 +163,11 @@ class DataMapper
     {
         // Note: The class_implements() function also invokes autoload to assure that the interfaces
         // and the class are loaded. Would end up with __PHP_Incomplete_Class without it.
-        if (!in_array(DomainObjectInterface::class, class_implements($className))) {
+        if (!in_array(DomainObjectInterface::class, class_implements($className) ?: [])) {
             throw new CannotReconstituteObjectException('Cannot create empty instance of the class "' . $className
                 . '" because it does not implement the TYPO3\\CMS\\Extbase\\DomainObject\\DomainObjectInterface.', 1234386924);
         }
+        // @deprecated since v11, will be removed in v12. Change to makeInstance(), so v12 will call __construct() on thawed domain objects!
         $object = $this->objectManager->getEmptyObject($className);
         return $object;
     }
@@ -236,7 +190,7 @@ class DataMapper
         $object->_setProperty('_localizedUid', (int)$row['uid']);
         $object->_setProperty('_versionedUid', (int)$row['uid']);
         if ($dataMap->getLanguageIdColumnName() !== null) {
-            $object->_setProperty('_languageUid', (int)$row[$dataMap->getLanguageIdColumnName()]);
+            $object->_setProperty('_languageUid', (int)($row[$dataMap->getLanguageIdColumnName()] ?? 0));
             if (isset($row['_LOCALIZED_UID'])) {
                 $object->_setProperty('_localizedUid', (int)$row['_LOCALIZED_UID']);
             }
@@ -244,83 +198,74 @@ class DataMapper
         if (!empty($row['_ORIG_uid']) && !empty($GLOBALS['TCA'][$dataMap->getTableName()]['ctrl']['versioningWS'])) {
             $object->_setProperty('_versionedUid', (int)$row['_ORIG_uid']);
         }
-        $properties = $object->_getProperties();
-        foreach ($properties as $propertyName => $propertyValue) {
+        foreach ($classSchema->getDomainObjectProperties() as $property) {
+            $propertyName = $property->getName();
             if (!$dataMap->isPersistableProperty($propertyName)) {
                 continue;
             }
             $columnMap = $dataMap->getColumnMap($propertyName);
             $columnName = $columnMap->getColumnName();
 
-            try {
-                $property = $classSchema->getProperty($propertyName);
-            } catch (NoSuchPropertyException $e) {
-                throw new NonExistentPropertyException(
-                    'The type of property ' . $className . '::' . $propertyName . ' could not be identified, ' .
-                    'as property ' . $propertyName . ' is unknown to the ' . ClassSchema::class . ' instance of class ' .
-                    $className . '. Please make sure said property exists and that you cleared all caches to trigger ' .
-                    'a new build of said ' . ClassSchema::class . ' instance.',
-                    1580056272
-                );
+            if (!isset($row[$columnName])) {
+                continue;
             }
 
             $propertyType = $property->getType();
             if ($propertyType === null) {
                 throw new UnknownPropertyTypeException(
                     'The type of property ' . $className . '::' . $propertyName . ' could not be identified, therefore the desired value (' .
-                    var_export($propertyValue, true) . ') cannot be mapped onto it. The type of a class property is usually defined via php doc blocks. ' .
-                    'Make sure the property has a valid @var tag set which defines the type.',
+                    var_export($row[$columnName], true) . ') cannot be mapped onto it. The type of a class property is usually defined via property types or php doc blocks. ' .
+                    'Make sure the property has a property type or valid @var tag set which defines the type.',
                     1579965021
                 );
             }
+
             $propertyValue = null;
-            if (isset($row[$columnName])) {
-                switch ($propertyType) {
-                    case 'int':
-                    case 'integer':
-                        $propertyValue = (int)$row[$columnName];
-                        break;
-                    case 'float':
-                        $propertyValue = (double)$row[$columnName];
-                        break;
-                    case 'bool':
-                    case 'boolean':
-                        $propertyValue = (bool)$row[$columnName];
-                        break;
-                    case 'string':
-                        $propertyValue = (string)$row[$columnName];
-                        break;
-                    case 'array':
-                        // $propertyValue = $this->mapArray($row[$columnName]); // Not supported, yet!
-                        break;
-                    case \SplObjectStorage::class:
-                    case ObjectStorage::class:
-                        $propertyValue = $this->mapResultToPropertyValue(
+            switch ($propertyType) {
+                case 'int':
+                case 'integer':
+                    $propertyValue = (int)$row[$columnName];
+                    break;
+                case 'float':
+                    $propertyValue = (float)$row[$columnName];
+                    break;
+                case 'bool':
+                case 'boolean':
+                    $propertyValue = (bool)$row[$columnName];
+                    break;
+                case 'string':
+                    $propertyValue = (string)$row[$columnName];
+                    break;
+                case 'array':
+                    // $propertyValue = $this->mapArray($row[$columnName]); // Not supported, yet!
+                    break;
+                case \SplObjectStorage::class:
+                case ObjectStorage::class:
+                    $propertyValue = $this->mapResultToPropertyValue(
+                        $object,
+                        $propertyName,
+                        $this->fetchRelated($object, $propertyName, $row[$columnName])
+                    );
+                    break;
+                default:
+                    if (is_subclass_of($propertyType, \DateTimeInterface::class)) {
+                        $propertyValue = $this->mapDateTime(
+                            $row[$columnName],
+                            $columnMap->getDateTimeStorageFormat(),
+                            $propertyType
+                        );
+                    } elseif (TypeHandlingUtility::isCoreType($propertyType)) {
+                        $propertyValue = $this->mapCoreType($propertyType, $row[$columnName]);
+                    } else {
+                        $propertyValue = $this->mapObjectToClassProperty(
                             $object,
                             $propertyName,
-                            $this->fetchRelated($object, $propertyName, $row[$columnName])
+                            $row[$columnName]
                         );
-                        break;
-                    default:
-                        if (is_subclass_of($propertyType, \DateTimeInterface::class)) {
-                            $propertyValue = $this->mapDateTime(
-                                $row[$columnName],
-                                $columnMap->getDateTimeStorageFormat(),
-                                $propertyType
-                            );
-                        } elseif (TypeHandlingUtility::isCoreType($propertyType)) {
-                            $propertyValue = $this->mapCoreType($propertyType, $row[$columnName]);
-                        } else {
-                            $propertyValue = $this->mapObjectToClassProperty(
-                                $object,
-                                $propertyName,
-                                $row[$columnName]
-                            );
-                        }
-
-                }
+                    }
             }
-            if ($propertyValue !== null) {
+
+            if ($propertyValue !== null || $property->isNullable()) {
                 $object->_setProperty($propertyName, $propertyValue);
             }
         }
@@ -351,19 +296,18 @@ class DataMapper
     {
         $dateTimeTypes = QueryHelper::getDateTimeTypes();
 
+        // Invalid values are converted to NULL
         if (empty($value) || $value === '0000-00-00' || $value === '0000-00-00 00:00:00' || $value === '00:00:00') {
-            // 0 -> NULL !!!
             return null;
         }
-        if (in_array($storageFormat, $dateTimeTypes, true)) {
-            // native date/datetime/time values are stored in UTC
-            $utcTimeZone = new \DateTimeZone('UTC');
-            $utcDateTime = GeneralUtility::makeInstance($targetType, $value, $utcTimeZone);
-            $currentTimeZone = new \DateTimeZone(date_default_timezone_get());
-            return $utcDateTime->setTimezone($currentTimeZone);
+        if (!in_array($storageFormat, $dateTimeTypes, true)) {
+            // Integer timestamps are also stored "as is" in the database, but are UTC by definition,
+            // so we convert the timestamp to an ISO representation.
+            $value = date('c', (int)$value);
         }
-        // integer timestamps are local server time
-        return GeneralUtility::makeInstance($targetType, date('c', (int)$value));
+        // All date/datetime/time values are stored in the database "as is", independent of any time zone information.
+        // It is therefore only important to use the same time zone in PHP when storing and retrieving the values.
+        return GeneralUtility::makeInstance($targetType, $value);
     }
 
     /**
@@ -378,15 +322,13 @@ class DataMapper
     public function fetchRelated(DomainObjectInterface $parentObject, $propertyName, $fieldValue = '', $enableLazyLoading = true)
     {
         $property = $this->reflectionService->getClassSchema(get_class($parentObject))->getProperty($propertyName);
-        if ($enableLazyLoading === true && $property->isLazy()) {
+        if ($enableLazyLoading && $property->isLazy()) {
             if ($property->getType() === ObjectStorage::class) {
-                $result = $this->objectManager->get(LazyObjectStorage::class, $parentObject, $propertyName, $fieldValue, $this);
+                $result = GeneralUtility::makeInstance(LazyObjectStorage::class, $parentObject, $propertyName, $fieldValue, $this);
+            } elseif (empty($fieldValue)) {
+                $result = null;
             } else {
-                if (empty($fieldValue)) {
-                    $result = null;
-                } else {
-                    $result = $this->objectManager->get(LazyLoadingProxy::class, $parentObject, $propertyName, $fieldValue, $this);
-                }
+                $result = GeneralUtility::makeInstance(LazyLoadingProxy::class, $parentObject, $propertyName, $fieldValue, $this);
             }
         } else {
             $result = $this->fetchRelatedEager($parentObject, $propertyName, $fieldValue);
@@ -460,14 +402,17 @@ class DataMapper
                 //pass language of parent record to child objects, so they can be overlaid correctly in case
                 //e.g. findByUid is used.
                 //the languageUid is used for getRecordOverlay later on, despite RespectSysLanguage being false
-                $languageUid = (int)$parentObject->_getProperty('_languageUid');
-                $query->getQuerySettings()->setLanguageUid($languageUid);
+                $parentLanguageUid = (int)$parentObject->_getProperty('_languageUid');
+                // do not override the language when the parent language uid is set to all languages (-1)
+                if ($parentLanguageUid !== -1) {
+                    $query->getQuerySettings()->setLanguageUid($parentLanguageUid);
+                }
             }
         }
 
         if ($columnMap->getTypeOfRelation() === ColumnMap::RELATION_HAS_MANY) {
-            if ($columnMap->getChildSortByFieldName() !== null) {
-                $query->setOrderings([$columnMap->getChildSortByFieldName() => QueryInterface::ORDER_ASCENDING]);
+            if (null !== $orderings = $this->getOrderingsForColumnMap($columnMap)) {
+                $query->setOrderings($orderings);
             }
         } elseif ($columnMap->getTypeOfRelation() === ColumnMap::RELATION_HAS_AND_BELONGS_TO_MANY) {
             $query->setSource($this->getSource($parentObject, $propertyName));
@@ -477,6 +422,45 @@ class DataMapper
         }
         $query->matching($this->getConstraint($query, $parentObject, $propertyName, $fieldValue, (array)$columnMap->getRelationTableMatchFields()));
         return $query;
+    }
+
+    /**
+     * Get orderings array for extbase query by columnMap
+     *
+     * @return array<string, string>|null
+     */
+    public function getOrderingsForColumnMap(ColumnMap $columnMap): ?array
+    {
+        if ($columnMap->getChildSortByFieldName() !== null) {
+            return [$columnMap->getChildSortByFieldName() => QueryInterface::ORDER_ASCENDING];
+        }
+
+        if ($columnMap->getChildTableDefaultSortings() === null) {
+            return null;
+        }
+
+        $orderings = [];
+        $fields = QueryHelper::parseOrderBy($columnMap->getChildTableDefaultSortings());
+        foreach ($fields as $field) {
+            $fieldName = $field[0] ?? null;
+            if ($fieldName === null) {
+                continue;
+            }
+
+            if (($fieldOrdering = $field[1] ?? null) === null) {
+                $orderings[$fieldName] = QueryInterface::ORDER_ASCENDING;
+                continue;
+            }
+
+            $fieldOrdering = strtoupper($fieldOrdering);
+            if (!in_array($fieldOrdering, [QueryInterface::ORDER_ASCENDING, QueryInterface::ORDER_DESCENDING], true)) {
+                $orderings[$fieldName] = QueryInterface::ORDER_ASCENDING;
+                continue;
+            }
+
+            $orderings[$fieldName] = $fieldOrdering;
+        }
+        return $orderings !== [] ? $orderings : null;
     }
 
     /**
@@ -637,17 +621,15 @@ class DataMapper
         if ($this->propertyMapsByForeignKey($parentObject, $propertyName)) {
             $result = $this->fetchRelated($parentObject, $propertyName, $fieldValue);
             $propertyValue = $this->mapResultToPropertyValue($parentObject, $propertyName, $result);
+        } elseif (empty($fieldValue)) {
+            $propertyValue = $this->getEmptyRelationValue($parentObject, $propertyName);
         } else {
-            if ($fieldValue === '') {
-                $propertyValue = $this->getEmptyRelationValue($parentObject, $propertyName);
+            $property = $this->reflectionService->getClassSchema(get_class($parentObject))->getProperty($propertyName);
+            if ($this->persistenceSession->hasIdentifier($fieldValue, $property->getType())) {
+                $propertyValue = $this->persistenceSession->getObjectByIdentifier($fieldValue, $property->getType());
             } else {
-                $property = $this->reflectionService->getClassSchema(get_class($parentObject))->getProperty($propertyName);
-                if ($this->persistenceSession->hasIdentifier($fieldValue, $property->getType())) {
-                    $propertyValue = $this->persistenceSession->getObjectByIdentifier($fieldValue, $property->getType());
-                } else {
-                    $result = $this->fetchRelated($parentObject, $propertyName, $fieldValue);
-                    $propertyValue = $this->mapResultToPropertyValue($parentObject, $propertyName, $result);
-                }
+                $result = $this->fetchRelated($parentObject, $propertyName, $fieldValue);
+                $propertyValue = $this->mapResultToPropertyValue($parentObject, $propertyName, $result);
             }
         }
 
@@ -722,20 +704,6 @@ class DataMapper
     {
         $query = $this->getPreparedQuery($parentObject, $propertyName, $fieldValue);
         return $query->execute()->count();
-    }
-
-    /**
-     * Delegates the call to the Data Map.
-     * Returns TRUE if the property is persistable (configured in $TCA)
-     *
-     * @param string $className The property name
-     * @param string $propertyName The property name
-     * @return bool TRUE if the property is persistable (configured in $TCA)
-     */
-    public function isPersistableProperty($className, $propertyName)
-    {
-        $dataMap = $this->getDataMap($className);
-        return $dataMap->isPersistableProperty($propertyName);
     }
 
     /**
@@ -837,18 +805,15 @@ class DataMapper
         } elseif ($input instanceof \DateTimeInterface) {
             if ($columnMap !== null && $columnMap->getDateTimeStorageFormat() !== null) {
                 $storageFormat = $columnMap->getDateTimeStorageFormat();
-                $timeZoneToStore = clone $input;
-                // set to UTC to store in database
-                $timeZoneToStore->setTimezone(new \DateTimeZone('UTC'));
                 switch ($storageFormat) {
                     case 'datetime':
-                        $parameter = $timeZoneToStore->format('Y-m-d H:i:s');
+                        $parameter = $input->format('Y-m-d H:i:s');
                         break;
                     case 'date':
-                        $parameter = $timeZoneToStore->format('Y-m-d');
+                        $parameter = $input->format('Y-m-d');
                         break;
                     case 'time':
-                        $parameter = $timeZoneToStore->format('H:i');
+                        $parameter = $input->format('H:i');
                         break;
                     default:
                         throw new \InvalidArgumentException('Column map DateTime format "' . $storageFormat . '" is unknown. Allowed values are date, datetime or time.', 1395353470);

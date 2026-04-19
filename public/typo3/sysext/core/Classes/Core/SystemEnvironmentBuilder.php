@@ -15,7 +15,6 @@
 
 namespace TYPO3\CMS\Core\Core;
 
-use TYPO3\CMS\Core\Resource\Security\FileNameValidator;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
 
@@ -41,15 +40,15 @@ use TYPO3\CMS\Core\Utility\PathUtility;
 class SystemEnvironmentBuilder
 {
     /** @internal */
-    const REQUESTTYPE_FE = 1;
+    public const REQUESTTYPE_FE = 1;
     /** @internal */
-    const REQUESTTYPE_BE = 2;
+    public const REQUESTTYPE_BE = 2;
     /** @internal */
-    const REQUESTTYPE_CLI = 4;
+    public const REQUESTTYPE_CLI = 4;
     /** @internal */
-    const REQUESTTYPE_AJAX = 8;
+    public const REQUESTTYPE_AJAX = 8;
     /** @internal */
-    const REQUESTTYPE_INSTALL = 16;
+    public const REQUESTTYPE_INSTALL = 16;
 
     /**
      * Run base setup.
@@ -63,7 +62,7 @@ class SystemEnvironmentBuilder
     {
         self::defineBaseConstants();
         self::defineTypo3RequestTypes();
-        self::setRequestType($requestType | ($requestType === self::REQUESTTYPE_BE && strpos($_REQUEST['route'] ?? '', '/ajax/') === 0 ? TYPO3_REQUESTTYPE_AJAX : 0));
+        self::setRequestType($requestType | ($requestType === self::REQUESTTYPE_BE && (str_contains($_SERVER['REQUEST_URI'] ?? '', '/typo3/ajax/') || strpos($_REQUEST['route'] ?? '', '/ajax/') === 0) ? TYPO3_REQUESTTYPE_AJAX : 0));
         self::defineLegacyConstants($requestType === self::REQUESTTYPE_FE ? 'FE' : 'BE');
         $scriptPath = self::calculateScriptPath($entryPointLevel, $requestType);
         $rootPath = self::calculateRootPath($entryPointLevel, $requestType);
@@ -92,13 +91,6 @@ class SystemEnvironmentBuilder
      */
     protected static function defineBaseConstants()
     {
-        // Check one of the constants and return early if already defined,
-        // needed if multiple requests are handled in one process, for instance in functional testing.
-        // This check can be removed in TYPO3 v11.0.
-        if (defined('FILE_DENY_PATTERN_DEFAULT')) {
-            return;
-        }
-
         // A linefeed, a carriage return, a CR-LF combination
         defined('LF') ?: define('LF', chr(10));
         defined('CR') ?: define('CR', chr(13));
@@ -114,39 +106,6 @@ class SystemEnvironmentBuilder
         if (!defined('TYPO3_mainDir')) {
             define('TYPO3_mainDir', 'typo3/');
         }
-
-        /**
-         * @deprecated use FileNameAccess class to retrieve this information, will be removed in TYPO3 v11.0
-         */
-        define('FILE_DENY_PATTERN_DEFAULT', FileNameValidator::DEFAULT_FILE_DENY_PATTERN);
-        /**
-         * @deprecated use FILE_DENY_PATTERN and FileNameAccess class to retrieve this information, will be removed in TYPO3 v11.0
-         */
-        define('PHP_EXTENSIONS_DEFAULT', 'php,php3,php4,php5,php6,php7,php8,phpsh,inc,phtml,pht,phar');
-        /**
-         * @deprecated use Typo3Information class to retrieve this information, will be removed in TYPO3 v11.0
-         */
-        define('TYPO3_copyright_year', '1998-' . date('Y'));
-        /**
-         * @deprecated use Typo3Information class to retrieve this information, will be removed in TYPO3 v11.0
-         */
-        define('TYPO3_URL_GENERAL', 'https://typo3.org/');
-        /**
-         * @deprecated use Typo3Information class to retrieve this information, will be removed in TYPO3 v11.0
-         */
-        define('TYPO3_URL_LICENSE', 'https://typo3.org/project/licenses/');
-        /**
-         * @deprecated use Typo3Information class to retrieve this information, will be removed in TYPO3 v11.0
-         */
-        define('TYPO3_URL_EXCEPTION', 'https://typo3.org/go/exception/CMS/');
-        /**
-         * @deprecated use Typo3Information class to retrieve this information, will be removed in TYPO3 v11.0
-         */
-        define('TYPO3_URL_DONATE', 'https://typo3.org/community/contribute/donate/');
-        /**
-         * @deprecated use Typo3Information class to retrieve this information, will be removed in TYPO3 v11.0
-         */
-        define('TYPO3_URL_WIKI_OPCODECACHE', 'https://docs.typo3.org/m/typo3/guide-installation/master/en-us/Troubleshooting/Index.html#opcode-cache-messages');
     }
 
     /**
@@ -261,10 +220,10 @@ class SystemEnvironmentBuilder
         Environment::initialize(
             static::createApplicationContext(),
             self::isCliRequestType($requestType),
-            self::usesComposerClassLoading(),
+            static::usesComposerClassLoading(),
             $isDifferentRootPath ? $projectRootPath : $sitePath,
             $sitePath,
-            $isDifferentRootPath ? $projectRootPath . '/var'    : $sitePath . '/typo3temp/var',
+            $isDifferentRootPath ? $projectRootPath . '/var' : $sitePath . '/typo3temp/var',
             $isDifferentRootPath ? $projectRootPath . '/config' : $sitePath . '/typo3conf',
             $scriptPath,
             self::isRunningOnWindows() ? 'WINDOWS' : 'UNIX'
@@ -305,19 +264,17 @@ class SystemEnvironmentBuilder
     }
 
     /**
-     * Calculate path to entry script if not in cli mode.
-     *
-     * Depending on the environment, the script path is found in different $_SERVER variables.
+     * Return path to entry script if not in cli mode.
      *
      * @return string Absolute path to entry script
      */
     protected static function getPathThisScriptNonCli()
     {
-        $cgiPath = $_SERVER['ORIG_PATH_TRANSLATED'] ?? $_SERVER['PATH_TRANSLATED'] ?? '';
-        if ($cgiPath && Environment::isRunningOnCgiServer()) {
-            return $cgiPath;
+        if (Environment::isRunningOnCgiServer() && !Environment::usesCgiFixPathInfo()) {
+            throw new \Exception('TYPO3 does only support being used with cgi.fix_pathinfo=1 on CGI server APIs.', 1675108421);
         }
-        return $_SERVER['ORIG_SCRIPT_FILENAME'] ?? $_SERVER['SCRIPT_FILENAME'];
+
+        return $_SERVER['SCRIPT_FILENAME'];
     }
 
     /**
@@ -386,6 +343,8 @@ class SystemEnvironmentBuilder
     /**
      * Define TYPO3_REQUESTTYPE* constants that can be used for developers to see if any context has been hit
      * also see setRequestType(). Is done at the very beginning so these parameters are always available.
+     *
+     * @deprecated since v11, method can be removed in v12
      */
     protected static function defineTypo3RequestTypes()
     {
@@ -394,10 +353,15 @@ class SystemEnvironmentBuilder
         if (defined('TYPO3_REQUESTTYPE_FE')) {
             return;
         }
+        /** @deprecated since v11, will be removed in v12. */
         define('TYPO3_REQUESTTYPE_FE', self::REQUESTTYPE_FE);
+        /** @deprecated since v11, will be removed in v12. */
         define('TYPO3_REQUESTTYPE_BE', self::REQUESTTYPE_BE);
+        /** @deprecated since v11, will be removed in v12. */
         define('TYPO3_REQUESTTYPE_CLI', self::REQUESTTYPE_CLI);
+        /** @deprecated since v11, will be removed in v12. */
         define('TYPO3_REQUESTTYPE_AJAX', self::REQUESTTYPE_AJAX);
+        /** @deprecated since v11, will be removed in v12. */
         define('TYPO3_REQUESTTYPE_INSTALL', self::REQUESTTYPE_INSTALL);
     }
 
@@ -405,6 +369,7 @@ class SystemEnvironmentBuilder
      * Defines the TYPO3_REQUESTTYPE constant so the environment knows which context the request is running.
      *
      * @param int $requestType
+     * @deprecated since v11, method can be removed in v12
      */
     protected static function setRequestType(int $requestType)
     {
@@ -413,6 +378,7 @@ class SystemEnvironmentBuilder
         if (defined('TYPO3_REQUESTTYPE')) {
             return;
         }
+        /** @deprecated since v11, will be removed in v12. Use Core\Http\ApplicationType API or $request->getAttribute('applicationType') instead */
         define('TYPO3_REQUESTTYPE', $requestType);
     }
 
@@ -420,6 +386,7 @@ class SystemEnvironmentBuilder
      * Define constants and variables
      *
      * @param string $mode
+     * @deprecated since v11, method can be removed in v12
      */
     protected static function defineLegacyConstants(string $mode)
     {
@@ -428,6 +395,7 @@ class SystemEnvironmentBuilder
         if (defined('TYPO3_MODE')) {
             return;
         }
+        /** @deprecated since v11, will be removed in v12. Use Core\Http\ApplicationType API instead */
         define('TYPO3_MODE', $mode);
     }
 

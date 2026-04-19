@@ -38,9 +38,9 @@ class ImageManipulationController
     private $templateView;
 
     /**
-     * @param StandaloneView $templateView
+     * @param StandaloneView|null $templateView
      */
-    public function __construct(StandaloneView $templateView = null)
+    public function __construct(?StandaloneView $templateView = null)
     {
         if (!$templateView) {
             $templateView = GeneralUtility::makeInstance(StandaloneView::class);
@@ -71,7 +71,7 @@ class ImageManipulationController
             }
             $viewData = [
                 'image' => $image,
-                'cropVariants' => $parsedBody['cropVariants']
+                'cropVariants' => $parsedBody['cropVariants'],
             ];
             $content = $this->templateView->renderSection('Main', $viewData);
             return new HtmlResponse($content);

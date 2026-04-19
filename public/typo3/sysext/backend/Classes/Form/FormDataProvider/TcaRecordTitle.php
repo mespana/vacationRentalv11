@@ -54,8 +54,8 @@ class TcaRecordTitle implements FormDataProviderInterface
                 'options' => $result['processedTca']['ctrl']['formattedLabel_userFunc_options'] ?? [],
                 'parent' => [
                     'uid' => $result['databaseRow']['uid'],
-                    'config' => $result['inlineParentConfig']
-                ]
+                    'config' => $result['inlineParentConfig'],
+                ],
             ];
             // callUserFunction requires a third parameter, but we don't want to give $this as reference!
             $null = null;
@@ -158,10 +158,11 @@ class TcaRecordTitle implements FormDataProviderInterface
             case 'inline':
                 $recordTitle = $this->getRecordTitleForInlineType(
                     $rawValue,
-                    $result['processedTca']['columns'][$fieldName]['children']
+                    $result['processedTca']['columns'][$fieldName]['children'] ?? []
                 );
                 break;
             case 'select':
+            case 'category':
                 $recordTitle = $this->getRecordTitleForSelectType($rawValue, $fieldConfig);
                 break;
             case 'group':
@@ -179,7 +180,6 @@ class TcaRecordTitle implements FormDataProviderInterface
             case 'flex':
                 // @todo: Check if and how a label could be generated from flex field data
             default:
-
         }
 
         return $recordTitle;
@@ -261,9 +261,7 @@ class TcaRecordTitle implements FormDataProviderInterface
     {
         $labelParts = [];
         foreach ($value as $singleValue) {
-            if (isset($singleValue['uidOrPath'])) {
-                $labelParts[] = $singleValue['uidOrPath'];
-            } elseif (isset($singleValue['folder'])) {
+            if (isset($singleValue['folder'])) {
                 $labelParts[] = $singleValue['folder'];
             } else {
                 $labelParts[] = $singleValue['title'];
@@ -283,13 +281,13 @@ class TcaRecordTitle implements FormDataProviderInterface
     {
         $languageService = $this->getLanguageService();
         if (empty($fieldConfig['items']) || !is_array($fieldConfig['items'])) {
-            $title = (bool)$value
+            $title = $value
                 ? $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:yes')
                 : $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:no');
         } else {
             $labelParts = [];
             foreach ($fieldConfig['items'] as $key => $val) {
-                if ($value & 2 ** $key) {
+                if ((int)$value & 2 ** $key) {
                     $labelParts[] = $val[0];
                 }
             }

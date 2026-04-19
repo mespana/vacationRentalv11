@@ -43,10 +43,10 @@ class NullSite implements SiteInterface
     /**
      * Sets up a null site object
      *
-     * @param array $languages (sys_language objects)
+     * @param array|null $languages (sys_language objects)
      * @param Uri|null $baseEntryPoint
      */
-    public function __construct(array $languages = null, Uri $baseEntryPoint = null)
+    public function __construct(?array $languages = null, ?Uri $baseEntryPoint = null)
     {
         if (empty($languages)) {
             // Create the default language if no language configuration is given
@@ -141,7 +141,7 @@ class NullSite implements SiteInterface
      *
      * @inheritdoc
      */
-    public function getAvailableLanguages(BackendUserAuthentication $user, bool $includeAllLanguagesFlag = false, int $pageId = null): array
+    public function getAvailableLanguages(BackendUserAuthentication $user, bool $includeAllLanguagesFlag = false, ?int $pageId = null): array
     {
         $availableLanguages = [];
 
@@ -149,7 +149,7 @@ class NullSite implements SiteInterface
         if ($includeAllLanguagesFlag && $user->checkLanguageAccess(-1)) {
             $availableLanguages[-1] = new SiteLanguage(-1, '', $this->getBase(), [
                 'title' => $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:multipleLanguages'),
-                'flag' => 'flags-multiple'
+                'flag' => 'flags-multiple',
             ]);
         }
         $pageTs = BackendUtility::getPagesTSconfig((int)$pageId);

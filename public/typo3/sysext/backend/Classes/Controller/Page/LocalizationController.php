@@ -43,12 +43,12 @@ class LocalizationController
     /**
      * @var string
      */
-    const ACTION_COPY = 'copyFromLanguage';
+    public const ACTION_COPY = 'copyFromLanguage';
 
     /**
      * @var string
      */
-    const ACTION_LOCALIZE = 'localize';
+    public const ACTION_LOCALIZE = 'localize';
 
     /**
      * @var IconFactory
@@ -91,7 +91,6 @@ class LocalizationController
         $pageId = (int)$params['pageId'];
         $languageId = (int)$params['languageId'];
 
-        /** @var TranslationConfigurationProvider $translationProvider */
         $translationProvider = GeneralUtility::makeInstance(TranslationConfigurationProvider::class);
         $systemLanguages = $translationProvider->getSystemLanguages($pageId);
 
@@ -99,21 +98,25 @@ class LocalizationController
 
         // First check whether column has localized records
         $elementsInColumnCount = $this->localizationRepository->getLocalizedRecordCount($pageId, $languageId);
-
-        if ($elementsInColumnCount === 0) {
+        $result = [];
+        if ($elementsInColumnCount !== 0) {
+            // check elements in column - empty if source records do not exist anymore
+            $result = $this->localizationRepository->fetchOriginLanguage($pageId, $languageId);
+            if ($result !== []) {
+                $availableLanguages[] = $systemLanguages[$result['sys_language_uid']];
+            }
+        }
+        if ($elementsInColumnCount === 0 || $result === []) {
             $fetchedAvailableLanguages = $this->localizationRepository->fetchAvailableLanguages($pageId, $languageId);
             foreach ($fetchedAvailableLanguages as $language) {
                 if (isset($systemLanguages[$language['sys_language_uid']])) {
                     $availableLanguages[] = $systemLanguages[$language['sys_language_uid']];
                 }
             }
-        } else {
-            $result = $this->localizationRepository->fetchOriginLanguage($pageId, $languageId);
-            $availableLanguages[] = $systemLanguages[$result['sys_language_uid']];
         }
         // Language "All" should not appear as a source of translations (see bug 92757) and keys should be sequential
         $availableLanguages = array_values(
-            array_filter($availableLanguages, function (array $languageRecord): bool {
+            array_filter($availableLanguages, static function (array $languageRecord): bool {
                 return (int)$languageRecord['uid'] !== -1;
             })
         );
@@ -127,7 +130,7 @@ class LocalizationController
             }
         }
 
-        return (new JsonResponse())->setPayload($availableLanguages);
+        return new JsonResponse($availableLanguages);
     }
 
     /**
@@ -156,7 +159,7 @@ class LocalizationController
         );
 
         $flatRecords = [];
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             BackendUtility::workspaceOL('tt_content', $row, -99, true);
             if (!$row || VersionState::cast($row['t3ver_state'])->equals(VersionState::DELETE_PLACEHOLDER)) {
                 continue;
@@ -168,12 +171,12 @@ class LocalizationController
             $records[$colPos][] = [
                 'icon' => $this->iconFactory->getIconForRecord('tt_content', $row, Icon::SIZE_SMALL)->render(),
                 'title' => $row[$GLOBALS['TCA']['tt_content']['ctrl']['label']],
-                'uid' => $row['uid']
+                'uid' => $row['uid'],
             ];
             $flatRecords[] = $row;
         }
 
-        return (new JsonResponse())->setPayload([
+        return new JsonResponse([
             'records' => $records,
             'columns' => $this->getPageColumns($pageId, $flatRecords, $params),
         ]);
@@ -206,7 +209,7 @@ class LocalizationController
 
         $this->process($params);
 
-        return (new JsonResponse())->setPayload([]);
+        return new JsonResponse([]);
     }
 
     /**
@@ -233,7 +236,7 @@ class LocalizationController
             'uid'
         );
 
-        return array_intersect(array_unique($transmittedUidList), array_column($validUidList->fetchAll(), 'uid'));
+        return array_intersect(array_unique($transmittedUidList), array_column($validUidList->fetchAllAssociative(), 'uid'));
     }
 
     /**
@@ -247,14 +250,14 @@ class LocalizationController
 
         // Build command map
         $cmd = [
-            'tt_content' => []
+            'tt_content' => [],
         ];
 
         if (isset($params['uidList']) && is_array($params['uidList'])) {
             foreach ($params['uidList'] as $currentUid) {
                 if ($params['action'] === static::ACTION_LOCALIZE) {
                     $cmd['tt_content'][$currentUid] = [
-                        'localize' => $destLanguageId
+                        'localize' => $destLanguageId,
                     ];
                 } else {
                     $cmd['tt_content'][$currentUid] = [
@@ -290,7 +293,7 @@ class LocalizationController
 
         return [
             'columns' => $event->getColumns(),
-            'columnList' => $event->getColumnList()
+            'columnList' => $event->getColumnList(),
         ];
     }
 }

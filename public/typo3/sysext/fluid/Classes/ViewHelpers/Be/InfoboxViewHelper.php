@@ -59,11 +59,11 @@ class InfoboxViewHelper extends AbstractViewHelper
 {
     use CompileWithContentArgumentAndRenderStatic;
 
-    const STATE_NOTICE = -2;
-    const STATE_INFO = -1;
-    const STATE_OK = 0;
-    const STATE_WARNING = 1;
-    const STATE_ERROR = 2;
+    public const STATE_NOTICE = -2;
+    public const STATE_INFO = -1;
+    public const STATE_OK = 0;
+    public const STATE_WARNING = 1;
+    public const STATE_ERROR = 2;
 
     /**
      * As this ViewHelper renders HTML, the output must not be escaped.
@@ -110,14 +110,14 @@ class InfoboxViewHelper extends AbstractViewHelper
             self::STATE_INFO => 'info',
             self::STATE_OK => 'success',
             self::STATE_WARNING => 'warning',
-            self::STATE_ERROR => 'danger'
+            self::STATE_ERROR => 'danger',
         ];
         $icons = [
             self::STATE_NOTICE => 'lightbulb-o',
             self::STATE_INFO => 'info',
             self::STATE_OK => 'check',
             self::STATE_WARNING => 'exclamation',
-            self::STATE_ERROR => 'times'
+            self::STATE_ERROR => 'times',
         ];
         $stateClass = $classes[$state];
         $icon = $icons[$state];

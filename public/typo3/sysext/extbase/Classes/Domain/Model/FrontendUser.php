@@ -20,6 +20,8 @@ use TYPO3\CMS\Extbase\Persistence\ObjectStorage;
 
 /**
  * A Frontend User
+ *
+ * @deprecated since v11, will be removed in v12. Do not use or extend this model.
  */
 class FrontendUser extends AbstractEntity
 {
@@ -34,7 +36,7 @@ class FrontendUser extends AbstractEntity
     protected $password = '';
 
     /**
-     * @var \TYPO3\CMS\Extbase\Persistence\ObjectStorage<\TYPO3\CMS\Extbase\Domain\Model\FrontendUserGroup>
+     * @var ObjectStorage<FrontendUserGroup>
      */
     protected $usergroup;
 
@@ -81,11 +83,6 @@ class FrontendUser extends AbstractEntity
     /**
      * @var string
      */
-    protected $lockToDomain = '';
-
-    /**
-     * @var string
-     */
     protected $title = '';
 
     /**
@@ -114,7 +111,7 @@ class FrontendUser extends AbstractEntity
     protected $company = '';
 
     /**
-     * @var \TYPO3\CMS\Extbase\Persistence\ObjectStorage<\TYPO3\CMS\Extbase\Domain\Model\FileReference>
+     * @var ObjectStorage<FileReference>
      */
     protected $image;
 
@@ -190,7 +187,7 @@ class FrontendUser extends AbstractEntity
      * Sets the usergroups. Keep in mind that the property is called "usergroup"
      * although it can hold several usergroups.
      *
-     * @param ObjectStorage $usergroup
+     * @param ObjectStorage<FrontendUserGroup> $usergroup
      */
     public function setUsergroup(ObjectStorage $usergroup)
     {
@@ -221,7 +218,7 @@ class FrontendUser extends AbstractEntity
      * Returns the usergroups. Keep in mind that the property is called "usergroup"
      * although it can hold several usergroups.
      *
-     * @return ObjectStorage An object storage containing the usergroup
+     * @return ObjectStorage<FrontendUserGroup> An object storage containing the usergroup
      */
     public function getUsergroup()
     {
@@ -389,26 +386,6 @@ class FrontendUser extends AbstractEntity
     }
 
     /**
-     * Sets the lockToDomain value
-     *
-     * @param string $lockToDomain
-     */
-    public function setLockToDomain($lockToDomain)
-    {
-        $this->lockToDomain = $lockToDomain;
-    }
-
-    /**
-     * Returns the lockToDomain value
-     *
-     * @return string
-     */
-    public function getLockToDomain()
-    {
-        return $this->lockToDomain;
-    }
-
-    /**
      * Sets the title value
      *
      * @param string $title
@@ -531,7 +508,7 @@ class FrontendUser extends AbstractEntity
     /**
      * Sets the image value
      *
-     * @param ObjectStorage $image
+     * @param ObjectStorage<FileReference> $image
      */
     public function setImage(ObjectStorage $image)
     {
@@ -541,7 +518,7 @@ class FrontendUser extends AbstractEntity
     /**
      * Gets the image value
      *
-     * @return ObjectStorage
+     * @return ObjectStorage<FileReference>
      */
     public function getImage()
     {

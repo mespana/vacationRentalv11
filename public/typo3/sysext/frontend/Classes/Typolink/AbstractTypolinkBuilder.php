@@ -28,6 +28,7 @@ use TYPO3\CMS\Core\Site\Entity\SiteLanguage;
 use TYPO3\CMS\Core\Site\SiteFinder;
 use TYPO3\CMS\Core\TypoScript\TemplateService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Frontend\Authentication\FrontendUserAuthentication;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
 use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
 use TYPO3\CMS\Frontend\Http\UrlProcessorInterface;
@@ -54,7 +55,7 @@ abstract class AbstractTypolinkBuilder
      * @param ContentObjectRenderer $contentObjectRenderer
      * @param TypoScriptFrontendController $typoScriptFrontendController
      */
-    public function __construct(ContentObjectRenderer $contentObjectRenderer, TypoScriptFrontendController $typoScriptFrontendController = null)
+    public function __construct(ContentObjectRenderer $contentObjectRenderer, ?TypoScriptFrontendController $typoScriptFrontendController = null)
     {
         $this->contentObjectRenderer = $contentObjectRenderer;
         $this->typoScriptFrontendController = $typoScriptFrontendController ?? $GLOBALS['TSFE'] ?? null;
@@ -65,14 +66,15 @@ abstract class AbstractTypolinkBuilder
      * - URL
      * - Link Text (can be modified)
      * - Target (can be modified)
+     * - Tag Attributes (optional)
      *
      * @param array $linkDetails parsed link details by the LinkService
      * @param string $linkText the link text
      * @param string $target the target to point to
      * @param array $conf the TypoLink configuration array
-     * @return array an array with three parts (URL, Link Text, Target)
+     * @return array|LinkResultInterface an array with three parts (URL, Link Text, Target) - please note that in TYPO3 v12.0. this method will require to return a LinkResultInterface object
      */
-    abstract public function build(array &$linkDetails, string $linkText, string $target, array $conf): array;
+    abstract public function build(array &$linkDetails, string $linkText, string $target, array $conf);
 
     /**
      * Forces a given URL to be absolute.
@@ -88,7 +90,7 @@ abstract class AbstractTypolinkBuilder
                 'scheme' => $matches[1],
                 'delimiter' => '://',
                 'host' => $matches[3],
-                'path' => $matches[4]
+                'path' => $matches[4],
             ];
             $isUrlModified = false;
             // Set scheme and host if not yet part of the URL:
@@ -188,7 +190,7 @@ abstract class AbstractTypolinkBuilder
             || in_array((string)$tsfe->config['config']['doctype'], ['xhtml_trans', 'xhtml_basic', 'html5'], true);
 
         $target = '';
-        if (isset($conf[$name])) {
+        if (isset($conf[$name]) && $conf[$name] !== '') {
             $target = $conf[$name];
         } elseif ($targetAttributeAllowed && !($conf['directImageLink'] ?? false)) {
             $target = $fallbackTarget;
@@ -276,7 +278,8 @@ abstract class AbstractTypolinkBuilder
             GeneralUtility::makeInstance(Context::class),
             $site,
             $language,
-            $request->getAttribute('routing', new PageArguments((int)$id, (string)$type, []))
+            $request->getAttribute('routing', new PageArguments((int)$id, (string)$type, [])),
+            GeneralUtility::makeInstance(FrontendUserAuthentication::class)
         );
         $this->typoScriptFrontendController->sys_page = GeneralUtility::makeInstance(PageRepository::class);
         $this->typoScriptFrontendController->tmpl = GeneralUtility::makeInstance(TemplateService::class);

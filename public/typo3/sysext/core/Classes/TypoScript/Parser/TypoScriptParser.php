@@ -15,17 +15,16 @@
 
 namespace TYPO3\CMS\Core\TypoScript\Parser;
 
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerInterface;
+use Psr\Log\LogLevel;
 use Symfony\Component\Finder\Finder;
 use TYPO3\CMS\Backend\Configuration\TypoScript\ConditionMatching\ConditionMatcher as BackendConditionMatcher;
-use TYPO3\CMS\Core\Configuration\TypoScript\ConditionMatching\AbstractConditionMatcher;
-use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Log\LogManager;
 use TYPO3\CMS\Core\Resource\Security\FileNameValidator;
 use TYPO3\CMS\Core\TimeTracker\TimeTracker;
-use TYPO3\CMS\Core\TypoScript\ExtendedTemplateService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\CMS\Frontend\Configuration\TypoScript\ConditionMatching\ConditionMatcher as FrontendConditionMatcher;
@@ -121,27 +120,6 @@ class TypoScriptParser
     public $sectionsMatch = [];
 
     /**
-     * If set, then syntax highlight mode is on; Call the function syntaxHighlight() to use this function
-     *
-     * @var bool
-     */
-    protected $syntaxHighLight = false;
-
-    /**
-     * Syntax highlight data is accumulated in this array. Used by syntaxHighlight_print() to construct the output.
-     *
-     * @var array
-     */
-    protected $highLightData = [];
-
-    /**
-     * Syntax highlight data keeping track of the curly brace level for each line
-     *
-     * @var array
-     */
-    protected $highLightData_bracelevel = [];
-
-    /**
      * DO NOT register the comments. This is default for the ordinary sitetemplate!
      *
      * @var bool
@@ -170,61 +148,12 @@ class TypoScriptParser
     public $lineNumberOffset = 0;
 
     /**
-     * Line for break point.
-     *
-     * @var int
+     * @deprecated Unused since v11, will be removed in v12
      */
     public $breakPointLN = 0;
 
     /**
-     * @var array
-     */
-    protected $highLightStyles = [
-        'prespace' => ['<span class="ts-prespace">', '</span>'],
-        // Space before any content on a line
-        'objstr_postspace' => ['<span class="ts-objstr_postspace">', '</span>'],
-        // Space after the object string on a line
-        'operator_postspace' => ['<span class="ts-operator_postspace">', '</span>'],
-        // Space after the operator on a line
-        'operator' => ['<span class="ts-operator">', '</span>'],
-        // The operator char
-        'value' => ['<span class="ts-value">', '</span>'],
-        // The value of a line
-        'objstr' => ['<span class="ts-objstr">', '</span>'],
-        // The object string of a line
-        'value_copy' => ['<span class="ts-value_copy">', '</span>'],
-        // The value when the copy syntax (<) is used; that means the object reference
-        'value_unset' => ['<span class="ts-value_unset">', '</span>'],
-        // The value when an object is unset. Should not exist.
-        'ignored' => ['<span class="ts-ignored">', '</span>'],
-        // The "rest" of a line which will be ignored.
-        'default' => ['<span class="ts-default">', '</span>'],
-        // The default style if none other is applied.
-        'comment' => ['<span class="ts-comment">', '</span>'],
-        // Comment lines
-        'condition' => ['<span class="ts-condition">', '</span>'],
-        // Conditions
-        'error' => ['<span class="ts-error">', '</span>'],
-        // Error messages
-        'linenum' => ['<span class="ts-linenum">', '</span>']
-    ];
-
-    /**
-     * Additional attributes for the <span> tags for a blockmode line
-     *
-     * @var string
-     */
-    protected $highLightBlockStyles = '';
-
-    /**
-     * The hex-HTML color for the blockmode
-     *
-     * @var string
-     */
-    protected $highLightBlockStyles_basecolor = '#cccccc';
-
-    /**
-     * @var \TYPO3\CMS\Core\TypoScript\ExtendedTemplateService
+     * @deprecated Unused since v11, will be removed in v12
      */
     public $parentObject;
 
@@ -240,12 +169,8 @@ class TypoScriptParser
         $this->rawP = 0;
         $pre = '[GLOBAL]';
         while ($pre) {
-            if ($this->breakPointLN && $pre === '[_BREAK]') {
-                $this->error('Breakpoint at ' . ($this->lineNumberOffset + $this->rawP - 2) . ': Line content was "' . $this->raw[$this->rawP - 2] . '"', 1);
-                break;
-            }
             if ($pre === '[]') {
-                $this->error('Empty condition is always false, this does not make sense. At line ' . ($this->lineNumberOffset + $this->rawP - 1), 2);
+                $this->error('Empty condition is always false, this does not make sense. At line ' . ($this->lineNumberOffset + $this->rawP - 1), LogLevel::WARNING);
                 break;
             }
             $preUppercase = strtoupper($pre);
@@ -262,7 +187,7 @@ class TypoScriptParser
                 if ($specificSection) {
                     $this->sections[md5($pre)] = $pre;
                 }
-                if (is_object($matchObj) && $matchObj->match($pre) || $this->syntaxHighLight) {
+                if (is_object($matchObj) && $matchObj->match($pre)) {
                     if ($specificSection) {
                         $this->sectionsMatch[md5($pre)] = $pre;
                     }
@@ -275,10 +200,10 @@ class TypoScriptParser
             }
         }
         if ($this->inBrace) {
-            $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': The script is short of ' . $this->inBrace . ' end brace(s)', 1);
+            $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': The script is short of ' . $this->inBrace . ' end brace(s)', LogLevel::INFO);
         }
         if ($this->multiLineEnabled) {
-            $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': A multiline value section is not ended with a parenthesis!', 1);
+            $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': A multiline value section is not ended with a parenthesis!', LogLevel::INFO);
         }
         $this->lineNumberOffset += count($this->raw) + 1;
     }
@@ -311,16 +236,7 @@ class TypoScriptParser
     {
         while (isset($this->raw[$this->rawP])) {
             $line = ltrim($this->raw[$this->rawP]);
-            $lineP = $this->rawP;
             $this->rawP++;
-            if ($this->syntaxHighLight) {
-                $this->regHighLight('prespace', $lineP, strlen($line));
-            }
-            // Breakpoint?
-            // By adding 1 we get that line processed
-            if ($this->breakPointLN && $this->lineNumberOffset + $this->rawP - 1 === $this->breakPointLN + 1) {
-                return '[_BREAK]';
-            }
             // Set comment flag?
             if (!$this->multiLineEnabled && strpos($line, '/*') === 0) {
                 $this->commentSet = true;
@@ -331,13 +247,10 @@ class TypoScriptParser
                 if ($this->multiLineEnabled) {
                     // Multiline ends...
                     if (!empty($line[0]) && $line[0] === ')') {
-                        if ($this->syntaxHighLight) {
-                            $this->regHighLight('operator', $lineP, strlen($line) - 1);
-                        }
                         // Disable multiline
                         $this->multiLineEnabled = false;
                         $theValue = implode(LF, $this->multiLineValue);
-                        if (strpos($this->multiLineObject, '.') !== false) {
+                        if (str_contains($this->multiLineObject, '.')) {
                             // Set the value deeper.
                             $this->setVal($this->multiLineObject, $setup, [$theValue]);
                         } else {
@@ -351,9 +264,6 @@ class TypoScriptParser
                             }
                         }
                     } else {
-                        if ($this->syntaxHighLight) {
-                            $this->regHighLight('value', $lineP);
-                        }
                         $this->multiLineValue[] = $this->raw[$this->rawP - 1];
                     }
                 } elseif ($this->inBrace === 0 && $line[0] === '[') {
@@ -361,17 +271,10 @@ class TypoScriptParser
                         $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': Invalid condition found, any condition must end with "]": ' . $line);
                         return $line;
                     }
-                    // Beginning of condition (only on level zero compared to brace-levels
-                    if ($this->syntaxHighLight) {
-                        $this->regHighLight('condition', $lineP);
-                    }
                     return $line;
                 } else {
                     // Return if GLOBAL condition is set - no matter what.
                     if ($line[0] === '[' && stripos($line, '[GLOBAL]') !== false) {
-                        if ($this->syntaxHighLight) {
-                            $this->regHighLight('condition', $lineP);
-                        }
                         $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': On return to [GLOBAL] scope, the script was short of ' . $this->inBrace . ' end brace(s)', 1);
                         $this->inBrace = 0;
                         return $line;
@@ -386,22 +289,12 @@ class TypoScriptParser
                         }
                         // also remove tabs after the object string name
                         $objStrName = substr($line, 0, $varL);
-                        if ($this->syntaxHighLight) {
-                            $this->regHighLight('objstr', $lineP, strlen(substr($line, $varL)));
-                        }
                         if ($objStrName !== '') {
                             $r = [];
                             if (preg_match('/[^[:alnum:]\\/_\\\\\\.:-]/i', $objStrName, $r)) {
                                 $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': Object Name String, "' . htmlspecialchars($objStrName) . '" contains invalid character "' . $r[0] . '". Must be alphanumeric or one of: "_:-/\\."');
                             } else {
                                 $line = ltrim(substr($line, $varL));
-                                if ($this->syntaxHighLight) {
-                                    $this->regHighLight('objstr_postspace', $lineP, strlen($line));
-                                    if ($line !== '') {
-                                        $this->regHighLight('operator', $lineP, strlen($line) - 1);
-                                        $this->regHighLight('operator_postspace', $lineP, strlen(ltrim(substr($line, 1))));
-                                    }
-                                }
                                 if ($line === '') {
                                     $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': Object Name String, "' . htmlspecialchars($objStrName) . '" was not followed by any operator, =<>({');
                                 } else {
@@ -411,19 +304,17 @@ class TypoScriptParser
                                         $tsFunc = $match[1];
                                         $tsFuncArg = $match[2];
                                         $val = $this->getVal($objStrName, $setup);
-                                        $currentValue = $val[0] ?? null;
                                         $tsFuncArg = str_replace(['\\\\', '\\n', '\\t'], ['\\', LF, "\t"], $tsFuncArg);
-                                        $newValue = $this->executeValueModifier($tsFunc, $tsFuncArg, $currentValue);
+                                        $newValue = $this->executeValueModifier($tsFunc, $tsFuncArg, $val[0]);
                                         if (isset($newValue)) {
                                             $line = '= ' . $newValue;
+                                        } else {
+                                            continue;
                                         }
                                     }
                                     switch ($line[0]) {
                                         case '=':
-                                            if ($this->syntaxHighLight) {
-                                                $this->regHighLight('value', $lineP, strlen(ltrim(substr($line, 1))) - strlen(trim(substr($line, 1))));
-                                            }
-                                            if (strpos($objStrName, '.') !== false) {
+                                            if (str_contains($objStrName, '.')) {
                                                 $value = [];
                                                 $value[0] = trim(substr($line, 1));
                                                 $this->setVal($objStrName, $setup, $value);
@@ -445,7 +336,7 @@ class TypoScriptParser
                                             break;
                                         case '{':
                                             $this->inBrace++;
-                                            if (strpos($objStrName, '.') !== false) {
+                                            if (str_contains($objStrName, '.')) {
                                                 $exitSig = $this->rollParseSub($objStrName, $setup);
                                                 if ($exitSig) {
                                                     return $exitSig;
@@ -466,23 +357,23 @@ class TypoScriptParser
                                             $this->multiLineValue = [];
                                             break;
                                         case '<':
-                                            if ($this->syntaxHighLight) {
-                                                $this->regHighLight('value_copy', $lineP, strlen(ltrim(substr($line, 1))) - strlen(trim(substr($line, 1))));
-                                            }
                                             $theVal = trim(substr($line, 1));
-                                            if ($theVal[0] === '.') {
+                                            if (str_starts_with($theVal, '.')) {
                                                 $res = $this->getVal(substr($theVal, 1), $setup);
                                             } else {
                                                 $res = $this->getVal($theVal, $this->setup);
+                                            }
+                                            if ($res[0] === '') {
+                                                unset($res[0]);
+                                            }
+                                            if ($res[1] === []) {
+                                                unset($res[1]);
                                             }
                                             // unserialize(serialize(...)) may look stupid but is needed because of some reference issues.
                                             // See forge issue #76919 and functional test hasFlakyReferences()
                                             $this->setVal($objStrName, $setup, unserialize(serialize($res), ['allowed_classes' => false]), true);
                                             break;
                                         case '>':
-                                            if ($this->syntaxHighLight) {
-                                                $this->regHighLight('value_unset', $lineP, strlen(ltrim(substr($line, 1))) - strlen(trim(substr($line, 1))));
-                                            }
                                             $this->setVal($objStrName, $setup, 'UNSET');
                                             break;
                                         default:
@@ -495,19 +386,13 @@ class TypoScriptParser
                     } elseif ($line[0] === '}') {
                         $this->inBrace--;
                         $this->lastComment = '';
-                        if ($this->syntaxHighLight) {
-                            $this->regHighLight('operator', $lineP, strlen($line) - 1);
-                        }
                         if ($this->inBrace < 0) {
-                            $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': An end brace is in excess.', 1);
+                            $this->error('Line ' . ($this->lineNumberOffset + $this->rawP - 1) . ': An end brace is in excess.', LogLevel::INFO);
                             $this->inBrace = 0;
                         } else {
                             break;
                         }
                     } else {
-                        if ($this->syntaxHighLight) {
-                            $this->regHighLight('comment', $lineP);
-                        }
                         // Comment. The comments are concatenated in this temporary string:
                         if ($this->regComments) {
                             $this->lastComment .= rtrim($line) . LF;
@@ -520,10 +405,7 @@ class TypoScriptParser
             }
             // Unset comment
             if ($this->commentSet) {
-                if ($this->syntaxHighLight) {
-                    $this->regHighLight('comment', $lineP);
-                }
-                if (strpos($line, '*/') !== false) {
+                if (str_contains($line, '*/')) {
                     $this->commentSet = false;
                 }
             }
@@ -615,7 +497,9 @@ class TypoScriptParser
                     $fakeThis = null;
                     $newValue = GeneralUtility::callUserFunction($hookMethod, $params, $fakeThis);
                 } else {
-                    self::getLogger()->warning('Missing function definition for ' . $modifierName . ' on TypoScript');
+                    self::getLogger()->warning('Missing function definition for {modifier_name} on TypoScript', [
+                        'modifier_name' => $modifierName,
+                    ]);
                 }
         }
         return $newValue;
@@ -655,29 +539,28 @@ class TypoScriptParser
      * @param array $setup Global setup code if $string points to a global object path. But if string is prefixed with "." then its the local setup array.
      * @return array An array with keys 0/1 being value/property respectively
      */
-    public function getVal($string, $setup)
+    public function getVal($string, $setup): array
     {
+        $retArr = [
+            0 => '',
+            1 => [],
+        ];
         if ((string)$string === '') {
-            return [];
+            return $retArr;
         }
 
         [$key, $remainingKey] = $this->parseNextKeySegment($string);
         $subKey = $key . '.';
         if ($remainingKey === '') {
-            $retArr = [];
-            if (isset($setup[$key])) {
-                $retArr[0] = $setup[$key];
-            }
-            if (isset($setup[$subKey])) {
-                $retArr[1] = $setup[$subKey];
-            }
+            $retArr[0] = $setup[$key] ?? $retArr[0];
+            $retArr[1] = $setup[$subKey] ?? $retArr[1];
             return $retArr;
         }
-        if ($setup[$subKey]) {
+        if (isset($setup[$subKey])) {
             return $this->getVal($remainingKey, $setup[$subKey]);
         }
 
-        return [];
+        return $retArr;
     }
 
     /**
@@ -720,7 +603,7 @@ class TypoScriptParser
                     $setup[$subKey] = $value[1];
                 }
                 if ($this->lastComment && $this->regComments) {
-                    $setup[$key . '..'] .= $this->lastComment;
+                    $setup[$key . '..'] = $setup[$key . '..'] ?? '' . $this->lastComment;
                 }
                 if ($this->regLinenumbers && !$lnRegisDone) {
                     $setup[$key . '.ln..'][] = $this->lineNumberOffset + $this->rawP - 1;
@@ -753,7 +636,7 @@ class TypoScriptParser
             return [$key, ''];
         }
 
-        if (strpos($key, '\\') !== false) {
+        if (str_contains($key, '\\')) {
             // backslashes are in the key, so we do further parsing
 
             while ($dotPosition !== false) {
@@ -790,16 +673,13 @@ class TypoScriptParser
      * Stacks errors/messages from the TypoScript parser into an internal array, $this->error
      * If "TT" is a global object (as it is in the frontend when backend users are logged in) the message will be registered here as well.
      *
-     * @param string $err The error message string
-     * @param int $num The error severity (in the scale of TimeTracker::setTSlogMessage: Approx: 2=warning, 1=info, 0=nothing, 3=fatal.)
+     * @param string $message The error message string
+     * @param int|string $logLevel The error severity (in the scale of TimeTracker::setTSlogMessage: Approx: 2=warning, 1=info, 0=nothing, 3=fatal.)
      */
-    protected function error($err, $num = 2)
+    protected function error($message, $logLevel = LogLevel::WARNING)
     {
-        $tt = $this->getTimeTracker();
-        if ($tt !== null) {
-            $tt->setTSlogMessage($err, $num);
-        }
-        $this->errors[] = [$err, $num, $this->rawP - 1, $this->lineNumberOffset];
+        $this->getTimeTracker()->setTSlogMessage($message, $logLevel);
+        $this->errors[] = [$message, $logLevel, $this->rawP - 1, $this->lineNumberOffset];
     }
 
     /**
@@ -821,7 +701,7 @@ class TypoScriptParser
             if ($returnFiles) {
                 return [
                     'typoscript' => '',
-                    'files' => $includedFiles
+                    'files' => $includedFiles,
                 ];
             }
             return '
@@ -831,15 +711,24 @@ class TypoScriptParser
 ';
         }
 
-        if ($string !== null) {
-            $string = StringUtility::removeByteOrderMark($string);
+        // Return early if $string is invalid
+        if (!is_string($string) || empty($string)) {
+            return !$returnFiles
+                ? ''
+                : [
+                    'typoscript' => '',
+                    'files' => $includedFiles,
+                ]
+            ;
         }
+
+        $string = StringUtility::removeByteOrderMark($string);
 
         // Checking for @import syntax imported files
         $string = self::addImportsFromExternalFiles($string, $cycle_counter, $returnFiles, $includedFiles, $parentFilenameOrPath);
 
         // If no tags found, no need to do slower preg_split
-        if (strpos($string, '<INCLUDE_TYPOSCRIPT:') !== false) {
+        if (str_contains($string, '<INCLUDE_TYPOSCRIPT:')) {
             $splitRegEx = '/\r?\n\s*<INCLUDE_TYPOSCRIPT:\s*(?i)source\s*=\s*"((?i)file|dir):\s*([^"]*)"(.*)>[\ \t]*/';
             $parts = preg_split($splitRegEx, LF . $string . LF, -1, PREG_SPLIT_DELIM_CAPTURE);
             $parts = is_array($parts) ? $parts : [];
@@ -871,9 +760,9 @@ class TypoScriptParser
                         $condition = '[' . $condition . ']';
                     }
 
-                    /** @var AbstractConditionMatcher $conditionMatcher */
-                    $conditionMatcher = null;
-                    if (TYPO3_REQUESTTYPE & TYPO3_REQUESTTYPE_FE) {
+                    if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+                        && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
+                    ) {
                         $conditionMatcher = GeneralUtility::makeInstance(FrontendConditionMatcher::class);
                     } else {
                         $conditionMatcher = GeneralUtility::makeInstance(BackendConditionMatcher::class);
@@ -895,7 +784,7 @@ class TypoScriptParser
                 // An empty string is also ok (means that the next line is also a valid include_typoscript tag)
                 if (!preg_match('/(^\\s*\\r?\\n|^$)/', $tsContentsTillNextInclude)) {
                     $newString .= self::typoscriptIncludeError('Invalid characters after <INCLUDE_TYPOSCRIPT: source="' . $includeType . ':' . $filename . '">-tag (rest of line must be empty).');
-                } elseif (strpos('..', $filename) !== false) {
+                } elseif (str_contains('..', $filename)) {
                     $newString .= self::typoscriptIncludeError('Invalid filepath "' . $filename . '" (containing "..").');
                 } else {
                     switch (strtolower($includeType)) {
@@ -919,7 +808,7 @@ class TypoScriptParser
                     $filePointerPathParts = explode('/', substr($filename, 4));
 
                     // remove file part, determine whether to load setup or constants
-                    [$includeType, ] = explode('.', (string)array_pop($filePointerPathParts));
+                    [$includeType] = explode('.', (string)array_pop($filePointerPathParts));
 
                     if (in_array($includeType, ['setup', 'constants'])) {
                         // adapt extension key to required format (no underscores)
@@ -928,7 +817,7 @@ class TypoScriptParser
                         // load default TypoScript
                         $defaultTypoScriptKey = implode('/', $filePointerPathParts) . '/';
                         if (in_array($defaultTypoScriptKey, $GLOBALS['TYPO3_CONF_VARS']['FE']['contentRenderingTemplates'], true)) {
-                            $newString .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_' . $includeType . '.']['defaultContentRendering'];
+                            $newString .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_' . $includeType . '.']['defaultContentRendering'] ?? '';
                         }
                     }
                 }
@@ -941,7 +830,7 @@ class TypoScriptParser
         if ($returnFiles) {
             return [
                 'typoscript' => $string,
-                'files' => $includedFiles
+                'files' => $includedFiles,
             ];
         }
         return $string;
@@ -960,7 +849,7 @@ class TypoScriptParser
     protected static function addImportsFromExternalFiles($typoScript, $cycleCounter, $returnFiles, &$includedFiles, &$parentFilenameOrPath)
     {
         // Check for new syntax "@import 'EXT:bennilove/Configuration/TypoScript/*'"
-        if (strpos($typoScript, '@import \'') !== false || strpos($typoScript, '@import "') !== false) {
+        if (is_string($typoScript) && (str_contains($typoScript, '@import \'') || str_contains($typoScript, '@import "'))) {
             $splitRegEx = '/\r?\n\s*@import\s[\'"]([^\'"]*)[\'"][\ \t]?/';
             $parts = preg_split($splitRegEx, LF . $typoScript . LF, -1, PREG_SPLIT_DELIM_CAPTURE);
             $parts = is_array($parts) ? $parts : [];
@@ -996,7 +885,7 @@ class TypoScriptParser
      */
     protected static function importExternalTypoScriptFile($filename, $cycleCounter, $returnFiles, array &$includedFiles)
     {
-        if (strpos('..', $filename) !== false) {
+        if (str_contains('..', $filename)) {
             return self::typoscriptIncludeError('Invalid filepath "' . $filename . '" (containing "..").');
         }
 
@@ -1027,7 +916,7 @@ class TypoScriptParser
                 // is the folder so we restrict into this folder
                 $finder->in(PathUtility::dirname($absoluteFileName));
                 if (!is_file($absoluteFileName)
-                    && strpos(PathUtility::basename($absoluteFileName), '*') === false
+                    && !str_contains(PathUtility::basename($absoluteFileName), '*')
                     && substr(PathUtility::basename($absoluteFileName), -11) !== '.typoscript') {
                     $absoluteFileName .= '*.typoscript';
                 }
@@ -1062,7 +951,7 @@ class TypoScriptParser
             // load default TypoScript for content rendering templates like
             // fluid_styled_content if those have been included through e.g.
             // @import "fluid_styled_content/Configuration/TypoScript/setup.typoscript"
-            if (strpos(strtoupper($filename), 'EXT:') === 0) {
+            if (PathUtility::isExtensionPath(strtoupper($filename))) {
                 $filePointerPathParts = explode('/', substr($filename, 4));
                 // remove file part, determine whether to load setup or constants
                 [$includeType] = explode('.', (string)array_pop($filePointerPathParts));
@@ -1074,7 +963,7 @@ class TypoScriptParser
                     // load default TypoScript
                     $defaultTypoScriptKey = implode('/', $filePointerPathParts) . '/';
                     if (in_array($defaultTypoScriptKey, $GLOBALS['TYPO3_CONF_VARS']['FE']['contentRenderingTemplates'], true)) {
-                        $content .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_' . $includeType . '.']['defaultContentRendering'];
+                        $content .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_' . $includeType . '.']['defaultContentRendering'] ?? '';
                     }
                 }
             }
@@ -1180,10 +1069,8 @@ class TypoScriptParser
             // Get alphabetically sorted file index in array
             $fileIndex = GeneralUtility::getAllFilesAndFoldersInPath([], $absDirPath, $includedFileExtensions);
             // Prepend file contents to $newString
-            $prefixLength = strlen(Environment::getPublicPath() . '/');
             foreach ($fileIndex as $absFileRef) {
-                $relFileRef = substr($absFileRef, $prefixLength);
-                self::includeFile($relFileRef, $cycle_counter, $returnFiles, $newString, $includedFiles, '', $absDirPath);
+                self::includeFile($absFileRef, $cycle_counter, $returnFiles, $newString, $includedFiles);
             }
             $newString .= '### <INCLUDE_TYPOSCRIPT: source="DIR:' . $dirPath . '"' . $optionalProperties . '> END:' . LF . LF;
         } else {
@@ -1388,106 +1275,14 @@ class TypoScriptParser
         return $array;
     }
 
-    /**********************************
-     *
-     * Syntax highlighting
-     *
-     *********************************/
     /**
-     * Syntax highlight a TypoScript text
-     * Will parse the content. Remember, the internal setup array may contain invalid parsed content since conditions are ignored!
-     *
-     * @param string $string The TypoScript text
-     * @param mixed $lineNum If blank, linenumbers are NOT printed. If array then the first key is the linenumber offset to add to the internal counter.
-     * @param bool $highlightBlockMode If set, then the highlighted output will be formatted in blocks based on the brace levels. prespace will be ignored and empty lines represented with a single no-break-space.
-     * @return string HTML code for the syntax highlighted string
+     * @param string $string
+     * @return string
+     * @deprecated since v11, will be removed in v12.
      */
-    public function doSyntaxHighlight($string, $lineNum = '', $highlightBlockMode = false)
+    public function doSyntaxHighlight($string)
     {
-        $this->syntaxHighLight = true;
-        $this->highLightData = [];
-        $this->errors = [];
-        // This is done in order to prevent empty <span>..</span> sections around CR content. Should not do anything but help lessen the amount of HTML code.
-        $string = str_replace(CR, '', $string);
-        $this->parse($string);
-        return $this->syntaxHighlight_print($lineNum, $highlightBlockMode);
-    }
-
-    /**
-     * Registers a part of a TypoScript line for syntax highlighting.
-     *
-     * @param string $code Key from the internal array $this->highLightStyles
-     * @param int $pointer Pointer to the line in $this->raw which this is about
-     * @param int $strlen The number of chars LEFT on this line before the end is reached.
-     * @see parse()
-     */
-    protected function regHighLight($code, $pointer, $strlen = -1)
-    {
-        if ($strlen === -1) {
-            $this->highLightData[$pointer] = [[$code, 0]];
-        } else {
-            $this->highLightData[$pointer][] = [$code, $strlen];
-        }
-        $this->highLightData_bracelevel[$pointer] = $this->inBrace;
-    }
-
-    /**
-     * Formatting the TypoScript code in $this->raw based on the data collected by $this->regHighLight in $this->highLightData
-     *
-     * @param mixed $lineNumDat If blank, linenumbers are NOT printed. If array then the first key is the linenumber offset to add to the internal counter.
-     * @param bool $highlightBlockMode If set, then the highlighted output will be formatted in blocks based on the brace levels. prespace will be ignored and empty lines represented with a single no-break-space.
-     * @return string HTML content
-     * @see doSyntaxHighlight()
-     */
-    protected function syntaxHighlight_print($lineNumDat, $highlightBlockMode)
-    {
-        // Registers all error messages in relation to their linenumber
-        $errA = [];
-        foreach ($this->errors as $err) {
-            $errA[$err[2]][] = $err[0];
-        }
-        // Generates the syntax highlighted output:
-        $lines = [];
-        foreach ($this->raw as $rawP => $value) {
-            $start = 0;
-            $strlen = strlen($value);
-            $lineC = '';
-            if (is_array($this->highLightData[$rawP])) {
-                foreach ($this->highLightData[$rawP] as $set) {
-                    $len = $strlen - $start - (int)$set[1];
-                    if ($len > 0) {
-                        $part = substr($value, $start, $len);
-                        $start += $len;
-                        $st = $this->highLightStyles[isset($this->highLightStyles[$set[0]]) ? $set[0] : 'default'];
-                        if (!$highlightBlockMode || $set[0] !== 'prespace') {
-                            $lineC .= $st[0] . htmlspecialchars($part) . $st[1];
-                        }
-                    } elseif ($len < 0) {
-                        debug([$len, $value, $rawP]);
-                    }
-                }
-            } else {
-                debug([$value]);
-            }
-            if (strlen($value) > $start) {
-                $lineC .= $this->highLightStyles['ignored'][0] . htmlspecialchars(substr($value, $start)) . $this->highLightStyles['ignored'][1];
-            }
-            if ($errA[$rawP]) {
-                $lineC .= $this->highLightStyles['error'][0] . '<strong> - ERROR:</strong> ' . htmlspecialchars(implode(';', $errA[$rawP])) . $this->highLightStyles['error'][1];
-            }
-            if ($highlightBlockMode && $this->highLightData_bracelevel[$rawP]) {
-                $lineC = str_pad('', $this->highLightData_bracelevel[$rawP] * 2, ' ', STR_PAD_LEFT) . '<span style="' . $this->highLightBlockStyles . ($this->highLightBlockStyles_basecolor ? 'background-color: ' . $this->modifyHTMLColorAll($this->highLightBlockStyles_basecolor, -(int)($this->highLightData_bracelevel[$rawP] * 16)) : '') . '">' . ($lineC !== '' ? $lineC : '&nbsp;') . '</span>';
-            }
-            if (is_array($lineNumDat)) {
-                $lineNum = $rawP + $lineNumDat[0];
-                if ($this->parentObject instanceof ExtendedTemplateService) {
-                    $lineNum = $this->parentObject->ext_lnBreakPointWrap($lineNum, $lineNum);
-                }
-                $lineC = $this->highLightStyles['linenum'][0] . str_pad($lineNum, 4, ' ', STR_PAD_LEFT) . ':' . $this->highLightStyles['linenum'][1] . ' ' . $lineC;
-            }
-            $lines[] = $lineC;
-        }
-        return '<pre class="ts-hl">' . implode(LF, $lines) . '</pre>';
+        return $string;
     }
 
     /**
@@ -1496,38 +1291,6 @@ class TypoScriptParser
     protected function getTimeTracker()
     {
         return GeneralUtility::makeInstance(TimeTracker::class);
-    }
-
-    /**
-     * Modifies a HTML Hex color by adding/subtracting $R,$G and $B integers
-     *
-     * @param string $color A hexadecimal color code, #xxxxxx
-     * @param int $R Offset value 0-255
-     * @param int $G Offset value 0-255
-     * @param int $B Offset value 0-255
-     * @return string A hexadecimal color code, #xxxxxx, modified according to input vars
-     * @see modifyHTMLColorAll()
-     */
-    protected function modifyHTMLColor($color, $R, $G, $B)
-    {
-        // This takes a hex-color (# included!) and adds $R, $G and $B to the HTML-color (format: #xxxxxx) and returns the new color
-        $nR = MathUtility::forceIntegerInRange((int)hexdec(substr($color, 1, 2)) + $R, 0, 255);
-        $nG = MathUtility::forceIntegerInRange((int)hexdec(substr($color, 3, 2)) + $G, 0, 255);
-        $nB = MathUtility::forceIntegerInRange((int)hexdec(substr($color, 5, 2)) + $B, 0, 255);
-        return '#' . substr('0' . dechex($nR), -2) . substr('0' . dechex($nG), -2) . substr('0' . dechex($nB), -2);
-    }
-
-    /**
-     * Modifies a HTML Hex color by adding/subtracting $all integer from all R/G/B channels
-     *
-     * @param string $color A hexadecimal color code, #xxxxxx
-     * @param int $all Offset value 0-255 for all three channels.
-     * @return string A hexadecimal color code, #xxxxxx, modified according to input vars
-     * @see modifyHTMLColor()
-     */
-    protected function modifyHTMLColorAll($color, $all)
-    {
-        return $this->modifyHTMLColor($color, $all, $all, $all);
     }
 
     /**

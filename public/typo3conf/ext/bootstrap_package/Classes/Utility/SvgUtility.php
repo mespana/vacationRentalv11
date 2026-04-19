@@ -68,13 +68,13 @@ class SvgUtility
             }
 
             // Override attributes
-            $class = filter_var(trim((string) $class), FILTER_SANITIZE_STRING);
-            $class = $class !== false ? $class : null;
+            $class = htmlspecialchars($class ?? '');
             $svgElement = self::setAttribute($svgElement, 'class', $class);
             $width = intval($width) > 0 ? (string) intval($width) : null;
             $svgElement = self::setAttribute($svgElement, 'width', $width);
             $height = intval($height) > 0 ? (string) intval($height) : null;
             $svgElement = self::setAttribute($svgElement, 'height', $height);
+            $svgElement = self::setAttribute($svgElement, 'aria-hidden', 'true');
 
             // remove xml version tag
             $domXml = dom_import_simplexml($svgElement);

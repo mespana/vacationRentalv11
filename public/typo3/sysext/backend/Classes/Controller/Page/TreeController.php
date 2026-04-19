@@ -20,6 +20,7 @@ namespace TYPO3\CMS\Backend\Controller\Page;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Configuration\BackendUserConfiguration;
+use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Tree\Repository\PageTreeRepository;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
@@ -36,6 +37,7 @@ use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\RootlineUtility;
+use TYPO3\CMS\Core\Versioning\VersionState;
 use TYPO3\CMS\Workspaces\Service\WorkspaceService;
 
 /**
@@ -114,15 +116,38 @@ class TreeController
     protected $expandAllNodes = false;
 
     /**
+     * Used in the record link picker to limit the page tree only to a specific list
+     * of alternative entry points for selecting only from a list of pages
+     */
+    protected array $alternativeEntryPoints = [];
+
+    protected UriBuilder $uriBuilder;
+
+    protected PageTreeRepository $pageTreeRepository;
+    protected bool $userHasAccessToModifyPagesAndToDefaultLanguage = false;
+
+    /**
      * Constructor to set up common objects needed in various places.
      */
     public function __construct()
     {
         $this->iconFactory = GeneralUtility::makeInstance(IconFactory::class);
+        $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
     }
 
-    protected function initializeConfiguration()
+    protected function initializeConfiguration(ServerRequestInterface $request)
     {
+        if ($request->getQueryParams()['readOnly'] ?? false) {
+            $this->getBackendUser()->initializeWebmountsForElementBrowser();
+        }
+        if ($request->getQueryParams()['alternativeEntryPoints'] ?? false) {
+            $this->alternativeEntryPoints = $request->getQueryParams()['alternativeEntryPoints'];
+            $this->alternativeEntryPoints = array_filter($this->alternativeEntryPoints, function ($pageId) {
+                return $this->getBackendUser()->isInWebMount($pageId) !== null;
+            });
+            $this->alternativeEntryPoints = array_map('intval', $this->alternativeEntryPoints);
+            $this->alternativeEntryPoints = array_unique($this->alternativeEntryPoints);
+        }
         $userTsConfig = $this->getBackendUser()->getTSConfig();
         $this->hiddenRecords = GeneralUtility::intExplode(
             ',',
@@ -135,12 +160,14 @@ class TreeController
         $this->useNavTitle = (bool)($userTsConfig['options.']['pageTree.']['showNavTitle'] ?? false);
         $this->showMountPathAboveMounts = (bool)($userTsConfig['options.']['pageTree.']['showPathAboveMounts'] ?? false);
         $backendUserConfiguration = GeneralUtility::makeInstance(BackendUserConfiguration::class);
-        $this->expandedState = $backendUserConfiguration->get('BackendComponents.States.Pagetree');
-        if (is_object($this->expandedState) && is_object($this->expandedState->stateHash)) {
-            $this->expandedState = (array)$this->expandedState->stateHash;
+        $backendUserPageTreeState = $backendUserConfiguration->get('BackendComponents.States.Pagetree');
+        if (is_object($backendUserPageTreeState) && is_object($backendUserPageTreeState->stateHash)) {
+            $this->expandedState = (array)$backendUserPageTreeState->stateHash;
         } else {
-            $this->expandedState = $this->expandedState['stateHash'] ?: [];
+            $stateHash = $backendUserPageTreeState['stateHash'] ?? [];
+            $this->expandedState = is_array($stateHash) ? $stateHash : [];
         }
+        $this->userHasAccessToModifyPagesAndToDefaultLanguage = $this->getBackendUser()->check('tables_modify', 'pages') && $this->getBackendUser()->checkLanguageAccess(0);
     }
 
     /**
@@ -151,13 +178,37 @@ class TreeController
     public function fetchConfigurationAction(): ResponseInterface
     {
         $configuration = [
-            'allowRecursiveDelete' => !empty($this->getBackendUser()->uc['recursiveDelete']),
             'allowDragMove' => $this->isDragMoveAllowed(),
             'doktypes' => $this->getDokTypes(),
             'displayDeleteConfirmation' => $this->getBackendUser()->jsConfirmation(JsConfirmation::DELETE),
             'temporaryMountPoint' => $this->getMountPointPath((int)($this->getBackendUser()->uc['pageTree_temporaryMountPoint'] ?? 0)),
+            'showIcons' => true,
+            'dataUrl' => (string)$this->uriBuilder->buildUriFromRoute('ajax_page_tree_data'),
+            'filterUrl' => (string)$this->uriBuilder->buildUriFromRoute('ajax_page_tree_filter'),
+            'setTemporaryMountPointUrl' => (string)$this->uriBuilder->buildUriFromRoute('ajax_page_tree_set_temporary_mount_point'),
         ];
 
+        return new JsonResponse($configuration);
+    }
+
+    public function fetchReadOnlyConfigurationAction(ServerRequestInterface $request): ResponseInterface
+    {
+        $entryPoints = $request->getQueryParams()['alternativeEntryPoints'] ?? '';
+        $entryPoints = GeneralUtility::intExplode(',', $entryPoints, true);
+        $additionalArguments = [
+            'readOnly' => 1,
+        ];
+        if (!empty($entryPoints)) {
+            $additionalArguments['alternativeEntryPoints'] = $entryPoints;
+        }
+        $configuration = [
+            'displayDeleteConfirmation' => $this->getBackendUser()->jsConfirmation(JsConfirmation::DELETE),
+            'temporaryMountPoint' => $this->getMountPointPath((int)($this->getBackendUser()->uc['pageTree_temporaryMountPoint'] ?? 0)),
+            'showIcons' => true,
+            'dataUrl' => (string)$this->uriBuilder->buildUriFromRoute('ajax_page_tree_data', $additionalArguments),
+            'filterUrl' => (string)$this->uriBuilder->buildUriFromRoute('ajax_page_tree_filter', $additionalArguments),
+            'setTemporaryMountPointUrl' => (string)$this->uriBuilder->buildUriFromRoute('ajax_page_tree_set_temporary_mount_point'),
+        ];
         return new JsonResponse($configuration);
     }
 
@@ -189,7 +240,7 @@ class TreeController
             return $output;
         }
         foreach ($doktypes as $doktype) {
-            if (!$isAdmin && !in_array($doktype, $allowedDoktypes, true)) {
+            if (!isset($doktypeLabelMap[$doktype]) || (!$isAdmin && !in_array($doktype, $allowedDoktypes, true))) {
                 continue;
             }
             $label = htmlspecialchars($this->getLanguageService()->sL($doktypeLabelMap[$doktype]));
@@ -197,7 +248,7 @@ class TreeController
                 'nodeType' => $doktype,
                 'icon' => $GLOBALS['TCA']['pages']['ctrl']['typeicon_classes'][$doktype] ?? '',
                 'title' => $label,
-                'tooltip' => $label
+                'tooltip' => $label,
             ];
         }
         return $output;
@@ -211,7 +262,7 @@ class TreeController
      */
     public function fetchDataAction(ServerRequestInterface $request): ResponseInterface
     {
-        $this->initializeConfiguration();
+        $this->initializeConfiguration($request);
 
         $items = [];
         if (!empty($request->getQueryParams()['pid'])) {
@@ -221,14 +272,15 @@ class TreeController
             $parentDepth = (int)($request->getQueryParams()['pidDepth'] ?? 0);
             $this->levelsToFetch = $parentDepth + $this->levelsToFetch;
             foreach ($entryPoints as $page) {
-                $items = array_merge($items, $this->pagesToFlatArray($page, $mountPid, $parentDepth));
+                $items[] = $this->pagesToFlatArray($page, $mountPid, $parentDepth);
             }
         } else {
             $entryPoints = $this->getAllEntryPointPageTrees();
             foreach ($entryPoints as $page) {
-                $items = array_merge($items, $this->pagesToFlatArray($page, (int)$page['uid']));
+                $items[] = $this->pagesToFlatArray($page, (int)$page['uid']);
             }
         }
+        $items = array_merge(...$items);
 
         return new JsonResponse($items);
     }
@@ -246,7 +298,7 @@ class TreeController
             return new JsonResponse([]);
         }
 
-        $this->initializeConfiguration();
+        $this->initializeConfiguration($request);
         $this->expandAllNodes = true;
 
         $items = [];
@@ -254,9 +306,10 @@ class TreeController
 
         foreach ($entryPoints as $page) {
             if (!empty($page)) {
-                $items = array_merge($items, $this->pagesToFlatArray($page, (int)$page['uid']));
+                $items[] = $this->pagesToFlatArray($page, (int)$page['uid']);
             }
         }
+        $items = array_merge(...$items);
 
         return new JsonResponse($items);
     }
@@ -281,7 +334,7 @@ class TreeController
         $this->getBackendUser()->uc['pageTree_temporaryMountPoint'] = $pid;
         $this->getBackendUser()->writeUC();
         $response = [
-            'mountPointPath' => $this->getMountPointPath($pid)
+            'mountPointPath' => $this->getMountPointPath($pid),
         ];
         return new JsonResponse($response);
     }
@@ -289,6 +342,8 @@ class TreeController
     /**
      * Converts nested tree structure produced by PageTreeRepository to a flat, one level array
      * and also adds visual representation information to the data.
+     *
+     * The result is intended to be used as JSON result - dumping data directly to HTML might lead to XSS!
      *
      * @param array $page
      * @param int $entryPoint
@@ -331,7 +386,7 @@ class TreeController
             $visibleText = htmlspecialchars('[' . $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.no_title') . ']');
         }
 
-        if ($this->addDomainName && $page['is_siteroot']) {
+        if ($this->addDomainName && ($page['is_siteroot'] ?? false)) {
             $domain = $this->getDomainNameForPage($pageId);
             $suffix = $domain !== '' ? ' [' . $domain . ']' : '';
         }
@@ -348,26 +403,27 @@ class TreeController
         $item = [
             // Used to track if the tree item is collapsed or not
             'stateIdentifier' => $identifier,
-            'identifier' => $pageId,
+            // identifier is not only used for pages, therefore it's a string
+            'identifier' => (string)$pageId,
             'depth' => $depth,
-            'tip' => htmlspecialchars($tooltip),
+            // fine in JSON - if used in HTML directly, e.g. quotes can be used for XSS
+            'tip' => strip_tags(htmlspecialchars_decode($tooltip)),
             'icon' => $icon->getIdentifier(),
             'name' => $visibleText,
+            'type' => (int)($page['doktype'] ?? 0),
             'nameSourceField' => $nameSourceField,
             'mountPoint' => $entryPoint,
             'workspaceId' => !empty($page['t3ver_oid']) ? $page['t3ver_oid'] : $pageId,
             'siblingsCount' => $page['siblingsCount'] ?? 1,
             'siblingsPosition' => $page['siblingsPosition'] ?? 1,
             'allowDelete' => $backendUser->doesUserHaveAccess($page, Permission::PAGE_DELETE),
-            'allowEdit' => $backendUser->doesUserHaveAccess($page, Permission::PAGE_EDIT)
-                && $backendUser->check('tables_modify', 'pages')
-                && $backendUser->checkLanguageAccess(0)
+            'allowEdit' => $this->userHasAccessToModifyPagesAndToDefaultLanguage && $backendUser->doesUserHaveAccess($page, Permission::PAGE_EDIT),
         ];
 
-        if (!empty($page['_children']) || $this->getPageTreeRepository()->hasChildren($pageId)) {
+        if (!empty($page['_children']) || $this->pageTreeRepository->hasChildren($pageId)) {
             $item['hasChildren'] = true;
             if ($depth >= $this->levelsToFetch) {
-                $page = $this->getPageTreeRepository()->getTreeLevels($page, 1);
+                $page = $this->pageTreeRepository->getTreeLevels($page, 1);
             }
         }
         if (!empty($prefix)) {
@@ -383,13 +439,13 @@ class TreeController
             $item['overlayIcon'] = $icon->getOverlayIcon()->getIdentifier();
         }
         if ($expanded && is_array($page['_children']) && !empty($page['_children'])) {
-            $item['expanded'] = $expanded;
+            $item['expanded'] = true;
         }
         if ($backgroundColor) {
             $item['backgroundColor'] = htmlspecialchars($backgroundColor);
         }
         if ($stopPageTree) {
-            $item['stopPageTree'] = $stopPageTree;
+            $item['stopPageTree'] = true;
         }
         $class = $this->resolvePageCssClassNames($page);
         if (!empty($class)) {
@@ -417,14 +473,14 @@ class TreeController
         return $items;
     }
 
-    protected function getPageTreeRepository(): PageTreeRepository
+    protected function initializePageTreeRepository(): PageTreeRepository
     {
         $backendUser = $this->getBackendUser();
         $userTsConfig = $backendUser->getTSConfig();
         $excludedDocumentTypes = GeneralUtility::intExplode(',', $userTsConfig['options.']['pageTree.']['excludeDoktypes'] ?? '', true);
 
         $additionalQueryRestrictions = [];
-        if (!empty($excludedDocumentTypes)) {
+        if ($excludedDocumentTypes !== []) {
             $additionalQueryRestrictions[] = GeneralUtility::makeInstance(DocumentTypeExclusionRestriction::class, $excludedDocumentTypes);
         }
 
@@ -445,6 +501,7 @@ class TreeController
      */
     protected function getAllEntryPointPageTrees(int $startPid = 0, string $query = ''): array
     {
+        $this->pageTreeRepository ??= $this->initializePageTreeRepository();
         $backendUser = $this->getBackendUser();
         if ($startPid === 0) {
             $startPid = (int)($backendUser->uc['pageTree_temporaryMountPoint'] ?? 0);
@@ -453,13 +510,14 @@ class TreeController
         $entryPointIds = null;
         if ($startPid > 0) {
             $entryPointIds = [$startPid];
+        } elseif (!empty($this->alternativeEntryPoints)) {
+            $entryPointIds = $this->alternativeEntryPoints;
         }
 
-        $repository = $this->getPageTreeRepository();
         $permClause = $backendUser->getPagePermsClause(Permission::PAGE_SHOW);
         if ($query !== '') {
             $this->levelsToFetch = 999;
-            $repository->fetchFilteredTree(
+            $this->pageTreeRepository->fetchFilteredTree(
                 $query,
                 $this->getAllowedMountPoints(),
                 $permClause
@@ -475,24 +533,20 @@ class TreeController
             //watch out for deleted pages returned as webmount
             $mountPoints = array_map('intval', $backendUser->returnWebmounts());
             $mountPoints = array_unique($mountPoints);
+            $mountPoints = array_filter($mountPoints, fn($id) => !in_array($id, $this->hiddenRecords, true));
 
             // Switch to multiple-entryPoint-mode if the rootPage is to be mounted.
             // (other mounts would appear duplicated in the pid = 0 tree otherwise)
             if (in_array(0, $mountPoints, true)) {
                 $entryPointIds = $mountPoints;
             }
-
-            $hiddenRecords = $this->hiddenRecords;
-            $mountPoints = array_filter($mountPoints, function ($id) use ($hiddenRecords) {
-                return !in_array($id, $hiddenRecords, true);
-            });
         }
 
         if ($entryPointIds === null) {
             if ($query !== '') {
-                $rootRecord = $repository->getTree(0, null, $mountPoints, true);
+                $rootRecord = $this->pageTreeRepository->getTree(0, null, $mountPoints, true);
             } else {
-                $rootRecord = $repository->getTreeLevels($rootRecord, $this->levelsToFetch, $mountPoints);
+                $rootRecord = $this->pageTreeRepository->getTreeLevels($rootRecord, $this->levelsToFetch, $mountPoints);
             }
 
             $mountPointOrdering = array_flip($mountPoints);
@@ -504,10 +558,7 @@ class TreeController
 
             $entryPointRecords[] = $rootRecord;
         } else {
-            $hiddenRecords = $this->hiddenRecords;
-            $entryPointIds = array_filter($entryPointIds, function ($id) use ($hiddenRecords) {
-                return !in_array($id, $hiddenRecords, true);
-            });
+            $entryPointIds = array_filter($entryPointIds, fn($id) => !in_array($id, $this->hiddenRecords, true));
             $this->calculateBackgroundColors($entryPointIds);
             foreach ($entryPointIds as $k => $entryPointId) {
                 if ($entryPointId === 0) {
@@ -525,9 +576,9 @@ class TreeController
 
                 $entryPointRecord['uid'] = (int)$entryPointRecord['uid'];
                 if ($query === '') {
-                    $entryPointRecord = $repository->getTreeLevels($entryPointRecord, $this->levelsToFetch);
+                    $entryPointRecord = $this->pageTreeRepository->getTreeLevels($entryPointRecord, $this->levelsToFetch);
                 } else {
-                    $entryPointRecord = $repository->getTree($entryPointRecord['uid'], null, $entryPointIds, true);
+                    $entryPointRecord = $this->pageTreeRepository->getTree($entryPointRecord['uid'], null, $entryPointIds, true);
                 }
 
                 if (is_array($entryPointRecord) && !empty($entryPointRecord)) {
@@ -541,7 +592,7 @@ class TreeController
 
     protected function calculateBackgroundColors(array $pageIds)
     {
-        foreach ($pageIds as $k => $pageId) {
+        foreach ($pageIds as $pageId) {
             if (!empty($this->backgroundColors) && is_array($this->backgroundColors)) {
                 try {
                     $entryPointRootLine = GeneralUtility::makeInstance(RootlineUtility::class, $pageId)->get();
@@ -618,7 +669,9 @@ class TreeController
         }
         $workspaceId = (int)$this->getBackendUser()->workspace;
         if ($workspaceId > 0 && ExtensionManagementUtility::isLoaded('workspaces')) {
-            if ($page['t3ver_oid'] > 0 && (int)$page['t3ver_wsid'] === $workspaceId) {
+            if ((int)$page['t3ver_wsid'] === $workspaceId
+                && ((int)$page['t3ver_oid'] > 0 || (int)$page['t3ver_state'] === VersionState::NEW_PLACEHOLDER)
+            ) {
                 $classes[] = 'ver-element';
                 $classes[] = 'ver-versions';
             } elseif (
@@ -655,6 +708,9 @@ class TreeController
     {
         $mountPoints = (int)($this->getBackendUser()->uc['pageTree_temporaryMountPoint'] ?? 0);
         if (!$mountPoints) {
+            if (!empty($this->alternativeEntryPoints)) {
+                return $this->alternativeEntryPoints;
+            }
             $mountPoints = array_map('intval', $this->getBackendUser()->returnWebmounts());
             return array_unique($mountPoints);
         }

@@ -17,8 +17,12 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Backend\Controller;
 
+use TYPO3\CMS\Backend\Form\FormResultTrait;
+use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Localization\LocalizationFactory;
+use TYPO3\CMS\Core\Page\JavaScriptItems;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
@@ -32,14 +36,17 @@ use TYPO3\CMS\Core\Utility\PathUtility;
  */
 abstract class AbstractFormEngineAjaxController
 {
+    use FormResultTrait;
+
     /**
      * Gets result array from FormEngine and returns string with js modules
      * that need to be loaded and evaluated by JavaScript.
      *
      * @param array $result
+     * @param bool $skipInstructions whether to skip `JavaScriptModuleInstruction`
      * @return array
      */
-    protected function createExecutableStringRepresentationOfRegisteredRequireJsModules(array $result): array
+    protected function createExecutableStringRepresentationOfRegisteredRequireJsModules(array $result, bool $skipInstructions = false): array
     {
         if (empty($result['requireJsModules'])) {
             return [];
@@ -48,27 +55,47 @@ abstract class AbstractFormEngineAjaxController
         foreach ($result['requireJsModules'] as $module) {
             $moduleName = null;
             $callback = null;
-            if (is_string($module)) {
+            // @todo This is a temporary "solution" and shall be handled in JavaScript directly
+            if ($module instanceof JavaScriptModuleInstruction) {
+                if ($skipInstructions) {
+                    continue;
+                }
+                $moduleName = $module->getName();
+                $callbackRef = $module->getExportName() ? '__esModule' : 'subjectRef';
+                $inlineCode = $this->serializeJavaScriptModuleInstructionItems($module);
+                if ($inlineCode !== []) {
+                    $callback = sprintf('function(%s) { %s }', $callbackRef, implode(' ', $inlineCode));
+                }
+            } elseif (is_string($module)) {
                 // if $module is a string, no callback
                 $moduleName = $module;
-                $callback = null;
             } elseif (is_array($module)) {
                 // if $module is an array, callback is possible
                 $callback = reset($module);
                 $moduleName = key($module);
             }
-            if ($moduleName !== null) {
-                $inlineCodeKey = $moduleName;
-                $javaScriptCode = 'require(["' . $moduleName . '"]';
-                if ($callback !== null) {
-                    $inlineCodeKey .= sha1($callback);
-                    $javaScriptCode .= ', ' . $callback;
-                }
-                $javaScriptCode .= ');';
-                $requireJs[] = '/*RequireJS-Module-' . $inlineCodeKey . '*/' . LF . $javaScriptCode;
+            if ($moduleName === null) {
+                continue;
             }
+            $inlineCodeKey = $moduleName;
+            $javaScriptCode = 'require(["' . $moduleName . '"]';
+            if ($callback !== null) {
+                $inlineCodeKey .= sha1($callback);
+                $javaScriptCode .= ', ' . $callback;
+            }
+            $javaScriptCode .= ');';
+            $requireJs[] = '/*RequireJS-Module-' . $inlineCodeKey . '*/' . LF . $javaScriptCode;
         }
         return $requireJs;
+    }
+
+    protected function addRegisteredRequireJsModulesToJavaScriptItems(array $result, JavaScriptItems $items): void
+    {
+        foreach ($result['requireJsModules'] ?? [] as $module) {
+            if ($module instanceof JavaScriptModuleInstruction) {
+                $items->addJavaScriptModuleInstruction($module);
+            }
+        }
     }
 
     /**
@@ -79,8 +106,9 @@ abstract class AbstractFormEngineAjaxController
      */
     protected function getRelativePathToStylesheetFile(string $stylesheetFile): string
     {
-        if (strpos($stylesheetFile, 'EXT:') === 0) {
-            $stylesheetFile = GeneralUtility::getFileAbsFileName($stylesheetFile);
+        if (PathUtility::isExtensionPath($stylesheetFile)) {
+            // @see PageRenderer::getStreamlinedFileName()
+            $stylesheetFile = Environment::getPublicPath() . '/' . PathUtility::getPublicResourceWebPath($stylesheetFile, false);
             $stylesheetFile = PathUtility::getRelativePathTo($stylesheetFile) ?? '';
             $stylesheetFile = rtrim($stylesheetFile, '/');
         } else {
@@ -98,7 +126,6 @@ abstract class AbstractFormEngineAjaxController
      */
     protected function getLabelsFromLocalizationFile($file)
     {
-        /** @var LocalizationFactory $languageFactory */
         $languageFactory = GeneralUtility::makeInstance(LocalizationFactory::class);
         $language = $this->getLanguageService()->lang;
         $localizationArray = $languageFactory->getParsedData($file, $language);

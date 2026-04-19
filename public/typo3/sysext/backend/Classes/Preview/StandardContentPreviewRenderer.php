@@ -24,7 +24,6 @@ use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Backend\View\BackendLayout\Grid\GridColumnItem;
 use TYPO3\CMS\Backend\View\PageLayoutView;
 use TYPO3\CMS\Backend\View\PageLayoutViewDrawFooterHookInterface;
-use TYPO3\CMS\Backend\View\PageLayoutViewDrawItemHookInterface;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Imaging\Icon;
@@ -103,24 +102,6 @@ class StandardContentPreviewRenderer implements PreviewRendererInterface, Logger
         $contentTypeLabels = $item->getContext()->getContentTypeLabels();
         $languageService = $this->getLanguageService();
 
-        $drawItem = true;
-        $hookPreviewContent = '';
-        // Hook: Render an own preview of a record
-        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['cms/layout/class.tx_cms_layout.php']['tt_content_drawItem'])) {
-            $pageLayoutView = PageLayoutView::createFromPageLayoutContext($item->getContext());
-            foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['cms/layout/class.tx_cms_layout.php']['tt_content_drawItem'] ?? [] as $className) {
-                $hookObject = GeneralUtility::makeInstance($className);
-                if (!$hookObject instanceof PageLayoutViewDrawItemHookInterface) {
-                    throw new \UnexpectedValueException($className . ' must implement interface ' . PageLayoutViewDrawItemHookInterface::class, 1582574553);
-                }
-                $hookObject->preProcess($pageLayoutView, $drawItem, $previewHeader, $hookPreviewContent, $record);
-            }
-            $item->setRecord($record);
-        }
-
-        if (!$drawItem) {
-            return $hookPreviewContent;
-        }
         // Check if a Fluid-based preview template was defined for this CType
         // and render it via Fluid. Possible option:
         // mod.web_layout.tt_content.preview.media = EXT:site_mysite/Resources/Private/Templates/Preview/Media.html
@@ -155,14 +136,13 @@ class StandardContentPreviewRenderer implements PreviewRendererInterface, Logger
                         $tableName = empty($split[0]) ? 'tt_content' : $split[0];
                         $shortcutRecord = BackendUtility::getRecord($tableName, $split[1]);
                         if (is_array($shortcutRecord)) {
+                            $shortcutRecord = $this->translateShortcutRecord($record, $shortcutRecord, $tableName, (int)$split[1]);
                             $icon = $this->getIconFactory()->getIconForRecord($tableName, $shortcutRecord, Icon::SIZE_SMALL)->render();
                             $icon = BackendUtility::wrapClickMenuOnIcon(
                                 $icon,
                                 $tableName,
                                 $shortcutRecord['uid'],
-                                '1',
-                                '',
-                                '+copy,info,edit,view'
+                                '1'
                             );
                             $shortcutContent[] = $icon
                                 . htmlspecialchars(BackendUtility::getRecordTitle($tableName, $shortcutRecord));
@@ -195,9 +175,6 @@ class StandardContentPreviewRenderer implements PreviewRendererInterface, Logger
                         $message = sprintf($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.noMatchingValue'), $record['list_type']);
                         $out .= '<span class="label label-warning">' . htmlspecialchars($message) . '</span>';
                     }
-                } elseif (!empty($record['select_key'])) {
-                    $out .= htmlspecialchars($languageService->sL(BackendUtility::getItemLabel('tt_content', 'select_key')))
-                        . ' ' . htmlspecialchars($record['select_key']) . '<br />';
                 } else {
                     $out .= '<strong>' . $languageService->getLL('noPluginSelected') . '</strong>';
                 }
@@ -284,6 +261,28 @@ class StandardContentPreviewRenderer implements PreviewRendererInterface, Logger
         return $content;
     }
 
+    protected function translateShortcutRecord(array $targetRecord, array $shortcutRecord, string $tableName, int $uid): array
+    {
+        $targetLanguage = (int)($targetRecord['sys_language_uid'] ?? 0);
+        if ($targetLanguage === 0 || !BackendUtility::isTableLocalizable($tableName)) {
+            return $shortcutRecord;
+        }
+
+        $languageField = $GLOBALS['TCA'][$tableName]['ctrl']['languageField'];
+        $shortcutLanguage = (int)($shortcutRecord[$languageField] ?? 0);
+        if ($targetLanguage === $shortcutLanguage) {
+            return $shortcutRecord;
+        }
+
+        // record is localized - fetch the shortcut record translation, if available
+        $shortcutRecordLocalization = BackendUtility::getRecordLocalization($tableName, $uid, $targetLanguage);
+        if (is_array($shortcutRecordLocalization) && !empty($shortcutRecordLocalization)) {
+            $shortcutRecord = $shortcutRecordLocalization[0];
+        }
+
+        return $shortcutRecord;
+    }
+
     protected function getProcessedValue(GridColumnItem $item, string $fieldList, array &$info): void
     {
         $itemLabels = $item->getContext()->getItemLabels();
@@ -291,8 +290,8 @@ class StandardContentPreviewRenderer implements PreviewRendererInterface, Logger
         $fieldArr = explode(',', $fieldList);
         foreach ($fieldArr as $field) {
             if ($record[$field]) {
-                $info[] = '<strong>' . htmlspecialchars((string)($itemLabels[$field] ?? '')) . '</strong> '
-                    . htmlspecialchars(BackendUtility::getProcessedValue('tt_content', $field, $record[$field]) ?? '');
+                $fieldValue = BackendUtility::getProcessedValue('tt_content', $field, $record[$field], 0, false, false, $record['uid'] ?? 0) ?? '';
+                $info[] = '<strong>' . htmlspecialchars((string)($itemLabels[$field] ?? '')) . '</strong> ' . htmlspecialchars($fieldValue);
             }
         }
     }
@@ -323,14 +322,13 @@ class StandardContentPreviewRenderer implements PreviewRendererInterface, Logger
                     }
                     return $view->render();
                 } catch (\Exception $e) {
-                    $this->logger->warning(sprintf(
-                        'The backend preview for content element %d can not be rendered using the Fluid template file "%s": %s',
-                        $row['uid'],
-                        $fluidTemplateFile,
-                        $e->getMessage()
-                    ));
+                    $this->logger->warning('The backend preview for content element {uid} can not be rendered using the Fluid template file "{file}"', [
+                        'uid' => $row['uid'],
+                        'file' => $fluidTemplateFile,
+                        'exception' => $e,
+                    ]);
 
-                    if ($GLOBALS['TYPO3_CONF_VARS']['BE']['debug'] && $this->getBackendUser()->isAdmin()) {
+                    if ($this->getBackendUser()->shallDisplayDebugInformation()) {
                         $view = GeneralUtility::makeInstance(StandaloneView::class);
                         $view->assign('error', [
                             'message' => str_replace(Environment::getProjectPath(), '', $e->getMessage()),
@@ -382,11 +380,11 @@ class StandardContentPreviewRenderer implements PreviewRendererInterface, Logger
         $table = 'pages';
         $field = 'pages';
         // get categories instead of pages
-        if (strpos($record['CType'], 'menu_categorized') !== false) {
+        if (str_contains($record['CType'], 'menu_categorized')) {
             $table = 'sys_category';
             $field = 'selected_categories';
         }
-        if (trim($record[$field]) === '') {
+        if (trim($record[$field] ?? '') === '') {
             return '';
         }
         $content = '';
@@ -416,10 +414,10 @@ class StandardContentPreviewRenderer implements PreviewRendererInterface, Logger
             $urlParameters = [
                 'edit' => [
                     'tt_content' => [
-                        $row['uid'] => 'edit'
-                    ]
+                        $row['uid'] => 'edit',
+                    ],
                 ],
-                'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI') . '#element-tt_content-' . $row['uid']
+                'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri() . '#element-tt_content-' . $row['uid'],
             ];
             $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
             $url = (string)$uriBuilder->buildUriFromRoute('record_edit', $urlParameters);

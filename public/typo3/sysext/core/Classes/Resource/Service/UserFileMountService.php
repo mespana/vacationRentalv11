@@ -43,31 +43,29 @@ class UserFileMountService
     public function renderTceformsSelectDropdown(&$PA)
     {
         $allowedStorageIds = array_map(
-            function (ResourceStorage $storage) {
+            static function (ResourceStorage $storage) {
                 return $storage->getUid();
             },
             $this->getBackendUserAuthentication()->getFileStorages()
         );
         // If working for sys_filemounts table
-        $storageUid = (int)$PA['row']['base'][0];
+        $storageUid = (int)($PA['row']['base'][0] ?? 0);
         if (!$storageUid) {
             // If working for sys_file_collection table
-            $storageUid = (int)$PA['row']['storage'][0];
+            $storageUid = (int)($PA['row']['storage'][0] ?? 0);
         }
         if ($storageUid > 0 && in_array($storageUid, $allowedStorageIds, true)) {
-            /** @var StorageRepository $storageRepository */
             $storageRepository = GeneralUtility::makeInstance(StorageRepository::class);
-            /** @var \TYPO3\CMS\Core\Resource\ResourceStorage $storage */
+            /** @var ResourceStorage $storage */
             $storage = $storageRepository->findByUid($storageUid);
             if ($storage === null) {
-                /** @var FlashMessageService $flashMessageService */
                 $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
                 $queue = $flashMessageService->getMessageQueueByIdentifier();
                 $queue->enqueue(new FlashMessage('Storage #' . $storageUid . ' does not exist. No folder is currently selectable.', '', FlashMessage::ERROR));
                 if (empty($PA['items'])) {
                     $PA['items'][] = [
                         $PA['row'][$PA['field']],
-                        $PA['row'][$PA['field']]
+                        $PA['row'][$PA['field']],
                     ];
                 }
             } elseif ($storage->isBrowsable()) {
@@ -87,19 +85,18 @@ class UserFileMountService
                     foreach ($folderItems as $item) {
                         $PA['items'][] = [
                             $item->getIdentifier(),
-                            $item->getIdentifier()
+                            $item->getIdentifier(),
                         ];
                     }
                 }
             } else {
-                /** @var FlashMessageService $flashMessageService */
                 $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
                 $queue = $flashMessageService->getMessageQueueByIdentifier();
                 $queue->enqueue(new FlashMessage('Storage "' . $storage->getName() . '" is not browsable. No folder is currently selectable.', '', FlashMessage::WARNING));
                 if (empty($PA['items'])) {
                     $PA['items'][] = [
                         $PA['row'][$PA['field']],
-                        $PA['row'][$PA['field']]
+                        $PA['row'][$PA['field']],
                     ];
                 }
             }

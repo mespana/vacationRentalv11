@@ -24,7 +24,7 @@ use TYPO3\CMS\Core\Utility\MathUtility;
  */
 class IpLocker
 {
-    const DISABLED_LOCK_VALUE = '[DISABLED]';
+    public const DISABLED_LOCK_VALUE = '[DISABLED]';
 
     /**
      * If set to 4, the session will be locked to the user's IP address (all four numbers).
@@ -47,9 +47,9 @@ class IpLocker
         $this->lockIPv6PartCount = $lockIPv6PartCount;
     }
 
-    public function getSessionIpLock(string $ipAddress, bool $enableLocking = true): string
+    public function getSessionIpLock(string $ipAddress): string
     {
-        if (!$enableLocking) {
+        if ($this->lockIPv4PartCount === 0 && $this->lockIPv6PartCount === 0) {
             return static::DISABLED_LOCK_VALUE;
         }
 
@@ -113,6 +113,6 @@ class IpLocker
 
     protected function isIpv6Address(string $ipAddress): bool
     {
-        return strpos($ipAddress, ':') !== false;
+        return str_contains($ipAddress, ':');
     }
 }

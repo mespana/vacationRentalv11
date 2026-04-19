@@ -1,12 +1,15 @@
 <?php
-namespace TYPO3Fluid\Fluid\ViewHelpers;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\ViewHelpers;
+
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
+use TYPO3Fluid\Fluid\Core\Variables\ScopedVariableProvider;
+use TYPO3Fluid\Fluid\Core\Variables\StandardVariableProvider;
 use TYPO3Fluid\Fluid\Core\ViewHelper;
 use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
 use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
@@ -68,18 +71,15 @@ class CycleViewHelper extends AbstractViewHelper
     use CompileWithRenderStatic;
 
     /**
-     * @var boolean
+     * @var bool
      */
     protected $escapeOutput = false;
 
-    /**
-     * @return void
-     */
     public function initializeArguments()
     {
         parent::initializeArguments();
         $this->registerArgument('values', 'array', 'The array or object implementing \ArrayAccess (for example \SplObjectStorage) to iterated over');
-        $this->registerArgument('as', 'strong', 'The name of the iteration variable', true);
+        $this->registerArgument('as', 'string', 'The name of the iteration variable', true);
     }
 
     /**
@@ -100,9 +100,15 @@ class CycleViewHelper extends AbstractViewHelper
 
         $currentValue = isset($values[$index]) ? $values[$index] : null;
 
-        $renderingContext->getVariableProvider()->add($as, $currentValue);
+        $scopedVariableProvider = new ScopedVariableProvider(
+            $renderingContext->getVariableProvider(),
+            new StandardVariableProvider([$as => $currentValue]),
+        );
+        $renderingContext->setVariableProvider($scopedVariableProvider);
+
         $output = $renderChildrenClosure();
-        $renderingContext->getVariableProvider()->remove($as);
+
+        $renderingContext->setVariableProvider($scopedVariableProvider->getGlobalVariableProvider());
 
         $index++;
         if (!isset($values[$index])) {
@@ -124,7 +130,7 @@ class CycleViewHelper extends AbstractViewHelper
             return array_values($values);
         }
 
-        if (is_object($values) && $values instanceof \Traversable) {
+        if ($values instanceof \Traversable) {
             return iterator_to_array($values, false);
         }
 
@@ -134,7 +140,7 @@ class CycleViewHelper extends AbstractViewHelper
     /**
      * @param string $as
      * @param ViewHelper\ViewHelperVariableContainer $viewHelperVariableContainer
-     * @return integer
+     * @return int
      */
     protected static function initializeIndex($as, ViewHelper\ViewHelperVariableContainer $viewHelperVariableContainer)
     {

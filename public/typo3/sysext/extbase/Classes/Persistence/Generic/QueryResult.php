@@ -16,8 +16,7 @@
 namespace TYPO3\CMS\Extbase\Persistence\Generic;
 
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
+use TYPO3\CMS\Extbase\Persistence\ForwardCompatibleQueryResultInterface;
 use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapper;
 use TYPO3\CMS\Extbase\Persistence\PersistenceManagerInterface;
 use TYPO3\CMS\Extbase\Persistence\QueryInterface;
@@ -25,72 +24,39 @@ use TYPO3\CMS\Extbase\Persistence\QueryResultInterface;
 
 /**
  * A lazy result list that is returned by Query::execute()
+ *
+ * @todo v12: Drop ForwardCompatibleQueryResultInterface when merged into QueryResultInterface
+ * @todo v12: Candidate to declare final - Can be decorated or standalone class implementing the interface
  */
-class QueryResult implements QueryResultInterface
+class QueryResult implements QueryResultInterface, ForwardCompatibleQueryResultInterface
 {
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapper
-     */
-    protected $dataMapper;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\PersistenceManagerInterface
-     */
-    protected $persistenceManager;
+    protected DataMapper $dataMapper;
+    protected PersistenceManagerInterface $persistenceManager;
 
     /**
      * @var int|null
      */
     protected $numberOfResults;
 
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\QueryInterface
-     */
-    protected $query;
+    protected ?QueryInterface $query = null;
 
     /**
-     * @var array
+     * @var array|null
      */
     protected $queryResult;
 
-    /**
-     * @var ObjectManagerInterface
-     */
-    protected $objectManager;
-
-    /**
-     * @param ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
-    {
-        $this->objectManager = $objectManager;
-    }
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Persistence\PersistenceManagerInterface $persistenceManager
-     */
-    public function injectPersistenceManager(PersistenceManagerInterface $persistenceManager)
-    {
+    public function __construct(
+        DataMapper $dataMapper,
+        PersistenceManagerInterface $persistenceManager
+    ) {
+        $this->dataMapper = $dataMapper;
         $this->persistenceManager = $persistenceManager;
     }
 
-    /**
-     * Constructor
-     *
-     * @param \TYPO3\CMS\Extbase\Persistence\QueryInterface $query
-     */
-    public function __construct(QueryInterface $query)
+    public function setQuery(QueryInterface $query): void
     {
         $this->query = $query;
-    }
-
-    /**
-     * Object initialization called when object is created with ObjectManager, after constructor
-     */
-    public function initializeObject()
-    {
-        $this->dataMapper = $this->objectManager->get(DataMapper::class);
-        $this->dataMapper->setQuery($this->query);
+        $this->dataMapper->setQuery($query);
     }
 
     /**
@@ -106,7 +72,7 @@ class QueryResult implements QueryResultInterface
     /**
      * Returns a clone of the query object
      *
-     * @return \TYPO3\CMS\Extbase\Persistence\QueryInterface
+     * @return QueryInterface
      */
     public function getQuery()
     {
@@ -139,7 +105,9 @@ class QueryResult implements QueryResultInterface
      * Returns the number of objects in the result
      *
      * @return int The number of matching objects
+     * @todo Set to return type int as breaking patch in v12.
      */
+    #[\ReturnTypeWillChange]
     public function count()
     {
         if ($this->numberOfResults === null) {
@@ -170,7 +138,10 @@ class QueryResult implements QueryResultInterface
      * @param mixed $offset
      * @return bool
      * @see ArrayAccess::offsetExists()
+     * @todo Set $offset to mixed type as breaking change in v12.
+     * @todo Set to return type bool as breaking change in v12.
      */
+    #[\ReturnTypeWillChange]
     public function offsetExists($offset)
     {
         $this->initialize();
@@ -181,7 +152,10 @@ class QueryResult implements QueryResultInterface
      * @param mixed $offset
      * @return mixed
      * @see ArrayAccess::offsetGet()
+     * @todo Set $offset to mixed type as breaking change in v12.
+     * @todo Set return type to ?mixed as breaking patch in v12.
      */
+    #[\ReturnTypeWillChange]
     public function offsetGet($offset)
     {
         $this->initialize();
@@ -194,7 +168,10 @@ class QueryResult implements QueryResultInterface
      * @param mixed $offset
      * @param mixed $value
      * @see ArrayAccess::offsetSet()
+     * @todo Set $offset and $value to mixed type as breaking change in v12.
+     * @todo Set return type to void as breaking patch in v12.
      */
+    #[\ReturnTypeWillChange]
     public function offsetSet($offset, $value)
     {
         $this->initialize();
@@ -207,7 +184,10 @@ class QueryResult implements QueryResultInterface
      *
      * @param mixed $offset
      * @see ArrayAccess::offsetUnset()
+     * @todo Set $offset to mixed type as breaking change in v12.
+     * @todo Set return type to void as breaking patch in v12.
      */
+    #[\ReturnTypeWillChange]
     public function offsetUnset($offset)
     {
         $this->initialize();
@@ -218,7 +198,9 @@ class QueryResult implements QueryResultInterface
     /**
      * @return mixed
      * @see Iterator::current()
+     * @todo Set return type to mixed as breaking patch in v12.
      */
+    #[\ReturnTypeWillChange]
     public function current()
     {
         $this->initialize();
@@ -228,7 +210,9 @@ class QueryResult implements QueryResultInterface
     /**
      * @return mixed
      * @see Iterator::key()
+     * @todo Set return type to mixed as breaking patch in v12.
      */
+    #[\ReturnTypeWillChange]
     public function key()
     {
         $this->initialize();
@@ -237,7 +221,9 @@ class QueryResult implements QueryResultInterface
 
     /**
      * @see Iterator::next()
+     * @todo Set return type to void as breaking patch in v12.
      */
+    #[\ReturnTypeWillChange]
     public function next()
     {
         $this->initialize();
@@ -246,7 +232,9 @@ class QueryResult implements QueryResultInterface
 
     /**
      * @see Iterator::rewind()
+     * @todo Set return type to void as breaking patch in v12.
      */
+    #[\ReturnTypeWillChange]
     public function rewind()
     {
         $this->initialize();
@@ -256,7 +244,9 @@ class QueryResult implements QueryResultInterface
     /**
      * @return bool
      * @see Iterator::valid()
+     * @todo Set return type to bool as breaking patch in v12.
      */
+    #[\ReturnTypeWillChange]
     public function valid()
     {
         $this->initialize();
@@ -264,15 +254,14 @@ class QueryResult implements QueryResultInterface
     }
 
     /**
-     * Ensures that the objectManager, persistenceManager and dataMapper are back when loading the QueryResult
+     * Ensures that the persistenceManager and dataMapper are back when loading the QueryResult
      * from the cache
      * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     public function __wakeup()
     {
-        $objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        $this->persistenceManager = $objectManager->get(PersistenceManagerInterface::class);
-        $this->dataMapper = $objectManager->get(DataMapper::class);
+        $this->persistenceManager = GeneralUtility::makeInstance(PersistenceManagerInterface::class);
+        $this->dataMapper = GeneralUtility::makeInstance(DataMapper::class);
     }
 
     /**

@@ -17,11 +17,13 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Install\Controller;
 
-use Doctrine\DBAL\DBALException;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception as DBALException;
 use Doctrine\DBAL\Exception\ConnectionException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Backend\Routing\RouteRedirect;
+use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Core\Configuration\ConfigurationManager;
 use TYPO3\CMS\Core\Configuration\ExtensionConfiguration;
 use TYPO3\CMS\Core\Configuration\SiteConfiguration;
@@ -47,10 +49,11 @@ use TYPO3\CMS\Core\Http\NormalizedParams;
 use TYPO3\CMS\Core\Information\Typo3Version;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageQueue;
+use TYPO3\CMS\Core\Middleware\VerifyHostHeader;
 use TYPO3\CMS\Core\Package\FailsafePackageManager;
-use TYPO3\CMS\Core\Package\PackageInterface;
 use TYPO3\CMS\Core\Registry;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Utility\PathUtility;
 use TYPO3\CMS\Fluid\View\StandaloneView;
 use TYPO3\CMS\Install\Configuration\FeatureManager;
 use TYPO3\CMS\Install\Database\PermissionsCheck;
@@ -58,8 +61,10 @@ use TYPO3\CMS\Install\Exception;
 use TYPO3\CMS\Install\FolderStructure\DefaultFactory;
 use TYPO3\CMS\Install\Service\EnableFileService;
 use TYPO3\CMS\Install\Service\Exception\ConfigurationChangedException;
+use TYPO3\CMS\Install\Service\Exception\TemplateFileChangedException;
 use TYPO3\CMS\Install\Service\LateBootService;
 use TYPO3\CMS\Install\Service\SilentConfigurationUpgradeService;
+use TYPO3\CMS\Install\Service\SilentTemplateFileUpgradeService;
 use TYPO3\CMS\Install\SystemEnvironment\Check;
 use TYPO3\CMS\Install\SystemEnvironment\DatabaseCheck;
 use TYPO3\CMS\Install\SystemEnvironment\SetupCheck;
@@ -83,6 +88,11 @@ class InstallerController
     private $silentConfigurationUpgradeService;
 
     /**
+     * @var SilentTemplateFileUpgradeService
+     */
+    private $silentTemplateFileUpgradeService;
+
+    /**
      * @var ConfigurationManager
      */
     private $configurationManager;
@@ -103,6 +113,11 @@ class InstallerController
     private $packageManager;
 
     /**
+     * @var VerifyHostHeader
+     */
+    private $verifyHostHeader;
+
+    /**
      * @var PermissionsCheck
      */
     private $databasePermissionsCheck;
@@ -110,18 +125,22 @@ class InstallerController
     public function __construct(
         LateBootService $lateBootService,
         SilentConfigurationUpgradeService $silentConfigurationUpgradeService,
+        SilentTemplateFileUpgradeService $silentTemplateFileUpgradeService,
         ConfigurationManager $configurationManager,
         SiteConfiguration $siteConfiguration,
         Registry $registry,
         FailsafePackageManager $packageManager,
+        VerifyHostHeader $verifyHostHeader,
         PermissionsCheck $databasePermissionsCheck
     ) {
         $this->lateBootService = $lateBootService;
         $this->silentConfigurationUpgradeService = $silentConfigurationUpgradeService;
+        $this->silentTemplateFileUpgradeService = $silentTemplateFileUpgradeService;
         $this->configurationManager = $configurationManager;
         $this->siteConfiguration = $siteConfiguration;
         $this->registry = $registry;
         $this->packageManager = $packageManager;
+        $this->verifyHostHeader = $verifyHostHeader;
         $this->databasePermissionsCheck = $databasePermissionsCheck;
     }
 
@@ -138,12 +157,17 @@ class InstallerController
         }
         $view = $this->initializeStandaloneView('Installer/Init.html');
         $view->assign('bust', $bust);
+        $view->assign('packageResourcePaths', [
+            'backend' => PathUtility::getPublicResourceWebPath('EXT:backend/Resources/Public/'),
+            'core' => PathUtility::getPublicResourceWebPath('EXT:core/Resources/Public/'),
+            'install' => PathUtility::getPublicResourceWebPath('EXT:install/Resources/Public/'),
+        ]);
         return new HtmlResponse(
             $view->render(),
             200,
             [
-                'Cache-Control' => 'no-cache, must-revalidate',
-                'Pragma' => 'no-cache'
+                'Cache-Control' => 'no-cache, no-store',
+                'Pragma' => 'no-cache',
             ]
         );
     }
@@ -231,19 +255,8 @@ class InstallerController
 
         if (@is_dir(Environment::getLegacyConfigPath())) {
             $this->configurationManager->createLocalConfigurationFromFactoryConfiguration();
-
             // Create a PackageStates.php with all packages activated marked as "part of factory default"
-            if (!file_exists(Environment::getLegacyConfigPath() . '/PackageStates.php')) {
-                $packages = $this->packageManager->getAvailablePackages();
-                foreach ($packages as $package) {
-                    if ($package instanceof PackageInterface
-                        && $package->isPartOfFactoryDefault()
-                    ) {
-                        $this->packageManager->activatePackage($package->getPackageKey());
-                    }
-                }
-                $this->packageManager->forceSortAndSavePackageStates();
-            }
+            $this->packageManager->recreatePackageStatesFileIfMissing(true);
             $extensionConfiguration = new ExtensionConfiguration();
             $extensionConfiguration->synchronizeExtConfTemplateWithLocalConfigurationOfAllExtensions();
 
@@ -260,23 +273,31 @@ class InstallerController
     /**
      * Check if trusted hosts pattern needs to be adjusted
      *
+     * @param ServerRequestInterface $request
      * @return ResponseInterface
      */
-    public function checkTrustedHostsPatternAction(): ResponseInterface
+    public function checkTrustedHostsPatternAction(ServerRequestInterface $request): ResponseInterface
     {
+        $serverParams = $request->getServerParams();
+        $host = $serverParams['HTTP_HOST'] ?? '';
+
         return new JsonResponse([
-            'success' => GeneralUtility::hostHeaderValueMatchesTrustedHostsPattern($_SERVER['HTTP_HOST']),
+            'success' => $this->verifyHostHeader->isAllowedHostHeaderValue($host, $serverParams),
         ]);
     }
 
     /**
      * Adjust trusted hosts pattern to '.*' if it does not match yet
      *
+     * @param ServerRequestInterface $request
      * @return ResponseInterface
      */
-    public function executeAdjustTrustedHostsPatternAction(): ResponseInterface
+    public function executeAdjustTrustedHostsPatternAction(ServerRequestInterface $request): ResponseInterface
     {
-        if (!GeneralUtility::hostHeaderValueMatchesTrustedHostsPattern($_SERVER['HTTP_HOST'])) {
+        $serverParams = $request->getServerParams();
+        $host = $serverParams['HTTP_HOST'] ?? '';
+
+        if (!$this->verifyHostHeader->isAllowedHostHeaderValue($host, $serverParams)) {
             $this->configurationManager->setLocalConfigurationValueByPath('SYS/trustedHostsPattern', '.*');
         }
         return new JsonResponse([
@@ -303,6 +324,24 @@ class InstallerController
     }
 
     /**
+     * Execute silent template files update. May be called multiple times until success = true is returned.
+     *
+     * @return ResponseInterface success = true if no change has been done
+     */
+    public function executeSilentTemplateFileUpdateAction(): ResponseInterface
+    {
+        $success = true;
+        try {
+            $this->silentTemplateFileUpgradeService->execute();
+        } catch (TemplateFileChangedException $e) {
+            $success = false;
+        }
+        return new JsonResponse([
+            'success' => $success,
+        ]);
+    }
+
+    /**
      * Check if database connect step needs to be shown
      *
      * @return ResponseInterface
@@ -310,7 +349,7 @@ class InstallerController
     public function checkDatabaseConnectAction(): ResponseInterface
     {
         return new JsonResponse([
-            'success' => $this->isDatabaseConnectSuccessful() && $this->isDatabaseConfigurationComplete(),
+            'success' => $this->isDatabaseConfigurationComplete() && $this->isDatabaseConnectSuccessful(),
         ]);
     }
 
@@ -351,8 +390,8 @@ class InstallerController
                     'socket' => $this->getDatabaseConfiguredMysqliSocket(),
                 ]
             );
-            if ($GLOBALS['TYPO3_CONF_VARS']['DB']['Connections'][ConnectionPool::DEFAULT_CONNECTION_NAME]['driver'] === 'mysqli'
-                && $GLOBALS['TYPO3_CONF_VARS']['DB']['Connections'][ConnectionPool::DEFAULT_CONNECTION_NAME]['host'] === 'localhost') {
+            if (($GLOBALS['TYPO3_CONF_VARS']['DB']['Connections'][ConnectionPool::DEFAULT_CONNECTION_NAME]['driver'] ?? '') === 'mysqli'
+                && ($GLOBALS['TYPO3_CONF_VARS']['DB']['Connections'][ConnectionPool::DEFAULT_CONNECTION_NAME]['host'] ?? '') === 'localhost') {
                 $activeAvailableOption = 'mysqliSocketManualConfiguration';
             }
         }
@@ -566,8 +605,11 @@ class InstallerController
                     // utf-8 as default for non mysql
                     $connectionParams['charset'] = 'utf-8';
                 }
-                DriverManager::getConnection($connectionParams)->ping();
-                $success = true;
+                $connection = DriverManager::getConnection($connectionParams);
+                if ($connection->getWrappedConnection() !== null) {
+                    $connection->executeQuery($connection->getDatabasePlatform()->getDummySelectSQL());
+                    $success = true;
+                }
             } catch (DBALException $e) {
                 $messages[] = new FlashMessage(
                     'Connecting to the database with given settings failed: ' . $e->getMessage(),
@@ -599,13 +641,16 @@ class InstallerController
     public function checkDatabaseSelectAction(): ResponseInterface
     {
         $success = false;
-        if ((string)$GLOBALS['TYPO3_CONF_VARS']['DB']['Connections'][ConnectionPool::DEFAULT_CONNECTION_NAME]['dbname'] !== ''
-            || (string)$GLOBALS['TYPO3_CONF_VARS']['DB']['Connections'][ConnectionPool::DEFAULT_CONNECTION_NAME]['path'] !== ''
+        if ((string)($GLOBALS['TYPO3_CONF_VARS']['DB']['Connections'][ConnectionPool::DEFAULT_CONNECTION_NAME]['dbname'] ?? '') !== ''
+            || (string)($GLOBALS['TYPO3_CONF_VARS']['DB']['Connections'][ConnectionPool::DEFAULT_CONNECTION_NAME]['path'] ?? '') !== ''
         ) {
             try {
-                $success = GeneralUtility::makeInstance(ConnectionPool::class)
-                    ->getConnectionByName(ConnectionPool::DEFAULT_CONNECTION_NAME)
-                    ->ping();
+                $connection = GeneralUtility::makeInstance(ConnectionPool::class)
+                    ->getConnectionByName(ConnectionPool::DEFAULT_CONNECTION_NAME);
+                if ($connection->getWrappedConnection() !== null) {
+                    $connection->executeQuery($connection->getDatabasePlatform()->getDummySelectSQL());
+                    $success = true;
+                }
             } catch (DBALException $e) {
             }
         }
@@ -697,7 +742,7 @@ class InstallerController
                 $connection = GeneralUtility::makeInstance(ConnectionPool::class)
                     ->getConnectionByName(ConnectionPool::DEFAULT_CONNECTION_NAME);
                 $connection
-                    ->getSchemaManager()
+                    ->createSchemaManager()
                     ->dropDatabase($connection->quoteIdentifier($databaseName));
             }
 
@@ -831,7 +876,7 @@ class InstallerController
     {
         $existingTables = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getConnectionByName(ConnectionPool::DEFAULT_CONNECTION_NAME)
-            ->getSchemaManager()
+            ->createSchemaManager()
             ->listTableNames();
         return new JsonResponse([
             'success' => !empty($existingTables),
@@ -913,7 +958,7 @@ class InstallerController
             'email' => GeneralUtility::validEmail($email) ? $email : '',
             'admin' => 1,
             'tstamp' => $GLOBALS['EXEC_TIME'],
-            'crdate' => $GLOBALS['EXEC_TIME']
+            'crdate' => $GLOBALS['EXEC_TIME'],
         ];
         $databaseConnection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('be_users');
         try {
@@ -934,7 +979,7 @@ class InstallerController
         // Set password as install tool password, add admin user to system maintainers
         $this->configurationManager->setLocalConfigurationValuesByPathValuePairs([
             'BE/installToolPassword' => $this->getHashedPassword($password),
-            'SYS/systemMaintainers' => [$adminUserUid]
+            'SYS/systemMaintainers' => [$adminUserUid],
         ]);
         return new JsonResponse([
             'success' => true,
@@ -974,23 +1019,29 @@ class InstallerController
         $configurationValues = $featureManager->getBestMatchingConfigurationForAllFeatures();
         $connectionPool = GeneralUtility::makeInstance(ConnectionPool::class);
 
+        $container = $this->lateBootService->loadExtLocalconfDatabaseAndExtTables();
+        // Use the container here instead of makeInstance() to use the factory of the container for building the UriBuilder
+        $uriBuilder = $container->get(UriBuilder::class);
+        $nextStepUrl = $uriBuilder->buildUriFromRoute('login');
         // Let the admin user redirect to the distributions page on first login
         switch ($request->getParsedBody()['install']['values']['sitesetup']) {
-            // Update the admin backend user to show the distribution management on login
+            // Update the URL to redirect after login to the extension manager distributions list
             case 'loaddistribution':
-                $adminUserFirstLogin = [
-                    'startModuleOnFirstLogin' => 'tools_ExtensionmanagerExtensionmanager->tx_extensionmanager_tools_extensionmanagerextensionmanager%5Baction%5D=distributions&tx_extensionmanager_tools_extensionmanagerextensionmanager%5Bcontroller%5D=List',
-                    'ucSetByInstallTool' => '1',
-                ];
-                $connectionPool->getConnectionForTable('be_users')->update(
-                    'be_users',
-                    ['uc' => serialize($adminUserFirstLogin)],
-                    ['admin' => 1],
-                    ['uc' => Connection::PARAM_LOB]
+                $nextStepUrl = $uriBuilder->buildUriWithRedirect(
+                    'login',
+                    [],
+                    RouteRedirect::create(
+                        'tools_ExtensionmanagerExtensionmanager',
+                        [
+                            'tx_extensionmanager_tools_extensionmanagerextensionmanager' => [
+                                'action' => 'distributions',
+                            ],
+                        ]
+                    )
                 );
                 break;
 
-            // Create a page with UID 1 and PID1 and fluid_styled_content for page TS config, respect ownership
+                // Create a page with UID 1 and PID1 and fluid_styled_content for page TS config, respect ownership
             case 'createsite':
                 $databaseConnectionForPages = $connectionPool->getConnectionForTable('pages');
                 $databaseConnectionForPages->insert(
@@ -1008,7 +1059,7 @@ class InstallerController
                         'perms_groupid' => 1,
                         'perms_user' => 31,
                         'perms_group' => 31,
-                        'perms_everybody' => 1
+                        'perms_everybody' => 1,
                     ]
                 );
                 $pageUid = $databaseConnectionForPages->lastInsertId('pages');
@@ -1022,7 +1073,6 @@ class InstallerController
                         'cruser_id' => 1,
                         'tstamp' => time(),
                         'title' => 'Main TypoScript Rendering',
-                        'sitetitle' => $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'],
                         'root' => 1,
                         'clear' => 1,
                         'include_static_file' => 'EXT:fluid_styled_content/Configuration/TypoScript/,EXT:fluid_styled_content/Configuration/TypoScript/Styling/',
@@ -1048,7 +1098,7 @@ page.100 {
 ',
                         'description' => 'This is an Empty Site Package TypoScript template.
 
-For each website you need a TypoScript template on the main page of your website (on the top level). For better maintenance all TypoScript should be extracted into external files via @import \'EXT:site_myproject/Configuration/TypoScript/setup.typoscript\''
+For each website you need a TypoScript template on the main page of your website (on the top level). For better maintenance all TypoScript should be extracted into external files via @import \'EXT:site_myproject/Configuration/TypoScript/setup.typoscript\'',
                     ]
                 );
 
@@ -1057,10 +1107,9 @@ For each website you need a TypoScript template on the main page of your website
         }
 
         // Mark upgrade wizards as done
-        $this->lateBootService->loadExtLocalconfDatabaseAndExtTables();
         if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['ext/install']['update'])) {
             foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['ext/install']['update'] as $updateClassName) {
-                if (!in_array(RepeatableInterface::class, class_implements($updateClassName), true)) {
+                if (!in_array(RepeatableInterface::class, class_implements($updateClassName) ?: [], true)) {
                     $this->registry->set('installUpdate', $updateClassName, 1);
                 }
             }
@@ -1076,7 +1125,7 @@ For each website you need a TypoScript template on the main page of your website
 
         return new JsonResponse([
             'success' => true,
-            'redirect' => GeneralUtility::getIndpEnv('TYPO3_SITE_URL') . TYPO3_mainDir . 'index.php',
+            'redirect' => (string)$nextStepUrl,
         ]);
     }
 
@@ -1106,13 +1155,15 @@ For each website you need a TypoScript template on the main page of your website
     protected function isDatabaseConnectSuccessful(): bool
     {
         try {
-            GeneralUtility::makeInstance(ConnectionPool::class)
-                ->getConnectionByName(ConnectionPool::DEFAULT_CONNECTION_NAME)
-                ->ping();
+            $connection = GeneralUtility::makeInstance(ConnectionPool::class)
+                ->getConnectionByName(ConnectionPool::DEFAULT_CONNECTION_NAME);
+            if ($connection->getWrappedConnection() !== null) {
+                $connection->executeQuery($connection->getDatabasePlatform()->getDummySelectSQL());
+                return true;
+            }
         } catch (DBALException $e) {
-            return false;
         }
-        return true;
+        return false;
     }
 
     /**
@@ -1197,8 +1248,11 @@ For each website you need a TypoScript template on the main page of your website
             $connectionParams['wrapperClass'] = Connection::class;
             $connectionParams['charset'] = 'utf-8';
             try {
-                DriverManager::getConnection($connectionParams)->ping();
-                return $envCredentials;
+                $connection = DriverManager::getConnection($connectionParams);
+                if ($connection->getWrappedConnection() !== null) {
+                    $connection->executeQuery($connection->getDatabasePlatform()->getDummySelectSQL());
+                    return $envCredentials;
+                }
             } catch (DBALException $e) {
                 return [];
             }
@@ -1221,6 +1275,7 @@ For each website you need a TypoScript template on the main page of your website
         // an invalid database name would lead to exceptions which would prevent
         // changing the currently configured database.
         $connection = DriverManager::getConnection($connectionParams);
+        // @todo: migrate to createSchemaManager() with Doctrine DBAL 3.2 requirement in TYPO3 v12.0
         $databaseArray = $connection->getSchemaManager()->listDatabases();
         $connection->close();
 
@@ -1239,17 +1294,18 @@ For each website you need a TypoScript template on the main page of your website
                 $connectionParams['dbname'] = $databaseName;
                 $connection = DriverManager::getConnection($connectionParams);
 
+                // @todo: migrate to createSchemaManager() with Doctrine DBAL 3.2 requirement in TYPO3 v12.0
                 $databases[] = [
                     'name' => $databaseName,
                     'tables' => count($connection->getSchemaManager()->listTableNames()),
-                    'readonly' => false
+                    'readonly' => false,
                 ];
                 $connection->close();
             } catch (ConnectionException $exception) {
                 $databases[] = [
                     'name' => $databaseName,
                     'tables' => 0,
-                    'readonly' => true
+                    'readonly' => true,
                 ];
                 // we ignore a connection exception here.
                 // if this happens here, the show tables was successful
@@ -1316,7 +1372,7 @@ For each website you need a TypoScript template on the main page of your website
             $connection = GeneralUtility::makeInstance(ConnectionPool::class)
                 ->getConnectionByName(ConnectionPool::DEFAULT_CONNECTION_NAME);
 
-            if (!empty($connection->getSchemaManager()->listTableNames())) {
+            if (!empty($connection->createSchemaManager()->listTableNames())) {
                 $result = new FlashMessage(
                     sprintf('Cannot use database "%s"', $dbName)
                         . ', because it already contains tables. Please select a different database or choose to create one!',

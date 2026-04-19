@@ -88,7 +88,7 @@ class ConstantConfigurationParser
             // Sort configurations of each subcategory
             foreach ($hierarchicConfiguration as &$catConfigurationArray) {
                 foreach ($catConfigurationArray as &$subcatConfigurationArray) {
-                    uasort($subcatConfigurationArray, function ($a, $b) {
+                    uasort($subcatConfigurationArray, static function ($a, $b) {
                         return strnatcmp($a['subcat'], $b['subcat']);
                     });
                 }
@@ -110,9 +110,9 @@ class ConstantConfigurationParser
     protected function buildConfigurationArray(array $configurationOption): array
     {
         $hierarchicConfiguration = [];
-        if (GeneralUtility::isFirstPartOfStr($configurationOption['type'], 'user')) {
+        if (str_starts_with((string)$configurationOption['type'], 'user')) {
             $configurationOption = $this->extractInformationForConfigFieldsOfTypeUser($configurationOption);
-        } elseif (GeneralUtility::isFirstPartOfStr($configurationOption['type'], 'options')) {
+        } elseif (str_starts_with((string)$configurationOption['type'], 'options')) {
             $configurationOption = $this->extractInformationForConfigFieldsOfTypeOptions($configurationOption);
         }
         $languageService = $this->getLanguageService();
@@ -123,7 +123,7 @@ class ConstantConfigurationParser
             }
         }
         $configurationOption['labels'] = GeneralUtility::trimExplode(':', $configurationOption['label'], false, 2);
-        $configurationOption['subcat_name'] = $configurationOption['subcat_name'] ?: '__default';
+        $configurationOption['subcat_name'] = ($configurationOption['subcat_name'] ?? false) ?: '__default';
         $hierarchicConfiguration[$configurationOption['cat']][$configurationOption['subcat_name']][$configurationOption['name']] = $configurationOption;
         return $hierarchicConfiguration;
     }
@@ -239,7 +239,7 @@ class ConstantConfigurationParser
                     continue;
                 }
                 foreach (explode(';', $line) as $par) {
-                    if (strpos($par, '=') !== false) {
+                    if (str_contains($par, '=')) {
                         $keyValPair = explode('=', $par, 2);
                         switch (strtolower(trim($keyValPair[0]))) {
                             case 'type':
@@ -260,7 +260,7 @@ class ConstantConfigurationParser
                                 if ($catSplit[1] && isset($this->subCategories[$catSplit[1]])) {
                                     $editableComments[$const]['subcat_name'] = $catSplit[1];
                                     $orderIdentifier = isset($catSplit[2]) ? trim($catSplit[2]) : $counter;
-                                    $editableComments[$const]['subcat'] = $this->subCategories[$catSplit[1]][1]
+                                    $editableComments[$const]['subcat'] = ($this->subCategories[$catSplit[1]][1] ?? '')
                                                                           . '/' . $catSplit[1] . '/' . $orderIdentifier . 'z';
                                 } elseif (isset($catSplit[2])) {
                                     $editableComments[$const]['subcat'] = 'x/' . trim($catSplit[2]) . 'z';
@@ -296,6 +296,8 @@ class ConstantConfigurationParser
                 $editableComments[$const]['name'] = $const;
                 $editableComments[$const]['value'] = trim($value);
                 $editableComments[$const]['default_value'] = trim((string)($default[$const] ?? ''));
+                // If type was not provided, initialize with default value "string".
+                $editableComments[$const]['type'] ??= 'string';
             }
         }
         return $editableComments;

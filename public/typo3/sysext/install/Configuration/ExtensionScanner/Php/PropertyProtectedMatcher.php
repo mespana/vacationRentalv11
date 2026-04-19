@@ -717,33 +717,33 @@ return [
     ],
     'TYPO3\CMS\Setup\Controller\SetupModuleController->OLD_BE_USER' => [
         'restFiles' => [
-            'Deprecation-85196-ProtectSetupModuleController.rst'
+            'Deprecation-85196-ProtectSetupModuleController.rst',
         ],
     ],
     'TYPO3\CMS\Setup\Controller\SetupModuleController->MOD_MENU' => [
         'restFiles' => [
-            'Deprecation-85196-ProtectSetupModuleController.rst'
+            'Deprecation-85196-ProtectSetupModuleController.rst',
         ],
     ],
     'TYPO3\CMS\Setup\Controller\SetupModuleController->MOD_SETTINGS' => [
         'restFiles' => [
-            'Deprecation-85196-ProtectSetupModuleController.rst'
+            'Deprecation-85196-ProtectSetupModuleController.rst',
         ],
     ],
     'TYPO3\CMS\Setup\Controller\SetupModuleController->overrideConf' => [
         'restFiles' => [
-            'Deprecation-85196-ProtectSetupModuleController.rst'
+            'Deprecation-85196-ProtectSetupModuleController.rst',
         ],
     ],
     'TYPO3\CMS\Setup\Controller\SetupModuleController->languageUpdate' => [
         'restFiles' => [
-            'Deprecation-85196-ProtectSetupModuleController.rst'
+            'Deprecation-85196-ProtectSetupModuleController.rst',
         ],
     ],
     'TYPO3\CMS\Scheduler\Controller\SchedulerModuleController->CMD' => [
         'restFiles' => [
             'Deprecation-84387-DeprecatedMethodAndPropertyInSchedulerModuleController.rst',
-            'Breaking-87193-DeprecatedFunctionalityRemoved.rst'
+            'Breaking-87193-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Backend\Template\DocumentTemplate->hasDocheader' => [
@@ -1254,19 +1254,86 @@ return [
             'Breaking-87511-RemoveViewFormatToObjectNameMapProperty.rst',
         ],
     ],
-    'TYPO3\CMS\Extbase\Mvc\Web\Response->environmentService' => [
-        'restFiles' => [
-            'Deprecation-89468-DeprecateInjectionOfEnvironmentServiceInWebRequest.rst',
-        ],
-    ],
     'TYPO3\CMS\Core\Localization\LanguageService->LL_files_cache' => [
         'restFiles' => [
             'Deprecation-90964-LanguageServiceFunctionalityAndInternalProperties.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
         ],
     ],
     'TYPO3\CMS\Core\Localization\LanguageService->LL_labels_cache' => [
         'restFiles' => [
             'Deprecation-90964-LanguageServiceFunctionalityAndInternalProperties.rst',
+            'Breaking-91473-DeprecatedFunctionalityRemoved.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\ReferenceIndex->temp_flexRelations' => [
+        'restFiles' => [
+            'Breaking-93029-DroppedDeletedFieldFromSys_refindex.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\ReferenceIndex->hashVersion' => [
+        'restFiles' => [
+            'Breaking-93029-DroppedDeletedFieldFromSys_refindex.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->firstTable' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->secondTable' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->MM_is_foreign' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->MM_oppositeField' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->MM_oppositeTable' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->MM_oppositeFieldConf' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->MM_isMultiTableRelationship' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->currentTable' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->MM_match_fields' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->MM_hasUidField' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->MM_insert_fields' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
+        ],
+    ],
+    'TYPO3\CMS\Core\Database\RelationHandler->MM_table_where' => [
+        'restFiles' => [
+            'Breaking-93080-RelationHandlerInternalsProtected.rst',
         ],
     ],
 ];

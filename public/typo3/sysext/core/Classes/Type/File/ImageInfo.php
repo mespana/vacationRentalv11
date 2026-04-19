@@ -17,6 +17,7 @@ namespace TYPO3\CMS\Core\Type\File;
 
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
+use TYPO3\CMS\Core\Imaging\Exception\UnsupportedFileException;
 use TYPO3\CMS\Core\Imaging\GraphicalFunctions;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
@@ -28,7 +29,7 @@ class ImageInfo extends FileInfo implements LoggerAwareInterface
     use LoggerAwareTrait;
 
     /**
-     * @var array
+     * @var array|false|null
      */
     protected $imageSizes;
 
@@ -40,7 +41,7 @@ class ImageInfo extends FileInfo implements LoggerAwareInterface
     public function getWidth()
     {
         $imageSizes = $this->getImageSizes();
-        return $imageSizes[0];
+        return (int)$imageSizes[0];
     }
 
     /**
@@ -51,7 +52,7 @@ class ImageInfo extends FileInfo implements LoggerAwareInterface
     public function getHeight()
     {
         $imageSizes = $this->getImageSizes();
-        return $imageSizes[1];
+        return (int)$imageSizes[1];
     }
 
     /**
@@ -96,17 +97,30 @@ class ImageInfo extends FileInfo implements LoggerAwareInterface
             }
             // Fallback to IM/GM identify
             if ($this->imageSizes === false) {
-                $graphicalFunctions = GeneralUtility::makeInstance(GraphicalFunctions::class);
-                $this->imageSizes = $graphicalFunctions->imageMagickIdentify($this->getPathname());
+                $this->imageSizes = $this->getImageSizesFromImageMagick();
             }
 
             // In case the image size could not be retrieved, log the incident as a warning.
             if (empty($this->imageSizes)) {
-                $this->logger->warning('I could not retrieve the image size for file ' . $this->getPathname());
+                $this->logger->warning('I could not retrieve the image size for file {file}', ['file' => $this->getPathname()]);
                 $this->imageSizes = [0, 0];
             }
         }
         return $this->imageSizes;
+    }
+
+    protected function getImageSizesFromImageMagick(): ?array
+    {
+        try {
+            $graphicalFunctions = GeneralUtility::makeInstance(GraphicalFunctions::class);
+            return $graphicalFunctions->imageMagickIdentify($this->getPathname());
+        } catch (UnsupportedFileException $e) {
+            $this->logger->error(
+                'Error resolving image sizes with ImageMagick: ' . $this->getPathname(),
+                ['exception' => $e]
+            );
+            return null;
+        }
     }
 
     /**
@@ -117,8 +131,6 @@ class ImageInfo extends FileInfo implements LoggerAwareInterface
      */
     protected function extractSvgImageSizes()
     {
-        $imagesSizes = [];
-
         $fileContent = file_get_contents($this->getPathname());
         if ($fileContent === false) {
             return false;

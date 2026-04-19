@@ -1,5 +1,5 @@
 
-.. include:: ../Includes.txt
+.. include:: /Includes.rst.txt
 
 ===================
 Documenting Changes
@@ -57,9 +57,8 @@ New changelog files should usually be added to the :file:`typo3/sysext/core/Docu
 version is to be released, all files in this directory will be moved to a directory that is named after the release number.
 This way it can be easily seen which change has been introduced in which released TYPO3 version.
 
-In rare cases, patches worth a changelog file need to be backported to stable
-LTS and / or old stable LTS versions. Those should be put into a different
-directory, depending on target LTS versions. We'll explain this by example:
+In rare cases, patches worth a changelog file need to be backported to stable LTS and / or old stable LTS versions. Those
+should be put into a different directory, depending on target LTS versions. We'll explain this by example:
 
 Suppose Core is currently developing v12, a first 12.0 has been released, so
 the Git branch `main` will become version 12.1.0 with the
@@ -97,6 +96,14 @@ Example scenarios:
     The `10.4 branch backport contains only the
     :file:`typo3/sysext/core/Documentation/Changelog/10.4.x`, the `11.5.x`
     directory does not exist in the version 10 branch.
+
+The main goal of this approach is to have a consistent state of changelog file across branches.
+Changelog files are added to the oldest release branch where a change has been backported to, thus basically
+the first TYPO3 version where a change is visible. Changelog files from older releases are never deleted in younger branches.
+They are still rendered in the install tool
+"View Upgrade Documentation" and are connected to the "Extension scanner". In our example above, the `master`branch contains
+all changelog files for TYPO3 v9, v8 and v7, the branch `TYPO3_8-7` contains all files for TYPO3 v8 and v7, and the branch
+`TYPO3_7-6` contains all v7 files.
 
 The main goal of this approach is to have a consistent state of changelog file
 across branches. Changelog files are added to the oldest release branch where

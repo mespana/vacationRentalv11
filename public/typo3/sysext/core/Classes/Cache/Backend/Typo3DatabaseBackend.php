@@ -15,7 +15,6 @@
 
 namespace TYPO3\CMS\Core\Cache\Backend;
 
-use Doctrine\DBAL\FetchMode;
 use TYPO3\CMS\Core\Cache\Exception;
 use TYPO3\CMS\Core\Cache\Exception\InvalidDataException;
 use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
@@ -32,7 +31,7 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
     /**
      * @var int Timestamp of 2038-01-01)
      */
-    const FAKED_UNLIMITED_EXPIRE = 2145909600;
+    public const FAKED_UNLIMITED_EXPIRE = 2145909600;
     /**
      * @var string Name of the cache data table
      */
@@ -141,15 +140,15 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
             ->where(
                 $queryBuilder->expr()->eq(
                     'identifier',
-                    $queryBuilder->createNamedParameter($entryIdentifier, \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($entryIdentifier, Connection::PARAM_STR)
                 ),
                 $queryBuilder->expr()->gte(
                     'expires',
-                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], Connection::PARAM_INT)
                 )
             )
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
         $content = '';
         if (!empty($cacheRow)) {
             $content = $cacheRow['content'];
@@ -176,15 +175,15 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
             ->where(
                 $queryBuilder->expr()->eq(
                     'identifier',
-                    $queryBuilder->createNamedParameter($entryIdentifier, \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($entryIdentifier, Connection::PARAM_STR)
                 ),
                 $queryBuilder->expr()->gte(
                     'expires',
-                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], Connection::PARAM_INT)
                 )
             )
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
         return (bool)$count;
     }
 
@@ -231,16 +230,16 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
                 $queryBuilder->expr()->eq($this->cacheTable . '.identifier', $queryBuilder->quoteIdentifier($this->tagsTable . '.identifier')),
                 $queryBuilder->expr()->eq(
                     $this->tagsTable . '.tag',
-                    $queryBuilder->createNamedParameter($tag, \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($tag, Connection::PARAM_STR)
                 ),
                 $queryBuilder->expr()->gte(
                     $this->cacheTable . '.expires',
-                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], Connection::PARAM_INT)
                 )
             )
             ->groupBy($this->cacheTable . '.identifier')
-            ->execute();
-        $identifiers = $result->fetchAll(FetchMode::COLUMN, 0);
+            ->executeQuery();
+        $identifiers = $result->fetchFirstColumn();
         return array_combine($identifiers, $identifiers);
     }
 
@@ -272,19 +271,19 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
             return;
         }
 
-        /** @var Connection $connection */
         $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($this->cacheTable);
 
         // A large set of tags was detected. Process it in chunks to guard against exceeding
         // maximum SQL query limits.
         if (count($tags) > 100) {
-            array_walk(array_chunk($tags, 100), [$this, 'flushByTags']);
+            $chunks = array_chunk($tags, 100);
+            array_walk($chunks, [$this, 'flushByTags']);
             return;
         }
         // VERY simple quoting of tags is sufficient here for performance. Tags are already
         // validated to not contain any bad characters, e.g. they are automatically generated
         // inside this class and suffixed with a pure integer enforced by DB.
-        $quotedTagList = array_map(function ($value) {
+        $quotedTagList = array_map(static function ($value) {
             return '\'' . $value . '\'';
         }, $tags);
 
@@ -306,15 +305,15 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
                 ->where('tag IN (' . implode(',', $quotedTagList) . ')')
                 // group by is like DISTINCT and used here to suppress possible duplicate identifiers
                 ->groupBy('identifier')
-                ->execute();
-            $cacheEntryIdentifiers = $result->fetchAll(FetchMode::COLUMN, 0);
+                ->executeQuery();
+            $cacheEntryIdentifiers = $result->fetchFirstColumn();
             $quotedIdentifiers = $queryBuilder->createNamedParameter($cacheEntryIdentifiers, Connection::PARAM_STR_ARRAY);
             $queryBuilder->delete($this->cacheTable)
                 ->where($queryBuilder->expr()->in('identifier', $quotedIdentifiers))
-                ->execute();
+                ->executeStatement();
             $queryBuilder->delete($this->tagsTable)
                 ->where($queryBuilder->expr()->in('identifier', $quotedIdentifiers))
-                ->execute();
+                ->executeStatement();
         }
     }
 
@@ -331,7 +330,6 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
             return;
         }
 
-        /** @var Connection $connection */
         $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($this->cacheTable);
 
         $quotedTag = '\'' . $tag . '\'';
@@ -354,15 +352,15 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
                 ->where('tag = ' . $quotedTag)
                 // group by is like DISTINCT and used here to suppress possible duplicate identifiers
                 ->groupBy('identifier')
-                ->execute();
-            $cacheEntryIdentifiers = $result->fetchAll(FetchMode::COLUMN, 0);
+                ->executeQuery();
+            $cacheEntryIdentifiers = $result->fetchFirstColumn();
             $quotedIdentifiers = $queryBuilder->createNamedParameter($cacheEntryIdentifiers, Connection::PARAM_STR_ARRAY);
             $queryBuilder->delete($this->cacheTable)
                 ->where($queryBuilder->expr()->in('identifier', $quotedIdentifiers))
-                ->execute();
+                ->executeStatement();
             $queryBuilder->delete($this->tagsTable)
                 ->where($queryBuilder->expr()->in('identifier', $quotedIdentifiers))
-                ->execute();
+                ->executeStatement();
         }
     }
 
@@ -399,27 +397,27 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
                 ->from($this->cacheTable)
                 ->where($queryBuilder->expr()->lt(
                     'expires',
-                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], Connection::PARAM_INT)
                 ))
                 // group by is like DISTINCT and used here to suppress possible duplicate identifiers
                 ->groupBy('identifier')
-                ->execute();
+                ->executeQuery();
 
             // Get identifiers of expired cache entries
-            $cacheEntryIdentifiers = $result->fetchAll(FetchMode::COLUMN, 0);
+            $cacheEntryIdentifiers = $result->fetchFirstColumn();
             if (!empty($cacheEntryIdentifiers)) {
                 // Delete tag rows connected to expired cache entries
                 $quotedIdentifiers = $queryBuilder->createNamedParameter($cacheEntryIdentifiers, Connection::PARAM_STR_ARRAY);
                 $queryBuilder->delete($this->tagsTable)
                     ->where($queryBuilder->expr()->in('identifier', $quotedIdentifiers))
-                    ->execute();
+                    ->executeStatement();
             }
             $queryBuilder->delete($this->cacheTable)
                 ->where($queryBuilder->expr()->lt(
                     'expires',
-                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], Connection::PARAM_INT)
                 ))
-                ->execute();
+                ->executeStatement();
 
             // Find out which "orphaned" tags rows exists that have no cache row and delete those, too.
             $queryBuilder = $connection->createQueryBuilder();
@@ -433,14 +431,14 @@ class Typo3DatabaseBackend extends AbstractBackend implements TaggableBackendInt
                 )
                 ->where($queryBuilder->expr()->isNull('cache.identifier'))
                 ->groupBy('tags.identifier')
-                ->execute();
-            $tagsEntryIdentifiers = $result->fetchAll(FetchMode::COLUMN, 0);
+                ->executeQuery();
+            $tagsEntryIdentifiers = $result->fetchFirstColumn();
 
             if (!empty($tagsEntryIdentifiers)) {
                 $quotedIdentifiers = $queryBuilder->createNamedParameter($tagsEntryIdentifiers, Connection::PARAM_STR_ARRAY);
                 $queryBuilder->delete($this->tagsTable)
                     ->where($queryBuilder->expr()->in('identifier', $quotedIdentifiers))
-                    ->execute();
+                    ->executeStatement();
             }
         }
     }

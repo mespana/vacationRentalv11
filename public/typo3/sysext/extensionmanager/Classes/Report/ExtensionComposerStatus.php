@@ -20,8 +20,8 @@ namespace TYPO3\CMS\Extensionmanager\Report;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Core\Localization\LanguageService;
-use TYPO3\CMS\Core\Package\ComposerDeficitDetector;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Extensionmanager\Package\ComposerDeficitDetector;
 use TYPO3\CMS\Reports\RequestAwareStatusProviderInterface;
 use TYPO3\CMS\Reports\Status as ReportStatus;
 
@@ -42,13 +42,13 @@ class ExtensionComposerStatus implements RequestAwareStatusProviderInterface
      */
     protected $uriBuilder;
 
-    public function __construct(ComposerDeficitDetector $composerDeficitDetector = null, UriBuilder $uriBuilder = null)
+    public function __construct(ComposerDeficitDetector $composerDeficitDetector, UriBuilder $uriBuilder)
     {
-        $this->composerDeficitDetector = $composerDeficitDetector ?? GeneralUtility::makeInstance(ComposerDeficitDetector::class);
-        $this->uriBuilder = $uriBuilder ?? GeneralUtility::makeInstance(UriBuilder::class);
+        $this->composerDeficitDetector = $composerDeficitDetector;
+        $this->uriBuilder = $uriBuilder;
     }
 
-    public function getStatus(ServerRequestInterface $request = null): array
+    public function getStatus(?ServerRequestInterface $request = null): array
     {
         $status = [];
         $extensionsWithComposerDeficit = $this->composerDeficitDetector->getExtensionsWithComposerDeficit();
@@ -57,14 +57,14 @@ class ExtensionComposerStatus implements RequestAwareStatusProviderInterface
         $labelPrefix = 'report.status.composerManifest.';
         $deficits = [
             ComposerDeficitDetector::EXTENSION_COMPOSER_MANIFEST_MISSING => 'composerJsonMissing',
-            ComposerDeficitDetector::EXTENSION_KEY_MISSING => 'extensionKeyMissing'
+            ComposerDeficitDetector::EXTENSION_KEY_MISSING => 'extensionKeyMissing',
         ];
 
         $queryParameters = [
             'tx_extensionmanager_tools_extensionmanagerextensionmanager' => [
                 'action' => 'list',
                 'controller' => 'ExtensionComposerStatus',
-            ]
+            ],
         ];
 
         if ($request !== null) {
@@ -75,27 +75,27 @@ class ExtensionComposerStatus implements RequestAwareStatusProviderInterface
         $dispatchAction = 'TYPO3.ModuleMenu.showModule';
         $dispatchArgs = [
             'tools_ExtensionmanagerExtensionmanager',
-            '&' . http_build_query($queryParameters)
+            '&' . http_build_query($queryParameters),
         ];
 
         foreach ($deficits as $key => $deficit) {
             $message = '';
-            $extensionsToReport = count(array_filter($extensionsWithComposerDeficit, static function ($extensionDeficit) use ($key) {
-                return $extensionDeficit === $key;
+            $extensionsToReport = count(array_filter($extensionsWithComposerDeficit, static function ($extensionInformation) use ($key) {
+                return $extensionInformation['deficit'] === $key;
             }));
 
             if ($extensionsToReport) {
-                $linkTitle = $languageService->getLL($labelPrefix . 'update');
-                $linkAttributes = GeneralUtility::implodeAttributes([
-                    'href' => '#',
-                    'title' => $linkTitle,
-                    'class' => 'text-decoration-underline',
+                $title = $languageService->getLL($labelPrefix . 'update');
+                $attributes = GeneralUtility::implodeAttributes([
+                    'type' => 'button',
+                    'title' => $title,
+                    'class' => 'btn btn-link p-0 text-decoration-underline',
                     // relies on module 'TYPO3/CMS/Backend/ActionDispatcher'
                     'data-dispatch-action' => $dispatchAction,
                     'data-dispatch-args' => GeneralUtility::jsonEncodeForHtmlAttribute($dispatchArgs),
                 ], true);
                 $message = sprintf($languageService->getLL($labelPrefix . $deficit . '.message'), $extensionsToReport)
-                    . '<br /><a ' . $linkAttributes . '>' . htmlspecialchars($linkTitle) . '</a>';
+                    . '<br /><button ' . $attributes . '>' . htmlspecialchars($title) . '</button>';
             }
 
             $status[] = GeneralUtility::makeInstance(

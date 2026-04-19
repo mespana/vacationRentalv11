@@ -28,8 +28,8 @@ class SemaphoreLockStrategy implements LockingStrategyInterface
 {
     use BlockSerializationTrait;
 
-    const FILE_LOCK_FOLDER = 'lock/';
-    const DEFAULT_PRIORITY = 25;
+    public const FILE_LOCK_FOLDER = 'lock/';
+    public const DEFAULT_PRIORITY = 25;
 
     /**
      * @var int Identifier used for this lock
@@ -37,7 +37,7 @@ class SemaphoreLockStrategy implements LockingStrategyInterface
     protected $id;
 
     /**
-     * @var resource Semaphore Resource used for this lock
+     * @var resource|\SysvSemaphore|null Semaphore Resource used for this lock
      */
     protected $resource;
 
@@ -83,7 +83,7 @@ class SemaphoreLockStrategy implements LockingStrategyInterface
         $this->filePath = $path . 'sem_' . md5((string)$subject);
         touch($this->filePath);
         $this->id = ftok($this->filePath, 'A');
-        if ($this->id === false) {
+        if ($this->id === -1) {
             throw new LockCreateException('Cannot create key for semaphore using path ' . $this->filePath, 1396278734);
         }
     }
@@ -149,10 +149,11 @@ class SemaphoreLockStrategy implements LockingStrategyInterface
             return true;
         }
 
-        $this->resource = sem_get($this->id, 1);
-        if ($this->resource === false) {
+        $resource = sem_get($this->id, 1);
+        if ($resource === false) {
             throw new LockAcquireException('Unable to get semaphore with id ' . $this->id, 1313828196);
         }
+        $this->resource = $resource;
 
         $this->isAcquired = (bool)sem_acquire($this->resource);
         return $this->isAcquired;

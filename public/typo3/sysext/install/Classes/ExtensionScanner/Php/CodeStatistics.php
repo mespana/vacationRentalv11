@@ -29,9 +29,9 @@ use PhpParser\NodeVisitorAbstract;
 class CodeStatistics extends NodeVisitorAbstract
 {
     /**
-     * @var int True if a class statement has @extensionScannerIgnoreFile
+     * @var bool True if a class statement has @extensionScannerIgnoreFile
      */
-    protected $isCurrentFileIgnored = 0;
+    protected $isCurrentFileIgnored = false;
 
     /**
      * @var int Counts @extensionScannerIgnoreLine statements
@@ -65,7 +65,7 @@ class CodeStatistics extends NodeVisitorAbstract
                 $comments = $node->getAttribute('comments');
                 if (!empty($comments)) {
                     foreach ($comments as $comment) {
-                        if (strpos($comment->getText(), '@extensionScannerIgnoreFile') !== false) {
+                        if (str_contains($comment->getText(), '@extensionScannerIgnoreFile')) {
                             $this->isCurrentFileIgnored = true;
                             break;
                         }
@@ -77,7 +77,7 @@ class CodeStatistics extends NodeVisitorAbstract
             $comments = $node->getAttribute('comments');
             if (!empty($comments)) {
                 foreach ($comments as $comment) {
-                    if (strpos($comment->getText(), '@extensionScannerIgnoreLine') !== false) {
+                    if (str_contains($comment->getText(), '@extensionScannerIgnoreLine')) {
                         $this->numberOfIgnoreLines++;
                         break;
                     }
@@ -90,7 +90,7 @@ class CodeStatistics extends NodeVisitorAbstract
      * True if a @extensionScannerIgnoreFile has been found.
      * Called externally *after* traversing
      *
-     * @return int
+     * @return bool
      */
     public function isFileIgnored()
     {

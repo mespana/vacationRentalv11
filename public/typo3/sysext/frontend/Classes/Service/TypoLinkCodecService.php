@@ -37,7 +37,7 @@ class TypoLinkCodecService
     /**
      * Encode TypoLink parts to a single string
      *
-     * @param array $typoLinkParts Array with keys url and optionally any of target, class, title, additionalParams
+     * @param array{url?: string, target?: string, class?: string, title?: string, additionalParams?: string} $typoLinkParts
      * @return string Returns a correctly encoded TypoLink string
      */
     public function encode(array $typoLinkParts)
@@ -54,7 +54,7 @@ class TypoLinkCodecService
             // escape special character \ and "
             $value = str_replace(['\\', '"'], ['\\\\', '\\"'], $value);
             // enclose with quotes if a string contains the delimiter
-            if (strpos($value, static::$partDelimiter) !== false) {
+            if (str_contains($value, static::$partDelimiter)) {
                 $value = '"' . $value . '"';
             }
             // fill with - if another values has already been set
@@ -72,16 +72,16 @@ class TypoLinkCodecService
     /**
      * Decodes a TypoLink string into its parts
      *
-     * @param string $typoLink The properly encoded TypoLink string
-     * @return array Associative array of TypoLink parts with the keys url, target, class, title, additionalParams
+     * @param string|null $typoLink The properly encoded TypoLink string
+     * @return array{url: string, target: string, class: string, title: string, additionalParams: string}
      */
     public function decode($typoLink)
     {
-        $typoLink = trim($typoLink);
+        $typoLink = trim((string)$typoLink);
         if ($typoLink !== '') {
-            $parts = str_replace(['\\\\', '\\"'], ['\\', '"'], str_getcsv($typoLink, static::$partDelimiter));
+            $parts = str_replace(['\\\\', '\\"'], ['\\', '"'], str_getcsv($typoLink, static::$partDelimiter, '"', '\\'));
         } else {
-            $parts = '';
+            $parts = [];
         }
 
         // The order of the entries is crucial!!
@@ -90,7 +90,7 @@ class TypoLinkCodecService
             'target' => isset($parts[1]) && $parts[1] !== static::$emptyValueSymbol ? trim($parts[1]) : '',
             'class' => isset($parts[2]) && $parts[2] !== static::$emptyValueSymbol ? trim($parts[2]) : '',
             'title' => isset($parts[3]) && $parts[3] !== static::$emptyValueSymbol ? trim($parts[3]) : '',
-            'additionalParams' => isset($parts[4]) && $parts[4] !== static::$emptyValueSymbol ? trim($parts[4]) : ''
+            'additionalParams' => isset($parts[4]) && $parts[4] !== static::$emptyValueSymbol ? trim($parts[4]) : '',
         ];
 
         return $typoLinkParts;

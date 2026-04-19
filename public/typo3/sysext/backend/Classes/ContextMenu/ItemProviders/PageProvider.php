@@ -29,7 +29,6 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class PageProvider extends RecordProvider
 {
-
     /**
      * @var string
      */
@@ -42,58 +41,58 @@ class PageProvider extends RecordProvider
         'view' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.view',
             'iconIdentifier' => 'actions-view-page',
-            'callbackAction' => 'viewRecord'
+            'callbackAction' => 'viewRecord',
         ],
         'edit' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.edit',
             'iconIdentifier' => 'actions-page-open',
-            'callbackAction' => 'editRecord'
+            'callbackAction' => 'editRecord',
         ],
         'new' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.newSubpage',
             'iconIdentifier' => 'actions-page-new',
-            'callbackAction' => 'newRecord'
+            'callbackAction' => 'newRecord',
         ],
         'info' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.info',
             'iconIdentifier' => 'actions-document-info',
-            'callbackAction' => 'openInfoPopUp'
+            'callbackAction' => 'openInfoPopUp',
         ],
         'divider1' => [
-            'type' => 'divider'
+            'type' => 'divider',
         ],
         'copy' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.copy',
             'iconIdentifier' => 'actions-edit-copy',
-            'callbackAction' => 'copy'
+            'callbackAction' => 'copy',
         ],
         'copyRelease' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.copy',
             'iconIdentifier' => 'actions-edit-copy-release',
-            'callbackAction' => 'clipboardRelease'
+            'callbackAction' => 'clipboardRelease',
         ],
         'cut' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.cut',
             'iconIdentifier' => 'actions-edit-cut',
-            'callbackAction' => 'cut'
+            'callbackAction' => 'cut',
         ],
         'cutRelease' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.cutrelease',
             'iconIdentifier' => 'actions-edit-cut-release',
-            'callbackAction' => 'clipboardRelease'
+            'callbackAction' => 'clipboardRelease',
         ],
         'pasteAfter' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.pasteafter',
             'iconIdentifier' => 'actions-document-paste-after',
-            'callbackAction' => 'pasteAfter'
+            'callbackAction' => 'pasteAfter',
         ],
         'pasteInto' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.pasteinto',
             'iconIdentifier' => 'actions-document-paste-into',
-            'callbackAction' => 'pasteInto'
+            'callbackAction' => 'pasteInto',
         ],
         'divider2' => [
-            'type' => 'divider'
+            'type' => 'divider',
         ],
         'more' => [
             'type' => 'submenu',
@@ -139,7 +138,7 @@ class PageProvider extends RecordProvider
             ],
         ],
         'divider3' => [
-            'type' => 'divider'
+            'type' => 'divider',
         ],
         'enable' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:enable',
@@ -277,7 +276,7 @@ class PageProvider extends RecordProvider
      */
     protected function initPermissions()
     {
-        $this->pagePermissions = $this->backendUser->calcPerms($this->record);
+        $this->pagePermissions = new Permission($this->backendUser->calcPerms($this->record));
         $this->languageAccess = $this->hasLanguageAccess();
     }
 
@@ -292,8 +291,11 @@ class PageProvider extends RecordProvider
             return false;
         }
         if (isset($GLOBALS['TCA'][$this->table]['ctrl']['languageField'])
-            && !in_array($this->record[$GLOBALS['TCA'][$this->table]['ctrl']['languageField']], [0, -1])
+            && !in_array($this->record[$GLOBALS['TCA'][$this->table]['ctrl']['languageField']] ?? false, [0, -1])
         ) {
+            return false;
+        }
+        if (!$this->backendUser->check('tables_modify', $this->table)) {
             return false;
         }
         return $this->hasPagePermission(Permission::PAGE_NEW);
@@ -321,6 +323,9 @@ class PageProvider extends RecordProvider
         if (isset($GLOBALS['TCA'][$this->table]['ctrl']['adminOnly']) && $GLOBALS['TCA'][$this->table]['ctrl']['adminOnly']) {
             return false;
         }
+        if (!$this->backendUser->check('tables_modify', $this->table)) {
+            return false;
+        }
         return !$this->isRecordLocked() && $this->hasPagePermission(Permission::PAGE_EDIT);
     }
 
@@ -345,8 +350,11 @@ class PageProvider extends RecordProvider
             return false;
         }
         if (isset($GLOBALS['TCA'][$this->table]['ctrl']['languageField'])
-            && !in_array($this->record[$GLOBALS['TCA'][$this->table]['ctrl']['languageField']], [0, -1])
+            && !in_array($this->record[$GLOBALS['TCA'][$this->table]['ctrl']['languageField']] ?? false, [0, -1])
         ) {
+            return false;
+        }
+        if (!$this->backendUser->check('tables_modify', $this->table)) {
             return false;
         }
         return !$this->isWebMount()
@@ -365,8 +373,11 @@ class PageProvider extends RecordProvider
             return false;
         }
         if (isset($GLOBALS['TCA'][$this->table]['ctrl']['languageField'])
-            && !in_array($this->record[$GLOBALS['TCA'][$this->table]['ctrl']['languageField']], [0, -1])
+            && !in_array($this->record[$GLOBALS['TCA'][$this->table]['ctrl']['languageField']] ?? false, [0, -1])
         ) {
+            return false;
+        }
+        if (!$this->backendUser->check('tables_select', $this->table)) {
             return false;
         }
         return !$this->isRoot()
@@ -472,7 +483,7 @@ class PageProvider extends RecordProvider
     protected function canClearCache(): bool
     {
         return !$this->isRoot()
-            && ($this->backendUser->isAdmin() || $this->backendUser->getTSConfig()['options.']['clearCache.']['pages'] ?? false);
+            && ($this->backendUser->isAdmin() || ($this->backendUser->getTSConfig()['options.']['clearCache.']['pages'] ?? false));
     }
 
     /**
@@ -530,18 +541,24 @@ class PageProvider extends RecordProvider
         if ($itemName === 'pagesSort') {
             $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
             $attributes += [
-                'data-pages-sort-url' => (string)$uriBuilder->buildUriFromRoute('pages_sort', ['id' => $this->record['uid']]),
+                'data-pages-sort-url' => (string)$uriBuilder->buildUriFromRoute('pages_sort', ['id' => $this->record['uid'] ?? null]),
+            ];
+        }
+        if ($itemName === 'newWizard') {
+            $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
+            $attributes += [
+                'data-pages-new-wizard-url' => (string)$uriBuilder->buildUriFromRoute('db_new_pages', ['id' => $this->record['uid'] ?? 0]),
             ];
         }
         if ($itemName === 'pagesNewMultiple') {
             $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
             $attributes += [
-                'data-pages-new-multiple-url' => (string)$uriBuilder->buildUriFromRoute('pages_new', ['id' => $this->record['uid']]),
+                'data-pages-new-multiple-url' => (string)$uriBuilder->buildUriFromRoute('pages_new', ['id' => $this->record['uid'] ?? 0]),
             ];
         }
         if ($itemName === 'edit') {
             $attributes = [
-                'data-pages-language-uid' => $this->record['sys_language_uid']
+                'data-pages-language-uid' => $this->record['sys_language_uid'],
             ];
         }
         return $attributes;
@@ -596,6 +613,7 @@ class PageProvider extends RecordProvider
         if (!empty($GLOBALS['TCA'][$this->table]['columns'][$fieldName]['exclude'])
             && $this->record['doktype'] <= PageRepository::DOKTYPE_SPACER
             && $this->backendUser->check('non_exclude_fields', $this->table . ':' . $fieldName)
+            && $this->backendUser->check('tables_modify', $this->table)
         ) {
             return (int)$this->record[$fieldName] === $value;
         }
@@ -630,7 +648,7 @@ class PageProvider extends RecordProvider
         $excludeDoktypes = [
             PageRepository::DOKTYPE_RECYCLER,
             PageRepository::DOKTYPE_SYSFOLDER,
-            PageRepository::DOKTYPE_SPACER
+            PageRepository::DOKTYPE_SPACER,
         ];
 
         return in_array((int)($this->record['doktype'] ?? 0), $excludeDoktypes, true);

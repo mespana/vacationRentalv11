@@ -17,7 +17,6 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Routing\Aspect;
 
-use Doctrine\DBAL\Connection;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\ContextAwareInterface;
 use TYPO3\CMS\Core\Context\ContextAwareTrait;
@@ -27,7 +26,6 @@ use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\FrontendGroupRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\FrontendRestrictionContainer;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
-use TYPO3\CMS\Core\Routing\Legacy\PersistedAliasMapperLegacyTrait;
 use TYPO3\CMS\Core\Site\SiteAwareInterface;
 use TYPO3\CMS\Core\Site\SiteLanguageAwareInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -57,7 +55,6 @@ class PersistedAliasMapper implements PersistedMappableAspectInterface, StaticMa
     use SiteLanguageAccessorTrait;
     use SiteAccessorTrait;
     use ContextAwareTrait;
-    use PersistedAliasMapperLegacyTrait;
 
     /**
      * @var array
@@ -160,7 +157,7 @@ class PersistedAliasMapper implements PersistedMappableAspectInterface, StaticMa
     {
         $value = $this->routeValuePrefix . $this->purgeRouteValuePrefix($value);
         $result = $this->findByRouteFieldValue($value);
-        if ($result[$this->languageParentFieldName] ?? null > 0) {
+        if (($result[$this->languageParentFieldName] ?? null) > 0) {
             return (string)$result[$this->languageParentFieldName];
         }
         if (isset($result['uid'])) {
@@ -202,10 +199,10 @@ class PersistedAliasMapper implements PersistedMappableAspectInterface, StaticMa
             ->select(...$this->persistenceFieldNames)
             ->where($queryBuilder->expr()->eq(
                 'uid',
-                $queryBuilder->createNamedParameter($value, \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter($value, \TYPO3\CMS\Core\Database\Connection::PARAM_INT)
             ))
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
         return $result !== false ? $result : null;
     }
 
@@ -217,7 +214,7 @@ class PersistedAliasMapper implements PersistedMappableAspectInterface, StaticMa
         $constraints = [
             $queryBuilder->expr()->eq(
                 $this->routeFieldName,
-                $queryBuilder->createNamedParameter($value, \PDO::PARAM_STR)
+                $queryBuilder->createNamedParameter($value, \TYPO3\CMS\Core\Database\Connection::PARAM_STR)
             ),
         ];
 
@@ -226,15 +223,15 @@ class PersistedAliasMapper implements PersistedMappableAspectInterface, StaticMa
             $languageIds = $this->resolveAllRelevantLanguageIds();
             $constraints[] = $queryBuilder->expr()->in(
                 $this->languageFieldName,
-                $queryBuilder->createNamedParameter($languageIds, Connection::PARAM_INT_ARRAY)
+                $queryBuilder->createNamedParameter($languageIds, \TYPO3\CMS\Core\Database\Connection::PARAM_INT_ARRAY)
             );
         }
 
         $results = $queryBuilder
             ->select(...$this->persistenceFieldNames)
             ->where(...$constraints)
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
         // limit results to be contained in rootPageId of current Site
         // (which is defining the route configuration currently being processed)
         if ($this->slugUniqueInSite) {

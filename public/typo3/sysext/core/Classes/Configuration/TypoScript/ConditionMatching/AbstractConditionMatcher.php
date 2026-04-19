@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Core\Configuration\TypoScript\ConditionMatching;
 
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
 use Symfony\Component\ExpressionLanguage\SyntaxError;
@@ -22,6 +23,7 @@ use TYPO3\CMS\Core\Configuration\TypoScript\Exception\InvalidTypoScriptCondition
 use TYPO3\CMS\Core\Error\Exception;
 use TYPO3\CMS\Core\Exception\MissingTsfeException;
 use TYPO3\CMS\Core\ExpressionLanguage\Resolver;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -189,11 +191,14 @@ abstract class AbstractConditionMatcher implements LoggerAwareInterface, Conditi
      */
     protected function evaluateExpression(string $expression): bool
     {
+        // The TypoScript [ELSE] condition is not known by the Symfony Expression Language
+        // and must not be evaluated. If/else logic is handled in TypoScriptParser.
+        if (strtoupper($expression) === 'ELSE') {
+            return false;
+        }
+
         try {
-            $result = $this->expressionLanguageResolver->evaluate($expression);
-            if ($result !== null) {
-                return $result;
-            }
+            return $this->expressionLanguageResolver->evaluate($expression);
         } catch (MissingTsfeException $e) {
             // TSFE is not available in the current context (e.g. TSFE in BE context),
             // we set all conditions false for this case.
@@ -213,11 +218,12 @@ abstract class AbstractConditionMatcher implements LoggerAwareInterface, Conditi
             // 3) In BE silent catch this error and log it, but never break the backend.
             $this->logger->error($exception->getMessage(), [
                 'expression' => $expression,
-                'exception' => $exception
+                'exception' => $exception,
             ]);
-            if (TYPO3_MODE === 'FE'
+            if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+                && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
                 && $exception instanceof Exception
-                && strpos($exception->getMessage(), 'in_array() expects parameter 2 to be array') !== false
+                && str_contains($exception->getMessage(), 'in_array() expects parameter 2 to be array')
             ) {
                 throw new InvalidTypoScriptConditionException('Invalid expression in condition: [' . $expression . ']', 1536950931);
             }

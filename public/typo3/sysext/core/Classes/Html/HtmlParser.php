@@ -31,7 +31,7 @@ class HtmlParser
     protected $caseShift_cache = [];
 
     // Void elements that do not have closing tags, as defined by HTML5, except link element
-    const VOID_ELEMENTS = 'area|base|br|col|command|embed|hr|img|input|keygen|meta|param|source|track|wbr';
+    public const VOID_ELEMENTS = 'area|base|br|col|command|embed|hr|img|input|keygen|meta|param|source|track|wbr';
 
     /************************************
      *
@@ -53,7 +53,7 @@ class HtmlParser
     public function splitIntoBlock($tag, $content, $eliminateExtraEndTags = false)
     {
         $tags = array_unique(GeneralUtility::trimExplode(',', $tag, true));
-        array_walk($tags, function (&$tag) {
+        array_walk($tags, static function (&$tag) {
             $tag = preg_quote($tag, '/');
         });
         $regexStr = '/\\<\\/?(' . implode('|', $tags) . ')(\\s*\\>|\\s[^\\>]*\\>)/si';
@@ -163,7 +163,7 @@ class HtmlParser
     public function splitTags($tag, $content)
     {
         $tags = GeneralUtility::trimExplode(',', $tag, true);
-        array_walk($tags, function (&$tag) {
+        array_walk($tags, static function (&$tag) {
             $tag = preg_quote($tag, '/');
         });
         $regexStr = '/\\<(' . implode('|', $tags) . ')(\\s[^>]*)?\\/?>/si';
@@ -290,7 +290,7 @@ class HtmlParser
                         }
                     } else {
                         if ($namekey = preg_replace('/[^[:alnum:]_\\:\\-]/', '', $val) ?? '') {
-                            $name = strtolower($namekey);
+                            $name = strtolower((string)$namekey);
                             $attributesMeta[$name] = [];
                             $attributesMeta[$name]['origTag'] = $namekey;
                             $attributes[$name] = '';
@@ -454,7 +454,7 @@ class HtmlParser
                     $endTag = $firstChar === '/' ? 1 : 0;
                     $tagContent = substr($tok, $endTag, $tagEnd - $endTag);
                     $tagParts = preg_split('/\\s+/s', $tagContent, 2);
-                    $tagName = strtolower($tagParts[0]);
+                    $tagName = strtolower(rtrim($tagParts[0], '/'));
                     $emptyTag = 0;
                     if (isset($tags[$tagName])) {
                         // If there is processing to do for the tag:
@@ -492,7 +492,7 @@ class HtmlParser
                                 }
                                 // Fixed attrib values
                                 if (isset($tags[$tagName]['fixAttrib']) && is_array($tags[$tagName]['fixAttrib'])) {
-                                    $tagAttrib = $this->get_tag_attributes($tagParts[1]);
+                                    $tagAttrib = $this->get_tag_attributes($tagParts[1] ?? '');
                                     $tagParts[1] = '';
                                     foreach ($tags[$tagName]['fixAttrib'] as $attr => $params) {
                                         if (isset($params['set']) && $params['set'] !== '') {
@@ -504,20 +504,20 @@ class HtmlParser
                                         if (!empty($params['default']) && !isset($tagAttrib[0][$attr])) {
                                             $tagAttrib[0][$attr] = $params['default'];
                                         }
-                                        if ($params['always'] || isset($tagAttrib[0][$attr])) {
-                                            if ($params['trim']) {
+                                        if (($params['always'] ?? false) || isset($tagAttrib[0][$attr])) {
+                                            if ($params['trim'] ?? false) {
                                                 $tagAttrib[0][$attr] = trim($tagAttrib[0][$attr]);
                                             }
-                                            if ($params['intval']) {
+                                            if ($params['intval'] ?? false) {
                                                 $tagAttrib[0][$attr] = (int)$tagAttrib[0][$attr];
                                             }
-                                            if ($params['lower']) {
+                                            if ($params['lower'] ?? false) {
                                                 $tagAttrib[0][$attr] = strtolower($tagAttrib[0][$attr]);
                                             }
-                                            if ($params['upper']) {
+                                            if ($params['upper'] ?? false) {
                                                 $tagAttrib[0][$attr] = strtoupper($tagAttrib[0][$attr]);
                                             }
-                                            if ($params['range']) {
+                                            if ($params['range'] ?? false) {
                                                 if (isset($params['range'][1])) {
                                                     $tagAttrib[0][$attr] = MathUtility::forceIntegerInRange($tagAttrib[0][$attr], (int)$params['range'][0], (int)$params['range'][1]);
                                                 } else {
@@ -529,7 +529,7 @@ class HtmlParser
                                                 // Classes are case sensitive
                                                 if ($attr === 'class') {
                                                     $newClasses = [];
-                                                    $classes = GeneralUtility::trimExplode(' ', $tagAttrib[0][$attr], true);
+                                                    $classes = GeneralUtility::trimExplode(' ', $tagAttrib[0][$attr] ?? '', true);
                                                     foreach ($classes as $class) {
                                                         if (in_array($class, $params['list'])) {
                                                             $newClasses[] = $class;
@@ -541,21 +541,26 @@ class HtmlParser
                                                         $tagAttrib[0][$attr] = $params['list'][0];
                                                     }
                                                 } else {
-                                                    if (!in_array($this->caseShift($tagAttrib[0][$attr], $params['casesensitiveComp']), $this->caseShift($params['list'], $params['casesensitiveComp'], $tagName))) {
+                                                    if (!in_array($this->caseShift($tagAttrib[0][$attr] ?? '', $params['casesensitiveComp'] ?? false), (array)$this->caseShift($params['list'], $params['casesensitiveComp'] ?? false, $tagName))) {
                                                         $tagAttrib[0][$attr] = $params['list'][0];
                                                     }
                                                 }
                                             }
-                                            if ($params['removeIfFalse'] && $params['removeIfFalse'] !== 'blank' && !$tagAttrib[0][$attr] || $params['removeIfFalse'] === 'blank' && (string)$tagAttrib[0][$attr] === '') {
+                                            if (
+                                                (($params['removeIfFalse'] ?? false) && $params['removeIfFalse'] !== 'blank' && !$tagAttrib[0][$attr])
+                                                || (($params['removeIfFalse'] ?? false) && $params['removeIfFalse'] === 'blank' && (string)$tagAttrib[0][$attr] === '')
+                                            ) {
                                                 unset($tagAttrib[0][$attr]);
                                             }
-                                            if ((string)$params['removeIfEquals'] !== '' && $this->caseShift($tagAttrib[0][$attr], $params['casesensitiveComp']) === $this->caseShift($params['removeIfEquals'], $params['casesensitiveComp'])) {
+                                            if (
+                                                (string)($params['removeIfEquals'] ?? '') !== ''
+                                                && $this->caseShift($tagAttrib[0][$attr], (bool)($params['casesensitiveComp'] ?? false)) === $this->caseShift($params['removeIfEquals'], (bool)($params['casesensitiveComp'] ?? false))
+                                            ) {
                                                 unset($tagAttrib[0][$attr]);
                                             }
-                                            if ($params['prefixLocalAnchors']) {
+                                            if ($params['prefixLocalAnchors'] ?? false) {
                                                 if ($tagAttrib[0][$attr][0] === '#') {
                                                     if ($params['prefixLocalAnchors'] == 2) {
-                                                        /** @var ContentObjectRenderer $contentObjectRenderer */
                                                         $contentObjectRenderer = GeneralUtility::makeInstance(ContentObjectRenderer::class);
                                                         $prefix = $contentObjectRenderer->getUrlToCurrentLocation();
                                                     } else {
@@ -564,15 +569,15 @@ class HtmlParser
                                                     $tagAttrib[0][$attr] = $prefix . $tagAttrib[0][$attr];
                                                 }
                                             }
-                                            if ($params['prefixRelPathWith']) {
+                                            if ($params['prefixRelPathWith'] ?? false) {
                                                 $urlParts = parse_url($tagAttrib[0][$attr]);
-                                                if (!$urlParts['scheme'] && $urlParts['path'][0] !== '/') {
+                                                if (is_array($urlParts) && empty($urlParts['scheme']) && !empty($urlParts['path']) && !str_starts_with($urlParts['path'], '/')) {
                                                     // If it is NOT an absolute URL (by http: or starting "/")
                                                     $tagAttrib[0][$attr] = $params['prefixRelPathWith'] . $tagAttrib[0][$attr];
                                                 }
                                             }
-                                            if ($params['userFunc']) {
-                                                if (is_array($params['userFunc.'])) {
+                                            if ($params['userFunc'] ?? false) {
+                                                if (is_array($params['userFunc.'] ?? null)) {
                                                     $params['userFunc.']['attributeValue'] = $tagAttrib[0][$attr];
                                                 } else {
                                                     $params['userFunc.'] = $tagAttrib[0][$attr];
@@ -603,7 +608,10 @@ class HtmlParser
                             if ($endTag || empty($tags[$tagName]['rmTagIfNoAttrib']) || trim($tagParts[1] ?? '')) {
                                 $setTag = true;
                                 // Remove this closing tag if $tagName was among $TSconfig['removeTags']
-                                if ($endTag && isset($tags[$tagName]['allowedAttribs']) && $tags[$tagName]['allowedAttribs'] === 0 && $tags[$tagName]['rmTagIfNoAttrib'] === 1) {
+                                if ($endTag
+                                    && isset($tags[$tagName]['allowedAttribs']) && $tags[$tagName]['allowedAttribs'] === 0
+                                    && isset($tags[$tagName]['rmTagIfNoAttrib']) && $tags[$tagName]['rmTagIfNoAttrib'] === 1
+                                ) {
                                     $setTag = false;
                                 }
                                 if (isset($tags[$tagName]['nesting'])) {
@@ -706,7 +714,8 @@ class HtmlParser
     }
 
     /**
-     * Prefixes the relative paths of hrefs/src/action in the tags [td,table,body,img,input,form,link,script,a] in the $content with the $main_prefix or and alternative given by $alternatives
+     * Prefixes the relative paths of hrefs/src/action in the tags [td,table,body,img,input,form,link,script,a]
+     * in the $content with the $main_prefix or and alternative given by $alternatives
      *
      * @param string $main_prefix Prefix string
      * @param string $content HTML content
@@ -716,7 +725,7 @@ class HtmlParser
      */
     public function prefixResourcePath($main_prefix, $content, $alternatives = [], $suffix = '')
     {
-        $parts = $this->splitTags('embed,td,table,body,img,input,form,link,script,a,param', $content);
+        $parts = $this->splitTags('embed,td,table,body,img,input,form,link,script,a,param,source', $content);
         foreach ($parts as $k => $v) {
             if ($k % 2) {
                 $params = $this->get_tag_attributes($v);
@@ -724,60 +733,57 @@ class HtmlParser
                 $tagEnd = substr($v, -2) === '/>' ? ' />' : '>';
                 // The 'name' of the first tag
                 $firstTagName = $this->getFirstTagName($v);
-                $somethingDone = 0;
+                $prefixedRelPath = false;
                 $prefix = $alternatives[strtoupper($firstTagName)] ?? $main_prefix;
                 switch (strtolower($firstTagName)) {
                     case 'td':
-
                     case 'body':
-
                     case 'table':
-                        $src = $params[0]['background'];
-                        if ($src) {
+                        if (isset($params[0]['background'])) {
                             $params[0]['background'] = $this->prefixRelPath($prefix, $params[0]['background'], $suffix);
-                            $somethingDone = 1;
+                            $prefixedRelPath = true;
                         }
                         break;
                     case 'img':
-
                     case 'input':
-
                     case 'script':
-
                     case 'embed':
-                        $src = $params[0]['src'];
-                        if ($src) {
+                        if (isset($params[0]['src'])) {
                             $params[0]['src'] = $this->prefixRelPath($prefix, $params[0]['src'], $suffix);
-                            $somethingDone = 1;
+                            $prefixedRelPath = true;
                         }
                         break;
                     case 'link':
-
                     case 'a':
-                        $src = $params[0]['href'];
-                        if ($src) {
+                        if (isset($params[0]['href'])) {
                             $params[0]['href'] = $this->prefixRelPath($prefix, $params[0]['href'], $suffix);
-                            $somethingDone = 1;
+                            $prefixedRelPath = true;
                         }
                         break;
                     case 'form':
-                        $src = $params[0]['action'];
-                        if ($src) {
+                        if (isset($params[0]['action'])) {
                             $params[0]['action'] = $this->prefixRelPath($prefix, $params[0]['action'], $suffix);
-                            $somethingDone = 1;
+                            $prefixedRelPath = true;
                         }
                         break;
                     case 'param':
-                        $test = $params[0]['name'];
-                        if ($test && $test === 'movie') {
-                            if ($params[0]['value']) {
-                                $params[0]['value'] = $this->prefixRelPath($prefix, $params[0]['value'], $suffix);
-                                $somethingDone = 1;
+                        if (isset($params[0]['name']) && $params[0]['name'] === 'movie' && isset($params[0]['value'])) {
+                            $params[0]['value'] = $this->prefixRelPath($prefix, $params[0]['value'], $suffix);
+                            $prefixedRelPath = true;
+                        }
+                        break;
+                    case 'source':
+                        if (isset($params[0]['srcset'])) {
+                            $srcsetImagePaths = GeneralUtility::trimExplode(',', $params[0]['srcset']);
+                            for ($i = 0; $i < count($srcsetImagePaths); $i++) {
+                                $srcsetImagePaths[$i] = $this->prefixRelPath($prefix, $srcsetImagePaths[$i], $suffix);
                             }
+                            $params[0]['srcset'] = implode(', ', $srcsetImagePaths);
+                            $prefixedRelPath = true;
                         }
                         break;
                 }
-                if ($somethingDone) {
+                if ($prefixedRelPath) {
                     $tagParts = preg_split('/\\s+/s', $v, 2);
                     $tagParts[1] = $this->compileTagAttribs($params[0], $params[1]);
                     $parts[$k] = '<' . trim(strtolower($firstTagName) . ' ' . $tagParts[1]) . $tagEnd;
@@ -816,7 +822,7 @@ class HtmlParser
         if ($srcVal[0] !== '/' && $srcVal[0] !== '#') {
             $urlParts = parse_url($srcVal);
             // Only prefix URLs without a scheme
-            if (!$urlParts['scheme']) {
+            if (!isset($urlParts['scheme'])) {
                 $srcVal = $prefix . $srcVal . $suffix;
             }
         }
@@ -842,7 +848,7 @@ class HtmlParser
             if ($cacheKey && isset($this->caseShift_cache[$cacheKey])) {
                 $str = $this->caseShift_cache[$cacheKey];
             } else {
-                array_walk($str, function (&$value) {
+                array_walk($str, static function (&$value) {
                     $value = strtoupper($value);
                 });
                 if ($cacheKey) {
@@ -867,9 +873,9 @@ class HtmlParser
     {
         $accu = [];
         foreach ($tagAttrib as $k => $v) {
-            $attr = $meta[$k]['origTag'] ?: $k;
+            $attr = $meta[$k]['origTag'] ?? $k;
             if (strcmp($v, '') || isset($meta[$k]['dashType'])) {
-                $dash = $meta[$k]['dashType'] ?: (MathUtility::canBeInterpretedAsInteger($v) ? '' : '"');
+                $dash = $meta[$k]['dashType'] ?? (MathUtility::canBeInterpretedAsInteger($v) ? '' : '"');
                 $attr .= '=' . $dash . $v . $dash;
             }
             $accu[] = $attr;
@@ -905,21 +911,21 @@ class HtmlParser
             foreach ($TSconfig['tags.'] as $key => $tagC) {
                 if (is_array($tagC) && $key == strtolower($key)) {
                     $key = substr($key, 0, -1);
-                    if (!is_array($keepTags[$key])) {
+                    if (!is_array($keepTags[$key] ?? null)) {
                         $keepTags[$key] = [];
                     }
                     if (isset($tagC['fixAttrib.']) && is_array($tagC['fixAttrib.'])) {
                         foreach ($tagC['fixAttrib.'] as $atName => $atConfig) {
                             if (is_array($atConfig)) {
                                 $atName = substr($atName, 0, -1);
-                                if (!is_array($keepTags[$key]['fixAttrib'][$atName])) {
+                                if (!is_array($keepTags[$key]['fixAttrib'][$atName] ?? null)) {
                                     $keepTags[$key]['fixAttrib'][$atName] = [];
                                 }
                                 $keepTags[$key]['fixAttrib'][$atName] = array_merge($keepTags[$key]['fixAttrib'][$atName], $atConfig);
-                                if ((string)$keepTags[$key]['fixAttrib'][$atName]['range'] !== '') {
+                                if ((string)($keepTags[$key]['fixAttrib'][$atName]['range'] ?? '') !== '') {
                                     $keepTags[$key]['fixAttrib'][$atName]['range'] = GeneralUtility::trimExplode(',', $keepTags[$key]['fixAttrib'][$atName]['range']);
                                 }
-                                if ((string)$keepTags[$key]['fixAttrib'][$atName]['list'] !== '') {
+                                if ((string)($keepTags[$key]['fixAttrib'][$atName]['list'] ?? '') !== '') {
                                     $keepTags[$key]['fixAttrib'][$atName]['list'] = GeneralUtility::trimExplode(',', $keepTags[$key]['fixAttrib'][$atName]['list']);
                                 }
                             }
@@ -1001,7 +1007,7 @@ class HtmlParser
             $keepTags,
             '' . ($TSconfig['keepNonMatchedTags'] ?? ''),
             (int)($TSconfig['htmlSpecialChars'] ?? 0),
-            $addConfig
+            $addConfig,
         ];
     }
 

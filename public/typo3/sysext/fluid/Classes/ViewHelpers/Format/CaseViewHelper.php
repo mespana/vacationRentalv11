@@ -39,7 +39,7 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
  *   Transforms the input string to its first letter lower-cased, i.e. uncapitalization
  *
  * ``capitalWords``
- *   Not supported yet: Transforms the input string to each containing word being capitalized
+ *   Transforms the input string to each containing word being capitalized
  *
  * Note that the behavior will be the same as in the appropriate PHP function `mb_convert_case`_;
  * especially regarding locale and multibyte behavior.
@@ -78,27 +78,27 @@ class CaseViewHelper extends AbstractViewHelper
     /**
      * Directs the input string being converted to "lowercase"
      */
-    const CASE_LOWER = 'lower';
+    public const CASE_LOWER = 'lower';
 
     /**
      * Directs the input string being converted to "UPPERCASE"
      */
-    const CASE_UPPER = 'upper';
+    public const CASE_UPPER = 'upper';
 
     /**
      * Directs the input string being converted to "Capital case"
      */
-    const CASE_CAPITAL = 'capital';
+    public const CASE_CAPITAL = 'capital';
 
     /**
      * Directs the input string being converted to "unCapital case"
      */
-    const CASE_UNCAPITAL = 'uncapital';
+    public const CASE_UNCAPITAL = 'uncapital';
 
     /**
      * Directs the input string being converted to "Capital Case For Each Word"
      */
-    const CASE_CAPITAL_WORDS = 'capitalWords';
+    public const CASE_CAPITAL_WORDS = 'capitalWords';
 
     /**
      * Output is escaped already. We must not escape children, to avoid double encoding.
@@ -131,7 +131,7 @@ class CaseViewHelper extends AbstractViewHelper
         $mode = $arguments['mode'];
 
         if ($value === null) {
-            $value = $renderChildrenClosure();
+            $value = (string)$renderChildrenClosure();
         }
 
         switch ($mode) {

@@ -19,6 +19,7 @@ namespace TYPO3\CMS\Backend\Form\FieldControl;
 
 use TYPO3\CMS\Backend\Form\AbstractNode;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
 
@@ -46,8 +47,6 @@ class ListModule extends AbstractNode
             // Table given in options - use it
             $table = $options['table'];
         } elseif ($parameterArray['fieldConf']['config']['type'] === 'group'
-            && isset($parameterArray['fieldConf']['config']['internal_type'])
-            && $parameterArray['fieldConf']['config']['internal_type'] === 'db'
             && !empty($parameterArray['fieldConf']['config']['allowed'])
         ) {
             // Use first table from allowed list if specific table is not set in options
@@ -69,7 +68,10 @@ class ListModule extends AbstractNode
         if (isset($options['pid'])) {
             // pid configured in options - use it
             $pid = $options['pid'];
-        } elseif (isset($GLOBALS['TCA'][$table]['ctrl']['rootLevel']) && (int)$GLOBALS['TCA'][$table]['ctrl'] === 1) {
+        } elseif (
+            isset($GLOBALS['TCA'][$table]['ctrl']['rootLevel'])
+            && (int)$GLOBALS['TCA'][$table]['ctrl']['rootLevel'] === 1
+        ) {
             // Target table can only exist on root level - set 0 as pid
             $pid = 0;
         }
@@ -89,7 +91,6 @@ class ListModule extends AbstractNode
 
         $id = StringUtility::getUniqueId('t3js-formengine-fieldcontrol-');
 
-        /** @var \TYPO3\CMS\Backend\Routing\UriBuilder $uriBuilder */
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
 
         return [
@@ -100,7 +101,7 @@ class ListModule extends AbstractNode
                 'href' => (string)$uriBuilder->buildUriFromRoute('wizard_list', $urlParameters),
             ],
             'requireJsModules' => [
-                ['TYPO3/CMS/Backend/FormEngine/FieldControl/ListModule' => 'function(FieldControl) {new FieldControl(' . GeneralUtility::quoteJSvalue('#' . $id) . ');}'],
+                JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/FormEngine/FieldControl/ListModule')->instance('#' . $id),
             ],
         ];
     }

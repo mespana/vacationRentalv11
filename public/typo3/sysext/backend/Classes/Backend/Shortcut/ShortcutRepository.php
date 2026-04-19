@@ -17,8 +17,8 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Backend\Backend\Shortcut;
 
+use Symfony\Component\Routing\Route;
 use TYPO3\CMS\Backend\Module\ModuleLoader;
-use TYPO3\CMS\Backend\Routing\Exception\ResourceNotFoundException;
 use TYPO3\CMS\Backend\Routing\Router;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
@@ -32,6 +32,7 @@ use TYPO3\CMS\Core\Resource\Exception\FolderDoesNotExistException;
 use TYPO3\CMS\Core\Resource\Exception\InsufficientFolderAccessPermissionsException;
 use TYPO3\CMS\Core\Resource\Exception\ResourceDoesNotExistException;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
+use TYPO3\CMS\Core\Resource\StorageRepository;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
@@ -47,33 +48,23 @@ class ShortcutRepository
      */
     protected const SUPERGLOBAL_GROUP = -100;
 
-    /**
-     * @var array
-     */
-    protected $shortcuts;
+    protected const TABLE_NAME = 'sys_be_shortcuts';
 
-    /**
-     * @var array
-     */
-    protected $shortcutGroups;
+    protected array $shortcuts;
 
-    /**
-     * @var IconFactory
-     */
-    protected $iconFactory;
+    protected array $shortcutGroups;
 
-    /**
-     * @var ModuleLoader
-     */
-    protected $moduleLoader;
+    protected ConnectionPool $connectionPool;
 
-    /**
-     * Constructor
-     */
-    public function __construct()
+    protected IconFactory $iconFactory;
+
+    protected ModuleLoader $moduleLoader;
+
+    public function __construct(ConnectionPool $connectionPool, IconFactory $iconFactory, ModuleLoader $moduleLoader)
     {
-        $this->iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        $this->moduleLoader = GeneralUtility::makeInstance(ModuleLoader::class);
+        $this->connectionPool = $connectionPool;
+        $this->iconFactory = $iconFactory;
+        $this->moduleLoader = $moduleLoader;
         $this->moduleLoader->load($GLOBALS['TBE_MODULES']);
 
         $this->shortcutGroups = $this->initShortcutGroups();
@@ -146,7 +137,7 @@ class ShortcutRepository
         $groups = [];
 
         foreach ($this->shortcuts as $shortcut) {
-            $groups[$shortcut['group']] = $this->shortcutGroups[$shortcut['group']];
+            $groups[$shortcut['group']] = $this->shortcutGroups[$shortcut['group']] ?? '';
         }
 
         return array_unique($groups);
@@ -155,29 +146,27 @@ class ShortcutRepository
     /**
      * Returns if there already is a shortcut entry for a given TYPO3 URL
      *
-     * @param string $url
+     * @param string $routeIdentifier
+     * @param string $arguments
      * @return bool
      */
-    public function shortcutExists(string $url): bool
+    public function shortcutExists(string $routeIdentifier, string $arguments): bool
     {
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable('sys_be_shortcuts');
+        $queryBuilder = $this->connectionPool->getQueryBuilderForTable(self::TABLE_NAME);
         $queryBuilder->getRestrictions()->removeAll();
 
         $uid = $queryBuilder->select('uid')
-            ->from('sys_be_shortcuts')
+            ->from(self::TABLE_NAME)
             ->where(
                 $queryBuilder->expr()->eq(
                     'userid',
-                    $queryBuilder->createNamedParameter($this->getBackendUser()->user['uid'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->getBackendUser()->user['uid'], Connection::PARAM_INT)
                 ),
-                $queryBuilder->expr()->eq(
-                    'url',
-                    $queryBuilder->createNamedParameter($url, \PDO::PARAM_STR)
-                )
+                $queryBuilder->expr()->eq('route', $queryBuilder->createNamedParameter($routeIdentifier)),
+                $queryBuilder->expr()->eq('arguments', $queryBuilder->createNamedParameter($arguments))
             )
-            ->execute()
-            ->fetchColumn();
+            ->executeQuery()
+            ->fetchOne();
 
         return (bool)$uid;
     }
@@ -185,118 +174,117 @@ class ShortcutRepository
     /**
      * Add a shortcut
      *
-     * @param string $url URL of the new shortcut
-     * @param string $module module identifier of the new shortcut
-     * @param string $parentModule parent module identifier of the new shortcut
+     * @param string $routeIdentifier route identifier of the new shortcut
+     * @param string $arguments arguments of the new shortcut (JSON encoded)
      * @param string $title title of the new shortcut
      * @return bool
      * @throws \RuntimeException if the given URL is invalid
      */
-    public function addShortcut(string $url, string $module, string $parentModule = '', string $title = ''): bool
+    public function addShortcut(string $routeIdentifier, string $arguments = '', string $title = ''): bool
     {
-        if (empty($url) || empty($module)) {
+        // Do not add shortcuts for routes which do not exist
+        if (!$this->routeExists($routeIdentifier)) {
+            return false;
+        }
+        if (!json_validate($arguments)) {
             return false;
         }
 
-        $queryParts = parse_url($url);
-        $queryParameters = [];
-        parse_str($queryParts['query'] ?? '', $queryParameters);
-
-        if (!empty($queryParameters['scheme'])) {
-            throw new \RuntimeException('Shortcut URLs must be relative', 1518785877);
-        }
-
         $languageService = $this->getLanguageService();
-        $title = $title ?: 'Shortcut';
-        $titlePrefix = '';
-        $type = 'other';
-        $table = '';
-        $recordId = 0;
-        $pageId = 0;
 
-        if (is_array($queryParameters['edit'])) {
-            $table = (string)key($queryParameters['edit']);
-            $recordId = (int)key($queryParameters['edit'][$table]);
-            $pageId = (int)BackendUtility::getRecord($table, $recordId)['pid'];
-            $languageFile = 'LLL:EXT:core/Resources/Private/Language/locallang_misc.xlf';
-            $action = $queryParameters['edit'][$table][$recordId];
+        // Only apply "magic" if title is not set
+        // @todo This is deprecated and can be removed in v12
+        if ($title === '') {
+            $queryParameters = json_decode($arguments, true);
+            $titlePrefix = '';
+            $type = 'other';
+            $table = '';
+            $recordId = 0;
+            $pageId = 0;
 
-            switch ($action) {
-                case 'edit':
-                    $type = 'edit';
-                    $titlePrefix = $languageService->sL($languageFile . ':shortcut_edit');
-                    break;
-                case 'new':
-                    $type = 'new';
-                    $titlePrefix = $languageService->sL($languageFile . ':shortcut_create');
-                    break;
-            }
-        }
+            if ($queryParameters && is_array($queryParameters['edit'] ?? null)) {
+                $table = (string)key($queryParameters['edit']);
+                $recordId = (int)key($queryParameters['edit'][$table]);
+                $pageId = (int)(BackendUtility::getRecord($table, $recordId)['pid'] ?? 0);
+                $languageFile = 'LLL:EXT:core/Resources/Private/Language/locallang_misc.xlf';
+                $action = $queryParameters['edit'][$table][$recordId];
 
-        $moduleName = $module ?: $parentModule;
-        $id = $this->extractIdFromShortcutUrl($moduleName, $url);
-        if ($moduleName === 'file_FilelistList' && $id !== '') {
-            // If filelist module, check if the id is a valid module identifier
-            try {
-                $resourceFactory = GeneralUtility::makeInstance(ResourceFactory::class);
-                $resource = $resourceFactory->getObjectFromCombinedIdentifier($id);
-                $title = trim(sprintf(
-                    '%s (%s)',
-                    $titlePrefix,
-                    $resource->getName()
-                ));
-            } catch (ResourceDoesNotExistException $e) {
-            }
-        } else {
-            // Lookup the title of this page and use it as default description
-            $pageId = $pageId ?: $recordId ?: (int)$id;
-            $page = $pageId ? BackendUtility::getRecord('pages', $pageId) : null;
-
-            if (!empty($page)) {
-                // Set the name to the title of the page
-                if ($type === 'other') {
-                    $title = sprintf(
-                        '%s (%s)',
-                        $title,
-                        $page['title']
-                    );
-                } else {
-                    $title = sprintf(
-                        '%s %s (%s)',
-                        $titlePrefix,
-                        $languageService->sL($GLOBALS['TCA'][$table]['ctrl']['title']),
-                        $page['title']
-                    );
+                switch ($action) {
+                    case 'edit':
+                        $type = 'edit';
+                        $titlePrefix = $languageService->sL($languageFile . ':shortcut_edit');
+                        break;
+                    case 'new':
+                        $type = 'new';
+                        $titlePrefix = $languageService->sL($languageFile . ':shortcut_create');
+                        break;
                 }
-            } elseif (!empty($table)) {
-                $title = trim(sprintf(
-                    '%s %s',
-                    $titlePrefix,
-                    $languageService->sL($GLOBALS['TCA'][$table]['ctrl']['title'])
-                ));
+            }
+
+            $moduleName = $this->getModuleNameFromRouteIdentifier($routeIdentifier);
+            $id = (string)($queryParameters['id'] ?? '');
+            if ($moduleName === 'file_FilelistList' && $id !== '') {
+                try {
+                    $resourceFactory = GeneralUtility::makeInstance(ResourceFactory::class);
+                    $resource = $resourceFactory->getObjectFromCombinedIdentifier($queryParameters['id']);
+                    $title = trim(sprintf(
+                        '%s (%s)',
+                        $titlePrefix,
+                        $resource->getName()
+                    ));
+                } catch (ResourceDoesNotExistException $e) {
+                }
+            } else {
+                // Lookup the title of this page and use it as default description
+                $pageId = $pageId ?: $recordId ?: (int)$id;
+                $page = $pageId ? BackendUtility::getRecord('pages', $pageId) : null;
+
+                if (!empty($page)) {
+                    // Set the name to the title of the page
+                    if ($type === 'other') {
+                        $title = sprintf(
+                            '%s (%s)',
+                            $title,
+                            $page['title']
+                        );
+                    } else {
+                        $title = sprintf(
+                            '%s %s (%s)',
+                            $titlePrefix,
+                            $languageService->sL($GLOBALS['TCA'][$table]['ctrl']['title']),
+                            $page['title']
+                        );
+                    }
+                } elseif (!empty($table)) {
+                    $title = trim(sprintf(
+                        '%s %s',
+                        $titlePrefix,
+                        $languageService->sL($GLOBALS['TCA'][$table]['ctrl']['title'])
+                    ));
+                }
             }
         }
 
-        if ($title === 'Shortcut') {
-            $moduleLabels = $this->moduleLoader->getLabelsForModule($module);
-
+        // In case title is still empty try to set the modules short description label
+        // @todo This is deprecated and can be removed in v12
+        if ($title === '') {
+            $moduleLabels = $this->moduleLoader->getLabelsForModule($this->getModuleNameFromRouteIdentifier($routeIdentifier));
             if (!empty($moduleLabels['shortdescription'])) {
                 $title = $this->getLanguageService()->sL($moduleLabels['shortdescription']);
             }
         }
 
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable('sys_be_shortcuts');
+        $queryBuilder = $this->connectionPool->getQueryBuilderForTable(self::TABLE_NAME);
         $affectedRows = $queryBuilder
-            ->insert('sys_be_shortcuts')
+            ->insert(self::TABLE_NAME)
             ->values([
                 'userid' => $this->getBackendUser()->user['uid'],
-                'module_name' => $module . '|' . $parentModule,
-                'url' => $url,
-                'description' => $title,
+                'route' => $routeIdentifier,
+                'arguments' => $arguments,
+                'description' => $title ?: 'Shortcut',
                 'sorting' => $GLOBALS['EXEC_TIME'],
             ])
-            ->execute();
+            ->executeStatement();
 
         return $affectedRows === 1;
     }
@@ -312,33 +300,36 @@ class ShortcutRepository
     public function updateShortcut(int $id, string $title, int $groupId): bool
     {
         $backendUser = $this->getBackendUser();
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable('sys_be_shortcuts');
-        $queryBuilder->update('sys_be_shortcuts')
+        $queryBuilder = $this->connectionPool->getQueryBuilderForTable(self::TABLE_NAME);
+        $queryBuilder->update(self::TABLE_NAME)
             ->where(
                 $queryBuilder->expr()->eq(
                     'uid',
-                    $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)
                 )
             )
             ->set('description', $title)
-            ->set('sc_group', $groupId);
+            // Non-admin users are only allowed to assign `sc_group>=0`
+            ->set('sc_group', $backendUser->isAdmin() ? $groupId : max(0, $groupId));
 
         if (!$backendUser->isAdmin()) {
-            // Users can only modify their own shortcuts
+            // Non-admin users can only modify their own shortcuts
             $queryBuilder->andWhere(
                 $queryBuilder->expr()->eq(
                     'userid',
-                    $queryBuilder->createNamedParameter($backendUser->user['uid'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($backendUser->user['uid'], Connection::PARAM_INT)
                 )
             );
-
-            if ($groupId < 0) {
-                $queryBuilder->set('sc_group', 0);
-            }
+            // Non-admin users are only allowed to update non-global groups
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->gte(
+                    'sc_group',
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
+                )
+            );
         }
 
-        $affectedRows = $queryBuilder->execute();
+        $affectedRows = $queryBuilder->executeStatement();
 
         return $affectedRows === 1;
     }
@@ -354,17 +345,16 @@ class ShortcutRepository
         $shortcut = $this->getShortcutById($id);
         $success = false;
 
-        if ($shortcut['raw']['userid'] == $this->getBackendUser()->user['uid']) {
-            $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-                ->getQueryBuilderForTable('sys_be_shortcuts');
-            $affectedRows = $queryBuilder->delete('sys_be_shortcuts')
+        if ((int)$shortcut['raw']['userid'] === (int)$this->getBackendUser()->user['uid']) {
+            $queryBuilder = $this->connectionPool->getQueryBuilderForTable(self::TABLE_NAME);
+            $affectedRows = $queryBuilder->delete(self::TABLE_NAME)
                 ->where(
                     $queryBuilder->expr()->eq(
                         'uid',
-                        $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)
                     )
                 )
-                ->execute();
+                ->executeStatement();
 
             if ($affectedRows === 1) {
                 $success = true;
@@ -398,7 +388,8 @@ class ShortcutRepository
         if (is_array($bookmarkGroups)) {
             foreach ($bookmarkGroups as $groupId => $label) {
                 if (!empty($label)) {
-                    $shortcutGroups[$groupId] = (string)$label;
+                    $label = (string)$label;
+                    $shortcutGroups[$groupId] = strpos($label, 'LLL:') === 0 ? $languageService->sL($label) : $label;
                 } elseif ($backendUser->isAdmin()) {
                     unset($shortcutGroups[$groupId]);
                 }
@@ -454,22 +445,21 @@ class ShortcutRepository
     protected function initShortcuts(): array
     {
         $backendUser = $this->getBackendUser();
-        // Traverse shortcuts
         $lastGroup = 0;
         $shortcuts = [];
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable('sys_be_shortcuts');
+
+        $queryBuilder = $this->connectionPool->getQueryBuilderForTable(self::TABLE_NAME);
         $result = $queryBuilder->select('*')
-            ->from('sys_be_shortcuts')
+            ->from(self::TABLE_NAME)
             ->where(
                 $queryBuilder->expr()->andX(
                     $queryBuilder->expr()->eq(
                         'userid',
-                        $queryBuilder->createNamedParameter($backendUser->user['uid'], \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($backendUser->user['uid'], Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->gte(
                         'sc_group',
-                        $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                     )
                 )
             )
@@ -484,56 +474,69 @@ class ShortcutRepository
             )
             ->orderBy('sc_group')
             ->addOrderBy('sorting')
-            ->execute();
+            ->executeQuery();
 
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             $pageId = 0;
             $shortcut = ['raw' => $row];
+            $routeIdentifier = $row['route'] ?? '';
 
-            [$row['module_name'], $row['M_module_name']] = explode('|', $row['module_name']);
+            try {
+                $arguments = json_decode($row['arguments'] ?? '', true, 64, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $e) {
+                continue;
+            }
+            if (!is_array($arguments)) {
+                continue;
+            }
 
-            $queryParts = parse_url($row['url']);
-            // Explode GET vars recursively
-            $queryParameters = [];
-            parse_str($queryParts['query'] ?? '', $queryParameters);
+            if ($routeIdentifier === 'record_edit' && is_array($arguments['edit'] ?? null)) {
+                // example array: `[ 'edit' => ['tt_content' => [ '123' => 'edit' ] ] ]`
+                $shortcutTable = key($arguments['edit']);
+                $shortcutTableData = current($arguments['edit']);
+                $shortcutRecordId = is_array($shortcutTableData) ? key($shortcutTableData) : null;
+                if (!is_string($shortcutTable) || (!is_string($shortcutRecordId) && !is_int($shortcutRecordId))) {
+                    continue;
+                }
+                $shortcut['table'] = $shortcutTable;
+                $shortcut['recordid'] = (string)$shortcutRecordId;
 
-            if ($row['module_name'] === 'xMOD_alt_doc.php' && is_array($queryParameters['edit'])) {
-                $shortcut['table'] = key($queryParameters['edit']);
-                $shortcut['recordid'] = key($queryParameters['edit'][$shortcut['table']]);
-
-                if ($queryParameters['edit'][$shortcut['table']][$shortcut['recordid']] === 'edit') {
+                if ($arguments['edit'][$shortcut['table']][$shortcut['recordid']] === 'edit') {
                     $shortcut['type'] = 'edit';
-                } elseif ($queryParameters['edit'][$shortcut['table']][$shortcut['recordid']] === 'new') {
+                } elseif ($arguments['edit'][$shortcut['table']][$shortcut['recordid']] === 'new') {
                     $shortcut['type'] = 'new';
                 }
 
-                if (substr((string)$shortcut['recordid'], -1) === ',') {
-                    $shortcut['recordid'] = substr((string)$shortcut['recordid'], 0, -1);
+                if (str_ends_with($shortcut['recordid'], ',')) {
+                    $shortcut['recordid'] = substr($shortcut['recordid'], 0, -1);
                 }
             } else {
                 $shortcut['type'] = 'other';
             }
 
-            // Check for module access
-            $moduleName = $row['M_module_name'] ?: $row['module_name'];
+            $moduleName = $this->getModuleNameFromRouteIdentifier($routeIdentifier);
+
+            // Skip shortcut if module name can not be resolved
+            if ($moduleName === '') {
+                continue;
+            }
 
             // Check if the user has access to this module
             // @todo Hack for EditDocumentController / FormEngine, see issues #91368 and #91210
-            if (!is_array($this->moduleLoader->checkMod($moduleName)) && $moduleName !== 'xMOD_alt_doc.php') {
+            if ($routeIdentifier !== 'record_edit' && !is_array($this->moduleLoader->checkMod($moduleName))) {
                 continue;
             }
 
             if ($moduleName === 'file_FilelistList') {
-                $combinedIdentifier = $this->extractIdFromShortcutUrl($moduleName, $row['url'] ?? '');
+                $combinedIdentifier = (string)($arguments['id'] ?? '');
                 if ($combinedIdentifier !== '') {
+                    $storage = GeneralUtility::makeInstance(StorageRepository::class)->findByCombinedIdentifier($combinedIdentifier);
+                    if ($storage === null || $storage->isFallbackStorage()) {
+                        // Continue, if invalid storage or disallowed fallback storage
+                        continue;
+                    }
+                    $folderIdentifier = substr($combinedIdentifier, strpos($combinedIdentifier, ':') + 1);
                     try {
-                        $resourceFactory = GeneralUtility::makeInstance(ResourceFactory::class);
-                        $storage = $resourceFactory->getStorageObjectFromCombinedIdentifier($combinedIdentifier);
-                        if ($storage === null || $storage->getUid() === 0) {
-                            // Continue, if invalid storage or disallowed fallback storage
-                            continue;
-                        }
-                        $folderIdentifier = substr($combinedIdentifier, strpos($combinedIdentifier, ':') + 1);
                         // By using $storage->getFolder() we implicitly check whether the folder
                         // still exists and the user has necessary permissions to access it.
                         $storage->getFolder($folderIdentifier);
@@ -546,21 +549,28 @@ class ShortcutRepository
                     }
                 }
             } else {
-                if ($moduleName === 'xMOD_alt_doc.php' && isset($shortcut['table'], $shortcut['recordid'])) {
-                    // Check if user is allowed to edit the requested record
+                if ($moduleName === 'record_edit' && isset($shortcut['table'], $shortcut['recordid'])) {
+                    // Check if user is allowed to modify the requested record
                     if (!$backendUser->check('tables_modify', $shortcut['table'])) {
                         continue;
                     }
-                    $record = BackendUtility::getRecord($shortcut['table'], (int)$shortcut['recordid']);
-                    // Check if requested record exists
-                    if ($record === null || $record === []) {
-                        continue;
+                    if ($shortcut['type'] === 'edit'
+                        || ($shortcut['type'] === 'new' && (int)$shortcut['recordid'] < 0)
+                    ) {
+                        $record = BackendUtility::getRecord($shortcut['table'], abs((int)$shortcut['recordid']));
+                        // Check if requested record exists
+                        if ($record === null || $record === []) {
+                            continue;
+                        }
+                        // Store the page id of the record in question
+                        $pageId = ($shortcut['table'] === 'pages' ? (int)($record['uid'] ?? 0) : (int)($record['pid'] ?? 0));
+                    } elseif ($shortcut['type'] === 'new' && (int)$shortcut['recordid'] > 0) {
+                        // If type is new and "recordid" is positive, it references the current page
+                        $pageId = (int)$shortcut['recordid'];
                     }
-                    // Store the page id of the record in question
-                    $pageId = ($shortcut['table'] === 'pages' ? (int)($record['uid'] ?? 0) : (int)($record['pid']));
                 } else {
                     // In case this is no record edit shortcut, treat a possible "id" as page id
-                    $pageId = (int)$this->extractIdFromShortcutUrl($moduleName, $row['url'] ?? '');
+                    $pageId = (int)($arguments['id'] ?? 0);
                 }
                 if ($pageId > 0 && !$backendUser->isAdmin()) {
                     // Check for webmount access
@@ -575,26 +585,32 @@ class ShortcutRepository
                 }
             }
 
-            $moduleParts = explode('_', $moduleName);
             $shortcutGroup = (int)$row['sc_group'];
-
             if ($shortcutGroup && $lastGroup !== $shortcutGroup && $shortcutGroup !== self::SUPERGLOBAL_GROUP) {
                 $shortcut['groupLabel'] = $this->getShortcutGroupLabel($shortcutGroup);
             }
-
             $lastGroup = $shortcutGroup;
 
-            if ($row['description']) {
-                $shortcut['label'] = $row['description'];
-            } else {
-                $shortcut['label'] = GeneralUtility::fixed_lgd_cs(rawurldecode($queryParts['query']), 150);
+            $description = $row['description'] ?? '';
+            // Empty description should usually never happen since not defining such, is deprecated and a
+            // fallback is in place, at least for v11. Only manual inserts could lead to an empty description.
+            // @todo Can be removed in v12 since setting a display name is mandatory then
+            if ($description === '') {
+                $moduleLabel = (string)($this->moduleLoader->getLabelsForModule($moduleName)['shortdescription'] ?? '');
+                if ($moduleLabel !== '') {
+                    $description = $this->getLanguageService()->sL($moduleLabel);
+                }
             }
 
-            $shortcut['group'] = $shortcutGroup;
-            $shortcut['icon'] = $this->getShortcutIcon($row, $shortcut);
-            $shortcut['iconTitle'] = $this->getShortcutIconTitle($shortcut['label'], $row['module_name'], $row['M_module_name']);
-            $shortcut['action'] = 'jump(' . GeneralUtility::quoteJSvalue($this->getTokenUrl($row['url'])) . ',' . GeneralUtility::quoteJSvalue($moduleName) . ',' . GeneralUtility::quoteJSvalue($moduleParts[0]) . ', ' . $pageId . ');';
+            $shortcutUrl = (string)GeneralUtility::makeInstance(UriBuilder::class)->buildUriFromRoute($routeIdentifier, $arguments);
 
+            $shortcut['group'] = $shortcutGroup;
+            $shortcut['icon'] = $this->getShortcutIcon($routeIdentifier, $moduleName, $shortcut);
+            $shortcut['label'] = $description;
+            $shortcut['href'] = $shortcutUrl;
+            $shortcut['route'] = $routeIdentifier;
+            $shortcut['module'] = $moduleName;
+            $shortcut['pageId'] = $pageId;
             $shortcuts[] = $shortcut;
         }
 
@@ -633,16 +649,17 @@ class ShortcutRepository
     /**
      * Gets the icon for the shortcut
      *
-     * @param array $row
+     * @param string $routeIdentifier
+     * @param string $moduleName
      * @param array $shortcut
      * @return string Shortcut icon as img tag
      */
-    protected function getShortcutIcon(array $row, array $shortcut): string
+    protected function getShortcutIcon(string $routeIdentifier, string $moduleName, array $shortcut): string
     {
-        switch ($row['module_name']) {
-            case 'xMOD_alt_doc.php':
-                $table = $shortcut['table'];
-                $recordid = $shortcut['recordid'];
+        switch ($routeIdentifier) {
+            case 'record_edit':
+                $table = $shortcut['table'] ?? '';
+                $recordid = $shortcut['recordid'] ?? 0;
                 $icon = '';
 
                 if ($shortcut['type'] === 'edit') {
@@ -660,13 +677,12 @@ class ShortcutRepository
                 break;
             default:
                 $iconIdentifier = '';
-                $moduleName = $row['module_name'];
 
-                if (strpos($moduleName, '_') !== false) {
+                if (str_contains($moduleName, '_')) {
                     [$mainModule, $subModule] = explode('_', $moduleName, 2);
-                    $iconIdentifier = $this->moduleLoader->modules[$mainModule]['sub'][$subModule]['iconIdentifier'];
-                } elseif (!empty($moduleName)) {
-                    $iconIdentifier = $this->moduleLoader->modules[$moduleName]['iconIdentifier'];
+                    $iconIdentifier = $this->moduleLoader->getModules()[$mainModule]['sub'][$subModule]['iconIdentifier'] ?? '';
+                } elseif ($moduleName !== '') {
+                    $iconIdentifier = $this->moduleLoader->getModules()[$moduleName]['iconIdentifier'] ?? '';
                 }
 
                 if (!$iconIdentifier) {
@@ -680,109 +696,52 @@ class ShortcutRepository
     }
 
     /**
-     * Returns title for the shortcut icon
+     * Get the module name from the resolved route or by static mapping for some special cases.
      *
-     * @param string $shortcutLabel Shortcut label
-     * @param string $moduleName Backend module name (key)
-     * @param string $parentModuleName Parent module label
-     * @return string Title for the shortcut icon
+     * @param string $routeIdentifier
+     * @return string
      */
-    protected function getShortcutIconTitle(string $shortcutLabel, string $moduleName, string $parentModuleName = ''): string
+    protected function getModuleNameFromRouteIdentifier(string $routeIdentifier): string
     {
-        $languageService = $this->getLanguageService();
-
-        if (strpos($moduleName, 'xMOD_') === 0) {
-            $title = substr($moduleName, 5);
-        } else {
-            [$mainModule, $subModule] = explode('_', $moduleName);
-            $mainModuleLabels = $this->moduleLoader->getLabelsForModule($mainModule);
-            $title = $languageService->sL($mainModuleLabels['title']);
-
-            if (!empty($subModule)) {
-                $subModuleLabels = $this->moduleLoader->getLabelsForModule($moduleName);
-                $title .= '>' . $languageService->sL($subModuleLabels['title']);
-            }
+        if ($this->isSpecialRoute($routeIdentifier)) {
+            return $routeIdentifier;
         }
 
-        if ($parentModuleName) {
-            $title .= ' (' . $parentModuleName . ')';
-        }
-
-        $title .= ': ' . $shortcutLabel;
-
-        return $title;
+        $route = $this->getRoute($routeIdentifier);
+        return $route !== null ? (string)($route->getOption('moduleName') ?? '') : '';
     }
 
     /**
-     * Get the id from the shortcut url. This could
-     * either be the page id or the combined identifier.
+     * Get the route for a given route identifier
      *
-     * @param string $moduleName
-     * @param string $shortcutUrl
-     * @return string
+     * @param string $routeIdentifier
+     * @return Route|null
      */
-    protected function extractIdFromShortcutUrl(string $moduleName, string $shortcutUrl): string
+    protected function getRoute(string $routeIdentifier): ?Route
     {
-        $parsedUrl = parse_url($shortcutUrl);
-        $queryParams = [];
-        parse_str($parsedUrl['query'] ?? '', $queryParams);
-        $id = (string)($queryParams['id'] ?? '');
-
-        if ($id === '' && $moduleName === 'xMOD_alt_doc.php' && ($queryParams['returnUrl'] ?? '') !== '') {
-            $parsedReturlUrl = parse_url($queryParams['returnUrl']);
-            $returnUrlQueryParams = [];
-            parse_str($parsedReturlUrl['query'] ?? '', $returnUrlQueryParams);
-            $id = (string)($returnUrlQueryParams['id'] ?? '');
-        }
-
-        return $id;
+        return GeneralUtility::makeInstance(Router::class)->getRoutes()[$routeIdentifier] ?? null;
     }
 
     /**
-     * Adds the correct token, if the url is an index.php script
-     * @todo: this needs love
+     * Check if a route for the given identifier exists
      *
-     * @param string $url
-     * @return string
+     * @param string $routeIdentifier
+     * @return bool
      */
-    protected function getTokenUrl(string $url): string
+    protected function routeExists(string $routeIdentifier): bool
     {
-        $parsedUrl = parse_url($url);
-        $parameters = [];
-        parse_str($parsedUrl['query'] ?? '', $parameters);
+        return $this->getRoute($routeIdentifier) !== null;
+    }
 
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        // parse the returnUrl and replace the module token of it
-        if (!empty($parameters['returnUrl'])) {
-            $parsedReturnUrl = parse_url($parameters['returnUrl']);
-            $returnUrlParameters = [];
-            parse_str($parsedReturnUrl['query'] ?? '', $returnUrlParameters);
-
-            if (strpos($parsedReturnUrl['path'] ?? '', 'index.php') !== false && !empty($returnUrlParameters['route'])) {
-                $module = $returnUrlParameters['route'];
-                $parameters['returnUrl'] = (string)$uriBuilder->buildUriFromRoutePath($module, $returnUrlParameters);
-                $url = $parsedUrl['path'] . '?' . http_build_query($parameters, '', '&', PHP_QUERY_RFC3986);
-            }
-        }
-
-        if (strpos($parsedUrl['path'], 'index.php') !== false && isset($parameters['route'])) {
-            $routePath = $parameters['route'];
-            /** @var \TYPO3\CMS\Backend\Routing\Router $router */
-            $router = GeneralUtility::makeInstance(Router::class);
-
-            try {
-                $route = $router->match($routePath);
-
-                if ($route) {
-                    $routeIdentifier = $route->getOption('_identifier');
-                    unset($parameters['route']);
-                    $url = (string)$uriBuilder->buildUriFromRoute($routeIdentifier, $parameters);
-                }
-            } catch (ResourceNotFoundException $e) {
-                $url = '';
-            }
-        }
-        return $url;
+    /**
+     * Check if given route identifier is a special "no module" route
+     *
+     * @param string $routeIdentifier
+     * @return bool
+     */
+    protected function isSpecialRoute(string $routeIdentifier): bool
+    {
+        return in_array($routeIdentifier, ['record_edit', 'file_edit', 'wizard_rte'], true);
     }
 
     /**

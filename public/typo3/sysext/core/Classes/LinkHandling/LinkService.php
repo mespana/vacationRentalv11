@@ -21,7 +21,7 @@ use TYPO3\CMS\Core\LinkHandling\Exception\UnknownLinkHandlerException;
 use TYPO3\CMS\Core\LinkHandling\Exception\UnknownUrnException;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\StringUtility;
+use TYPO3\CMS\Core\Utility\PathUtility;
 
 /**
  * Class LinkService, responsible to find what kind of resource (type) is used
@@ -31,14 +31,14 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class LinkService implements SingletonInterface
 {
-    const TYPE_PAGE = 'page';
-    const TYPE_URL = 'url';
-    const TYPE_EMAIL = 'email';
-    const TYPE_TELEPHONE = 'telephone';
-    const TYPE_FILE = 'file';
-    const TYPE_FOLDER = 'folder';
-    const TYPE_RECORD = 'record';
-    const TYPE_UNKNOWN = 'unknown';
+    public const TYPE_PAGE = 'page';
+    public const TYPE_URL = 'url';
+    public const TYPE_EMAIL = 'email';
+    public const TYPE_TELEPHONE = 'telephone';
+    public const TYPE_FILE = 'file';
+    public const TYPE_FOLDER = 'folder';
+    public const TYPE_RECORD = 'record';
+    public const TYPE_UNKNOWN = 'unknown';
 
     /**
      * All registered LinkHandlers
@@ -52,10 +52,16 @@ class LinkService implements SingletonInterface
      */
     public function __construct()
     {
-        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SYS']['linkHandler'])) {
-            foreach ($GLOBALS['TYPO3_CONF_VARS']['SYS']['linkHandler'] as $type => $handler) {
+        $registeredLinkHandlers = $GLOBALS['TYPO3_CONF_VARS']['SYS']['linkHandler'] ?? [];
+        $registeredLinkHandlers = is_array($registeredLinkHandlers) ? $registeredLinkHandlers : [];
+        /** @var array<string,class-string> $registeredLinkHandlers */
+        if ($registeredLinkHandlers !== []) {
+            foreach ($registeredLinkHandlers as $type => $handlerClassName) {
                 if (!isset($this->handlers[$type]) || !is_object($this->handlers[$type])) {
-                    $this->handlers[$type] = GeneralUtility::makeInstance($handler);
+                    $handler = GeneralUtility::makeInstance($handlerClassName);
+                    if ($handler instanceof LinkHandlingInterface) {
+                        $this->handlers[$type] = $handler;
+                    }
                 }
             }
         }
@@ -110,7 +116,7 @@ class LinkService implements SingletonInterface
             }
             $fragment = $urnParsed['fragment'] ?? null;
 
-            if (is_object($this->handlers[$type])) {
+            if (is_object($this->handlers[$type] ?? null)) {
                 $result = $this->handlers[$type]->resolveHandlerData($data);
                 $result['type'] = $type;
             } else {
@@ -120,13 +126,13 @@ class LinkService implements SingletonInterface
             if ($fragment) {
                 $result['fragment'] = $fragment;
             }
-        } elseif ((strpos($urn, '://') || StringUtility::beginsWith($urn, '//')) && $this->handlers[self::TYPE_URL]) {
+        } elseif (($this->handlers[self::TYPE_URL] ?? false) && PathUtility::hasProtocolAndScheme($urn)) {
             $result = $this->handlers[self::TYPE_URL]->resolveHandlerData(['url' => $urn]);
             $result['type'] = self::TYPE_URL;
-        } elseif (stripos($urn, 'mailto:') === 0 && $this->handlers[self::TYPE_EMAIL]) {
+        } elseif (($this->handlers[self::TYPE_EMAIL] ?? false) && str_starts_with(strtolower($urn), 'mailto:')) {
             $result = $this->handlers[self::TYPE_EMAIL]->resolveHandlerData(['email' => $urn]);
             $result['type'] = self::TYPE_EMAIL;
-        } elseif (stripos($urn, 'tel:') === 0 && $this->handlers[self::TYPE_TELEPHONE]) {
+        } elseif (($this->handlers[self::TYPE_TELEPHONE] ?? false) && str_starts_with(strtolower($urn), 'tel:')) {
             $result = $this->handlers[self::TYPE_TELEPHONE]->resolveHandlerData(['telephone' => $urn]);
             $result['type'] = self::TYPE_TELEPHONE;
         } else {
@@ -142,6 +148,12 @@ class LinkService implements SingletonInterface
                 throw new UnknownUrnException('No valid URN to resolve found', 1457177667);
             }
         }
+
+        // @todo If resolved result (linkDetails) are later used to build an uri using LinkBuilder->build(), it's needed
+        //       to have the original $linkParameter in the result array. Otherwise, places may break like e.g. the
+        //       DatabaseRecordLinkBuilder. Can we safely set this here directly and avoiding calls before build like
+        //       "$linkDetails['typoLinkParameter'] = $redirectTarget;" - e.g. like in the ext:redirects
+        //       TYPO3\CMS\Redirects\Service\RedirectService::resolveLinkDetailsFromLinkTarget() and other places.
 
         return $result;
     }

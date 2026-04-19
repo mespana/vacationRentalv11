@@ -40,7 +40,7 @@ class RecordsXmlSitemapDataProvider extends AbstractXmlSitemapDataProvider
      * @param ContentObjectRenderer|null $cObj
      * @throws MissingConfigurationException
      */
-    public function __construct(ServerRequestInterface $request, string $key, array $config = [], ContentObjectRenderer $cObj = null)
+    public function __construct(ServerRequestInterface $request, string $key, array $config = [], ?ContentObjectRenderer $cObj = null)
     {
         parent::__construct($request, $key, $config, $cObj);
 
@@ -77,7 +77,7 @@ class RecordsXmlSitemapDataProvider extends AbstractXmlSitemapDataProvider
                 $GLOBALS['TCA'][$table]['ctrl']['languageField'],
                 [
                     -1, // All languages
-                    $this->getLanguageId()  // Current language
+                    $this->getLanguageId(),  // Current language
                 ]
             );
         }
@@ -99,7 +99,7 @@ class RecordsXmlSitemapDataProvider extends AbstractXmlSitemapDataProvider
         }
 
         if (!empty($this->config['additionalWhere'])) {
-            $constraints[] = QueryHelper::stripLogicalOperatorPrefix($this->config['additionalWhere']);
+            $constraints[] = QueryHelper::quoteDatabaseIdentifiers($queryBuilder->getConnection(), QueryHelper::stripLogicalOperatorPrefix($this->config['additionalWhere']));
         }
 
         $queryBuilder->getRestrictions()->add(
@@ -116,13 +116,13 @@ class RecordsXmlSitemapDataProvider extends AbstractXmlSitemapDataProvider
         }
 
         $rows = $queryBuilder->orderBy($sortField)
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         foreach ($rows as $row) {
             $item = [
                 'data' => $row,
-                'lastMod' => (int)$row[$lastModifiedField]
+                'lastMod' => (int)$row[$lastModifiedField],
             ];
             if (!empty($changeFreqField)) {
                 $item['changefreq'] = $row[$changeFreqField];

@@ -17,6 +17,7 @@ namespace TYPO3\CMS\Backend\Form;
 
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -28,6 +29,8 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class FormResultCompiler
 {
+    use FormResultTrait;
+
     /**
      * @var array HTML of additional hidden fields rendered by sub containers
      */
@@ -89,12 +92,19 @@ class FormResultCompiler
      */
     public function mergeResult(array $resultArray)
     {
-        $this->doSaveFieldName = $resultArray['doSaveFieldName'];
+        $this->doSaveFieldName = $resultArray['doSaveFieldName'] ?? '';
+        // @todo deprecate inline JavaScript in TYPO3 v12.0
         foreach ($resultArray['additionalJavaScriptPost'] as $element) {
             $this->additionalJavaScriptPost[] = $element;
         }
         if (!empty($resultArray['requireJsModules'])) {
             foreach ($resultArray['requireJsModules'] as $module) {
+                if ($module instanceof JavaScriptModuleInstruction) {
+                    $this->requireJsModules[] = $module;
+                    continue;
+                }
+                // @deprecated Using requireJsModules via arrays is deprecated and will be removed in TYPO3 v12.0. Use JavaScriptModuleInstruction instead.
+                trigger_error('Using requireJsModules via arrays is deprecated and will be removed in TYPO3 v12.0. Use JavaScriptModuleInstruction instead.', E_USER_DEPRECATED);
                 $moduleName = null;
                 $callback = null;
                 if (is_string($module)) {
@@ -182,25 +192,30 @@ class FormResultCompiler
     protected function JSbottom()
     {
         $pageRenderer = $this->getPageRenderer();
-        /** @var \TYPO3\CMS\Backend\Routing\UriBuilder $uriBuilder */
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
 
         // @todo: this is messy here - "additional hidden fields" should be handled elsewhere
         $html = implode(LF, $this->hiddenFieldAccum);
-        $pageRenderer->addJsFile('EXT:backend/Resources/Public/JavaScript/md5.js');
         // load the main module for FormEngine with all important JS functions
-        if (!is_array($this->requireJsModules['TYPO3/CMS/Backend/FormEngine'] ?? null)) {
-            $this->requireJsModules['TYPO3/CMS/Backend/FormEngine'] = [$this->requireJsModules['TYPO3/CMS/Backend/FormEngine']];
-        }
-        $this->requireJsModules['TYPO3/CMS/Backend/FormEngine'][] = 'function(FormEngine) {
-			FormEngine.initialize(
-				' . GeneralUtility::quoteJSvalue((string)$uriBuilder->buildUriFromRoute('wizard_element_browser')) . ',
-				' . ($GLOBALS['TYPO3_CONF_VARS']['SYS']['USdateFormat'] ? '1' : '0') . '
-			);
-		}';
-        $this->requireJsModules['TYPO3/CMS/Backend/FormEngineReview'] = null;
+        $this->requireJsModules[] = JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/FormEngine')
+                ->invoke(
+                    'initialize',
+                    (string)$uriBuilder->buildUriFromRoute('wizard_element_browser'),
+                    (int)(bool)($GLOBALS['TYPO3_CONF_VARS']['SYS']['USdateFormat'] ?? false)
+                );
+        $this->requireJsModules[] = JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/FormEngineReview');
 
         foreach ($this->requireJsModules as $moduleName => $callbacks) {
+            if ($callbacks instanceof JavaScriptModuleInstruction) {
+                $pageRenderer->getJavaScriptRenderer()->addJavaScriptModuleInstruction($callbacks);
+                continue;
+            }
+
+            // legacy handling, in case callbacks for `TYPO3/CMS/Backend/FormEngine` were assigned already,
+            // previously the structure was like `[moduleName => [ callback-A, callback-B, ... ]]`
+            // @deprecated Using requireJsModules callbacks are deprecated and will be removed in TYPO3 v12.0. Use JavaScriptModuleInstruction instead.
+            trigger_error('Using requireJsModules callbacks are deprecated and will be removed in TYPO3 v12.0. Use JavaScriptModuleInstruction instead.', E_USER_DEPRECATED);
+
             if (!is_array($callbacks)) {
                 $callbacks = [$callbacks];
             }
@@ -208,17 +223,10 @@ class FormResultCompiler
                 $pageRenderer->loadRequireJsModule($moduleName, $callback);
             }
         }
-        $backendUser = $this->getBackendUserAuthentication();
-
-        // Make textareas resizable and flexible ("autogrow" in height)
-        $textareaSettings = [
-            'autosize'  => (bool)$backendUser->uc['resizeTextareas_Flexible'],
-        ];
-        $pageRenderer->addInlineSettingArray('Textarea', $textareaSettings);
 
         $pageRenderer->addJsFile('EXT:backend/Resources/Public/JavaScript/jsfunc.tbe_editor.js');
         // Needed for FormEngine manipulation (date picker)
-        $dateFormat = ($GLOBALS['TYPO3_CONF_VARS']['SYS']['USdateFormat'] ? ['MM-DD-YYYY', 'HH:mm MM-DD-YYYY'] : ['DD-MM-YYYY', 'HH:mm DD-MM-YYYY']);
+        $dateFormat = ($GLOBALS['TYPO3_CONF_VARS']['SYS']['USdateFormat'] ? ['MM-DD-Y', 'HH:mm MM-DD-Y'] : ['DD-MM-Y', 'HH:mm DD-MM-Y']);
         $pageRenderer->addInlineSetting('DateTimePicker', 'DateFormat', $dateFormat);
 
         $pageRenderer->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/locallang_core.xlf', 'file_upload');
@@ -227,6 +235,8 @@ class FormResultCompiler
                 $pageRenderer->addInlineLanguageLabelFile($additionalInlineLanguageLabelFile);
             }
         }
+
+        $pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/FormEngine/RequestUpdate');
 
         // todo: change these things in JS
         $pageRenderer->addInlineLanguageLabelArray([
@@ -243,6 +253,7 @@ class FormResultCompiler
         if (!empty($this->inlineData)) {
             $pageRenderer->addInlineSettingArray('FormEngineInline', $this->inlineData);
         }
+        // @todo deprecate inline JavaScript in TYPO3 v12.0
         $out = LF . implode(LF, $this->additionalJavaScriptPost);
 
         return $html . LF . "\t" . GeneralUtility::wrapJS($out);

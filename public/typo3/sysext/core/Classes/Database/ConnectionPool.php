@@ -47,7 +47,7 @@ class ConnectionPool
     /**
      * @var string
      */
-    const DEFAULT_CONNECTION_NAME = 'Default';
+    public const DEFAULT_CONNECTION_NAME = 'Default';
 
     /**
      * @var Connection[]
@@ -73,8 +73,8 @@ class ConnectionPool
         'pdo_pgsql' => PDOPgSqlDriver::class,
         'pdo_sqlsrv' => PDOSqlsrvDriver::class,
         // TODO: not supported yet, need to be checked later
-//        'pdo_oci' => PDOOCIDriver::class,
-//        'drizzle_pdo_mysql' => DrizzlePDOMySQLDriver::class,
+        //        'pdo_oci' => PDOOCIDriver::class,
+        //        'drizzle_pdo_mysql' => DrizzlePDOMySQLDriver::class,
     ];
 
     /**
@@ -111,7 +111,7 @@ class ConnectionPool
      *
      * @param string $connectionName
      * @return Connection
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      */
     public function getConnectionByName(string $connectionName): Connection
     {
@@ -144,6 +144,18 @@ class ConnectionPool
                 '" needs to be a subclass of "' . Connection::class . '".',
                 1459422968
             );
+        }
+
+        // Transform TYPO3 `tableoptions` to valid `doctrine/dbal` connection param option `defaultTableOptions`
+        // @todo TYPO3 database configuration should be changed to directly write defaultTableOptions instead,
+        //       with proper upgrade migration. Along with that, default table options for MySQL in
+        //       testing-framework and core should be adjusted.
+        if (isset($connectionParams['tableoptions'])) {
+            $connectionParams['defaultTableOptions'] = array_replace(
+                $connectionParams['defaultTableOptions'] ?? [],
+                $connectionParams['tableoptions']
+            );
+            unset($connectionParams['tableoptions']);
         }
 
         static::$connections[$connectionName] = $this->getDatabaseConnection($connectionParams);

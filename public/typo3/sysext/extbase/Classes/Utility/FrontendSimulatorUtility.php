@@ -34,16 +34,14 @@ class FrontendSimulatorUtility
     protected static $tsfeBackup;
 
     /**
-     * Sets the $TSFE->cObjectDepthCounter in Backend mode
-     * This somewhat hacky work around is currently needed because the cObjGetSingle() function of \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer relies on this setting
+     * \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer->cObjGetSingle() relies on $GLOBALS['TSFE']
      *
      * @param ContentObjectRenderer|null $cObj
      */
-    public static function simulateFrontendEnvironment(ContentObjectRenderer $cObj = null): void
+    public static function simulateFrontendEnvironment(?ContentObjectRenderer $cObj = null): void
     {
         self::$tsfeBackup = $GLOBALS['TSFE'] ?? null;
         $GLOBALS['TSFE'] = new \stdClass();
-        $GLOBALS['TSFE']->cObjectDepthCounter = 100;
         $GLOBALS['TSFE']->cObj = $cObj ?? GeneralUtility::makeInstance(ContentObjectRenderer::class);
     }
 

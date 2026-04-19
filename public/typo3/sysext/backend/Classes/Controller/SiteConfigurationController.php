@@ -28,8 +28,10 @@ use TYPO3\CMS\Backend\Form\NodeFactory;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Template\Components\ButtonBar;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Configuration\Exception\SiteConfigurationWriteException;
 use TYPO3\CMS\Core\Configuration\SiteConfiguration;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\HiddenRestriction;
@@ -39,11 +41,16 @@ use TYPO3\CMS\Core\Exception\SiteNotFoundException;
 use TYPO3\CMS\Core\Http\HtmlResponse;
 use TYPO3\CMS\Core\Http\RedirectResponse;
 use TYPO3\CMS\Core\Imaging\Icon;
+use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
+use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Site\Entity\Site;
 use TYPO3\CMS\Core\Site\SiteFinder;
+use TYPO3\CMS\Core\SysLog\Action\Site as SiteAction;
+use TYPO3\CMS\Core\SysLog\Error as SystemLogErrorClassification;
+use TYPO3\CMS\Core\SysLog\Type;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
@@ -71,18 +78,24 @@ class SiteConfigurationController
      */
     protected $view;
 
-    /**
-     * @var SiteFinder
-     */
-    protected $siteFinder;
+    protected SiteFinder $siteFinder;
+    protected IconFactory $iconFactory;
+    protected PageRenderer $pageRenderer;
+    protected UriBuilder $uriBuilder;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
 
-    /**
-     * Default constructor
-     */
-    public function __construct()
-    {
-        $this->siteFinder = GeneralUtility::makeInstance(SiteFinder::class);
-        $this->moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
+    public function __construct(
+        SiteFinder $siteFinder,
+        IconFactory $iconFactory,
+        PageRenderer $pageRenderer,
+        UriBuilder $uriBuilder,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
+        $this->siteFinder = $siteFinder;
+        $this->iconFactory = $iconFactory;
+        $this->pageRenderer = $pageRenderer;
+        $this->uriBuilder = $uriBuilder;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
     }
 
     /**
@@ -93,11 +106,12 @@ class SiteConfigurationController
      */
     public function handleRequest(ServerRequestInterface $request): ResponseInterface
     {
+        $this->moduleTemplate = $this->moduleTemplateFactory->create($request);
         // forcing uncached sites will re-initialize `SiteFinder`
         // which is used later by FormEngine (implicit behavior)
         $this->siteFinder->getAllSites(false);
-        $this->moduleTemplate->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/ContextMenu');
-        $this->moduleTemplate->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/Modal');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ContextMenu');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Modal');
         $action = $request->getQueryParams()['action'] ?? $request->getParsedBody()['action'] ?? 'overview';
 
         if (!in_array($action, self::ALLOWED_ACTIONS, true)) {
@@ -117,10 +131,12 @@ class SiteConfigurationController
     /**
      * List pages that have 'is_siteroot' flag set - those that have the globe icon in page tree.
      * Link to Add / Edit / Delete for each.
+     *
+     * @param ServerRequestInterface $request
      */
-    protected function overviewAction(): void
+    protected function overviewAction(ServerRequestInterface $request): void
     {
-        $this->configureOverViewDocHeader();
+        $this->configureOverViewDocHeader($request->getAttribute('normalizedParams')->getRequestUri());
         $allSites = $this->siteFinder->getAllSites();
         $pages = $this->getAllSitePages();
         $unassignedSites = [];
@@ -134,6 +150,9 @@ class SiteConfigurationController
             }
         }
 
+        $this->moduleTemplate->setTitle(
+            $this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_module.xlf:mlang_tabs_tab')
+        );
         $this->view->assignMultiple([
             'pages' => $pages,
             'unassignedSites' => $unassignedSites,
@@ -173,8 +192,7 @@ class SiteConfigurationController
             throw new \RuntimeException('Existing config for site ' . $siteIdentifier . ' not found', 1521561226);
         }
 
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        $returnUrl = $uriBuilder->buildUriFromRoute('site_configuration');
+        $returnUrl = $this->uriBuilder->buildUriFromRoute('site_configuration');
 
         $formDataGroup = GeneralUtility::makeInstance(SiteConfigurationDataGroup::class);
         $formDataCompiler = GeneralUtility::makeInstance(FormDataCompiler::class, $formDataGroup);
@@ -202,6 +220,11 @@ class SiteConfigurationController
         $this->view->assign('returnUrl', $returnUrl);
         $this->view->assign('formEngineHtml', $formResult['html']);
         $this->view->assign('formEngineFooter', $formResultCompiler->printNeededJSFunctions());
+
+        $this->moduleTemplate->setTitle(
+            $this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_module.xlf:mlang_tabs_tab'),
+            $siteIdentifier ?? ''
+        );
     }
 
     /**
@@ -217,10 +240,9 @@ class SiteConfigurationController
         // @todo: We might be able to get rid of that later
         $GLOBALS['TCA'] = array_merge($GLOBALS['TCA'], GeneralUtility::makeInstance(SiteTcaConfiguration::class)->getTca());
 
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         $siteTca = GeneralUtility::makeInstance(SiteTcaConfiguration::class)->getTca();
 
-        $overviewRoute = $uriBuilder->buildUriFromRoute('site_configuration', ['action' => 'overview']);
+        $overviewRoute = $this->uriBuilder->buildUriFromRoute('site_configuration', ['action' => 'overview']);
         $parsedBody = $request->getParsedBody();
         if (isset($parsedBody['closeDoc']) && (int)$parsedBody['closeDoc'] === 1) {
             // Closing means no save, just redirect to overview
@@ -252,7 +274,7 @@ class SiteConfigurationController
             $currentSiteConfiguration = [];
             $isNewConfiguration = true;
             $pageId = (int)$parsedBody['rootPageId'];
-            if (!$pageId > 0) {
+            if ($pageId <= 0) {
                 // Early validation of rootPageId - it must always be given and greater than 0
                 throw new \RuntimeException('No root page id found', 1521719709);
             }
@@ -316,6 +338,62 @@ class SiteConfigurationController
                         }
                         break;
 
+                    case 'siteLanguage':
+                        if (!isset($siteTca['site_language'])) {
+                            throw new \RuntimeException('Required foreign table site_language does not exist', 1624286811);
+                        }
+                        if (!isset($siteTca['site_language']['columns']['languageId'])
+                            || ($siteTca['site_language']['columns']['languageId']['config']['type'] ?? '') !== 'select'
+                        ) {
+                            throw new \RuntimeException(
+                                'Required foreign field languageId does not exist or is not of type select',
+                                1624286812
+                            );
+                        }
+                        $newSysSiteData[$fieldName] = [];
+                        $lastLanguageId = $this->getLastLanguageId();
+                        foreach (GeneralUtility::trimExplode(',', $fieldValue, true) as $childRowId) {
+                            if (!isset($data['site_language'][$childRowId])) {
+                                if (!empty($currentSiteConfiguration[$fieldName][$childRowId])) {
+                                    $newSysSiteData[$fieldName][] = $currentSiteConfiguration[$fieldName][$childRowId];
+                                    continue;
+                                }
+                                throw new \RuntimeException('No data found for table site_language with id ' . $childRowId, 1624286813);
+                            }
+                            $childRowData = [];
+                            foreach ($data['site_language'][$childRowId] ?? [] as $childFieldName => $childFieldValue) {
+                                if ($childFieldName === 'pid') {
+                                    // pid is added by default, but not relevant for yml storage
+                                    continue;
+                                }
+                                if ($childFieldName === 'languageId'
+                                    && (int)$childFieldValue === PHP_INT_MAX
+                                    && str_starts_with($childRowId, 'NEW')
+                                ) {
+                                    // In case we deal with a new site language, whose "languageID" field is
+                                    // set to the PHP_INT_MAX placeholder, the next available language ID has
+                                    // to be used (auto-increment).
+                                    $childRowData[$childFieldName] = ++$lastLanguageId;
+                                    continue;
+                                }
+                                $type = $siteTca['site_language']['columns'][$childFieldName]['config']['type'];
+                                switch ($type) {
+                                    case 'input':
+                                    case 'select':
+                                    case 'text':
+                                        $childRowData[$childFieldName] = $childFieldValue;
+                                        break;
+                                    case 'check':
+                                        $childRowData[$childFieldName] = (bool)$childFieldValue;
+                                        break;
+                                    default:
+                                        throw new \RuntimeException('TCA type ' . $type . ' not implemented in site handling', 1624286814);
+                                }
+                            }
+                            $newSysSiteData[$fieldName][] = $childRowData;
+                        }
+                        break;
+
                     case 'select':
                         if (MathUtility::canBeInterpretedAsInteger($fieldValue)) {
                             $fieldValue = (int)$fieldValue;
@@ -335,24 +413,34 @@ class SiteConfigurationController
                 }
             }
 
-            // keep root config objects not given via GUI
-            // this way extension authors are able to use their own objects on root level
-            // that are not configurable via GUI
-            // however: we overwrite the full subset of any GUI object to make sure we have a clean state
-            $newSysSiteData = array_merge($currentSiteConfiguration, $newSysSiteData);
-            $newSiteConfiguration = $this->validateFullStructure($newSysSiteData);
+            $newSiteConfiguration = $this->validateFullStructure(
+                $this->getMergeSiteData($currentSiteConfiguration, $newSysSiteData)
+            );
 
             // Persist the configuration
             $siteConfigurationManager = GeneralUtility::makeInstance(SiteConfiguration::class);
-            if (!$isNewConfiguration && $currentIdentifier !== $siteIdentifier) {
-                $siteConfigurationManager->rename($currentIdentifier, $siteIdentifier);
+            try {
+                if (!$isNewConfiguration && $currentIdentifier !== $siteIdentifier) {
+                    $siteConfigurationManager->rename($currentIdentifier, $siteIdentifier);
+                    $this->getBackendUser()->writelog(Type::SITE, SiteAction::RENAME, SystemLogErrorClassification::MESSAGE, 0, 'Site configuration \'%s\' was renamed to \'%s\'.', [$currentIdentifier, $siteIdentifier], 'site');
+                }
+                $siteConfigurationManager->write($siteIdentifier, $newSiteConfiguration, true);
+                if ($isNewConfiguration) {
+                    $this->getBackendUser()->writelog(Type::SITE, SiteAction::CREATE, SystemLogErrorClassification::MESSAGE, 0, 'Site configuration \'%s\' was created.', [$siteIdentifier], 'site');
+                } else {
+                    $this->getBackendUser()->writelog(Type::SITE, SiteAction::UPDATE, SystemLogErrorClassification::MESSAGE, 0, 'Site configuration \'%s\' was updated.', [$siteIdentifier], 'site');
+                }
+            } catch (SiteConfigurationWriteException $e) {
+                $flashMessage = GeneralUtility::makeInstance(FlashMessage::class, $e->getMessage(), '', FlashMessage::WARNING, true);
+                $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
+                $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
+                $defaultFlashMessageQueue->enqueue($flashMessage);
             }
-            $siteConfigurationManager->write($siteIdentifier, $newSiteConfiguration);
         } catch (SiteValidationErrorException $e) {
             // Do not store new config if a validation error is thrown, but redirect only to show a generated flash message
         }
 
-        $saveRoute = $uriBuilder->buildUriFromRoute('site_configuration', ['action' => 'edit', 'site' => $siteIdentifier]);
+        $saveRoute = $this->uriBuilder->buildUriFromRoute('site_configuration', ['action' => 'edit', 'site' => $siteIdentifier]);
         if ($isSaveClose) {
             return new RedirectResponse($overviewRoute);
         }
@@ -582,10 +670,17 @@ class SiteConfigurationController
         if (empty($siteIdentifier)) {
             throw new \RuntimeException('Not site identifier given', 1521565182);
         }
-        // Verify site does exist, method throws if not
-        GeneralUtility::makeInstance(SiteConfiguration::class)->delete($siteIdentifier);
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        $overviewRoute = $uriBuilder->buildUriFromRoute('site_configuration', ['action' => 'overview']);
+        try {
+            // Verify site does exist, method throws if not
+            GeneralUtility::makeInstance(SiteConfiguration::class)->delete($siteIdentifier);
+            $this->getBackendUser()->writelog(Type::SITE, SiteAction::DELETE, SystemLogErrorClassification::MESSAGE, 0, 'Site configuration \'%s\' was deleted.', [$siteIdentifier], 'site');
+        } catch (SiteConfigurationWriteException $e) {
+            $flashMessage = GeneralUtility::makeInstance(FlashMessage::class, $e->getMessage(), '', FlashMessage::WARNING, true);
+            $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
+            $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
+            $defaultFlashMessageQueue->enqueue($flashMessage);
+        }
+        $overviewRoute = $this->uriBuilder->buildUriFromRoute('site_configuration', ['action' => 'overview']);
         return new RedirectResponse($overviewRoute);
     }
 
@@ -608,7 +703,6 @@ class SiteConfigurationController
      */
     protected function configureEditViewDocHeader(): void
     {
-        $iconFactory = $this->moduleTemplate->getIconFactory();
         $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
         $lang = $this->getLanguageService();
         $closeButton = $buttonBar->makeLinkButton()
@@ -616,43 +710,40 @@ class SiteConfigurationController
             ->setClasses('t3js-editform-close')
             ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:rm.closeDoc'))
             ->setShowLabelText(true)
-            ->setIcon($iconFactory->getIcon('actions-close', Icon::SIZE_SMALL));
+            ->setIcon($this->iconFactory->getIcon('actions-close', Icon::SIZE_SMALL));
         $saveButton = $buttonBar->makeInputButton()
             ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:rm.saveDoc'))
             ->setName('_savedok')
             ->setValue('1')
             ->setShowLabelText(true)
             ->setForm('siteConfigurationController')
-            ->setIcon($iconFactory->getIcon('actions-document-save', Icon::SIZE_SMALL));
+            ->setIcon($this->iconFactory->getIcon('actions-document-save', Icon::SIZE_SMALL));
         $buttonBar->addButton($closeButton);
         $buttonBar->addButton($saveButton, ButtonBar::BUTTON_POSITION_LEFT, 2);
     }
 
     /**
      * Create document header buttons of "overview" action
+     *
+     * @param string $requestUri
      */
-    protected function configureOverViewDocHeader(): void
+    protected function configureOverViewDocHeader(string $requestUri): void
     {
-        $iconFactory = $this->moduleTemplate->getIconFactory();
         $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
         $reloadButton = $buttonBar->makeLinkButton()
-            ->setHref(GeneralUtility::getIndpEnv('REQUEST_URI'))
+            ->setHref($requestUri)
             ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.reload'))
-            ->setIcon($iconFactory->getIcon('actions-refresh', Icon::SIZE_SMALL));
+            ->setIcon($this->iconFactory->getIcon('actions-refresh', Icon::SIZE_SMALL));
         $buttonBar->addButton($reloadButton, ButtonBar::BUTTON_POSITION_RIGHT);
-        if ($this->getBackendUser()->mayMakeShortcut()) {
-            $getVars = ['id', 'route'];
-            $shortcutButton = $buttonBar->makeShortcutButton()
-                ->setModuleName('site_configuration')
-                ->setGetVariables($getVars);
-            $buttonBar->addButton($shortcutButton, ButtonBar::BUTTON_POSITION_RIGHT);
-        }
+        $shortcutButton = $buttonBar->makeShortcutButton()
+            ->setRouteIdentifier('site_configuration')
+            ->setDisplayName($this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_module.xlf:mlang_labels_tablabel'));
+        $buttonBar->addButton($shortcutButton, ButtonBar::BUTTON_POSITION_RIGHT);
     }
 
     /**
      * Returns a list of pages that have 'is_siteroot' set
-     *
-     * @return array
+     * or are on pid 0 and not in list of excluded doktypes
      */
     protected function getAllSitePages(): array
     {
@@ -667,17 +758,22 @@ class SiteConfigurationController
                 $queryBuilder->expr()->orX(
                     $queryBuilder->expr()->andX(
                         $queryBuilder->expr()->eq('pid', 0),
-                        $queryBuilder->expr()->neq('doktype', PageRepository::DOKTYPE_SYSFOLDER)
+                        $queryBuilder->expr()->notIn('doktype', [
+                            PageRepository::DOKTYPE_SYSFOLDER,
+                            PageRepository::DOKTYPE_SPACER,
+                            PageRepository::DOKTYPE_RECYCLER,
+                            PageRepository::DOKTYPE_LINK,
+                        ])
                     ),
                     $queryBuilder->expr()->eq('is_siteroot', 1)
                 )
             )
             ->orderBy('pid')
             ->addOrderBy('sorting')
-            ->execute();
+            ->executeQuery();
 
         $pages = [];
-        while ($row = $statement->fetch()) {
+        while ($row = $statement->fetchAssociative()) {
             $row['rootline'] = BackendUtility::BEgetRootLine((int)$row['uid']);
             array_pop($row['rootline']);
             $row['rootline'] = array_reverse($row['rootline']);
@@ -720,6 +816,53 @@ class SiteConfigurationController
         return array_filter($duplicatedEntryPoints, static function (array $variants): bool {
             return count($variants) > 1 || reset($variants) > 1;
         }, ARRAY_FILTER_USE_BOTH);
+    }
+
+    /**
+     * Returns the last (highest) language id from all sites
+     *
+     * @return int
+     */
+    protected function getLastLanguageId(): int
+    {
+        $lastLanguageId = 0;
+        foreach (GeneralUtility::makeInstance(SiteFinder::class)->getAllSites() as $site) {
+            foreach ($site->getAllLanguages() as $language) {
+                if ($language->getLanguageId() > $lastLanguageId) {
+                    $lastLanguageId = $language->getLanguageId();
+                }
+            }
+        }
+        return $lastLanguageId;
+    }
+
+    /**
+     * Method keeps root config objects, which are not given via GUI. This way,
+     * extension authors are able to use their own objects on root level that are
+     * not configurable via GUI. However: We overwrite the full subset of any GUI
+     * object to make sure we have a clean state.
+     *
+     * Additionally, we also keep the baseVariants of languages, since they
+     * can't be modified via the GUI, but are part of the public API.
+     */
+    protected function getMergeSiteData(array $currentSiteConfiguration, array $newSysSiteData): array
+    {
+        $newSysSiteData = array_merge($currentSiteConfiguration, $newSysSiteData);
+
+        // @todo: this should go away, once base variants for languages are managable via the GUI.
+        $existingLanguageConfigurationsWithBaseVariants = [];
+        foreach ($currentSiteConfiguration['languages'] ?? [] as $languageConfiguration) {
+            if (isset($languageConfiguration['baseVariants'])) {
+                $existingLanguageConfigurationsWithBaseVariants[$languageConfiguration['languageId']] = $languageConfiguration['baseVariants'];
+            }
+        }
+        foreach ($newSysSiteData['languages'] ?? [] as $key => $languageConfiguration) {
+            if (isset($existingLanguageConfigurationsWithBaseVariants[$languageConfiguration['languageId']])) {
+                $newSysSiteData['languages'][$key]['baseVariants'] = $existingLanguageConfigurationsWithBaseVariants[$languageConfiguration['languageId']];
+            }
+        }
+
+        return $newSysSiteData;
     }
 
     /**

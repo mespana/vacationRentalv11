@@ -16,13 +16,15 @@
 namespace TYPO3\CMS\Extbase\Mvc\Controller;
 
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Mvc\Request;
-use TYPO3\CMS\Extbase\Mvc\Response;
 use TYPO3\CMS\Extbase\Mvc\Web\Routing\UriBuilder;
 use TYPO3\CMS\Extbase\Service\ExtensionService;
 
 /**
  * The controller context contains information from the controller
+ *
+ * @deprecated since v11, will be removed with v12
  */
 class ControllerContext
 {
@@ -32,17 +34,12 @@ class ControllerContext
     protected $request;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Mvc\Response
-     */
-    protected $response;
-
-    /**
      * @var \TYPO3\CMS\Extbase\Mvc\Controller\Arguments
      */
     protected $arguments;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Mvc\Web\Routing\UriBuilder
+     * @var UriBuilder
      */
     protected $uriBuilder;
 
@@ -98,26 +95,6 @@ class ControllerContext
     }
 
     /**
-     * Set the response of the controller
-     *
-     * @param \TYPO3\CMS\Extbase\Mvc\Response $response
-     */
-    public function setResponse(Response $response)
-    {
-        $this->response = $response;
-    }
-
-    /**
-     * Get the response of the controller
-     *
-     * @return \TYPO3\CMS\Extbase\Mvc\Response
-     */
-    public function getResponse()
-    {
-        return $this->response;
-    }
-
-    /**
      * Set the arguments of the controller
      *
      * @param \TYPO3\CMS\Extbase\Mvc\Controller\Arguments $arguments
@@ -138,7 +115,7 @@ class ControllerContext
     }
 
     /**
-     * @param \TYPO3\CMS\Extbase\Mvc\Web\Routing\UriBuilder $uriBuilder
+     * @param UriBuilder $uriBuilder
      */
     public function setUriBuilder(UriBuilder $uriBuilder)
     {
@@ -146,16 +123,24 @@ class ControllerContext
     }
 
     /**
-     * @return \TYPO3\CMS\Extbase\Mvc\Web\Routing\UriBuilder
+     * @return UriBuilder
+     * @deprecated since v11, will be removed in v12
      */
     public function getUriBuilder()
     {
+        if (!$this->uriBuilder) {
+            $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
+            if ($this->request) {
+                $this->uriBuilder->setRequest($this->request);
+            }
+        }
         return $this->uriBuilder;
     }
 
     /**
      * @param string $identifier Queue-identifier
      * @return \TYPO3\CMS\Core\Messaging\FlashMessageQueue
+     * @deprecated since v11, will be removed in v12
      */
     public function getFlashMessageQueue($identifier = null)
     {

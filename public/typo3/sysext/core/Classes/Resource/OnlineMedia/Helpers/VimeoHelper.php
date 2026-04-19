@@ -29,11 +29,12 @@ class VimeoHelper extends AbstractOEmbedHelper
      * Return NULL if you want to use core default behaviour
      *
      * @param File $file
-     * @param bool $relativeToCurrentScript
+     * @param bool $relativeToCurrentScript Deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
      * @return string|null
      */
     public function getPublicUrl(File $file, $relativeToCurrentScript = false)
     {
+        // @deprecated $relativeToCurrentScript since v11, will be removed in TYPO3 v12.0
         $videoId = $this->getOnlineMediaId($file);
         return sprintf('https://vimeo.com/%s', rawurlencode($videoId));
     }
@@ -50,10 +51,12 @@ class VimeoHelper extends AbstractOEmbedHelper
         $temporaryFileName = $this->getTempFolderPath() . 'vimeo_' . md5($videoId) . '.jpg';
         if (!file_exists($temporaryFileName)) {
             $oEmbedData = $this->getOEmbedData($videoId);
-            $previewImage = GeneralUtility::getUrl($oEmbedData['thumbnail_url']);
-            if ($previewImage !== false) {
-                file_put_contents($temporaryFileName, $previewImage);
-                GeneralUtility::fixPermissions($temporaryFileName);
+            if (!empty($oEmbedData['thumbnail_url'])) {
+                $previewImage = GeneralUtility::getUrl($oEmbedData['thumbnail_url']);
+                if ($previewImage !== false) {
+                    file_put_contents($temporaryFileName, $previewImage);
+                    GeneralUtility::fixPermissions($temporaryFileName);
+                }
             }
         }
         return $temporaryFileName;
@@ -74,7 +77,7 @@ class VimeoHelper extends AbstractOEmbedHelper
         // - vimeo.com/<code>/<optionalPrivateCode> # Share URL
         // - vimeo.com/event/<code>
         // - player.vimeo.com/video/<code>/<optionalPrivateCode> # URL form iframe embed code, can also get code from full iframe snippet
-        if (preg_match('/vimeo\.com\/(?:video|event\/)?([0-9a-z\/]+)/i', $url, $matches)) {
+        if (preg_match('/vimeo\.com\/(?:video\/|event\/)?([0-9a-z\/]+)/i', $url, $matches)) {
             $videoId = $matches[1];
         }
         if (empty($videoId)) {

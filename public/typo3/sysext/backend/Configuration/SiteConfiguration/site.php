@@ -29,7 +29,7 @@ return [
                 'readOnly' => true,
                 'renderType' => 'selectSingle',
                 'foreign_table' => 'pages',
-                'foreign_table_where' => ' AND (is_siteroot=1 OR (pid=0 AND doktype IN (1,6,7))) AND l10n_parent = 0 ORDER BY pid, sorting',
+                'foreign_table_where' => ' AND ({#is_siteroot}=1 OR ({#pid}=0 AND {#doktype} IN (1,6,7))) AND {#l10n_parent} = 0 ORDER BY pid, sorting',
             ],
         ],
         'base' => [
@@ -64,19 +64,9 @@ return [
         ],
         'languages' => [
             'label' => 'LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site.languages',
+            'description' => 'LLL:EXT:backend/Resources/Private/Language/locallang_siteconfiguration_tca.xlf:site.languages.description',
             'config' => [
-                'type' => 'inline',
-                'foreign_table' => 'site_language',
-                'foreign_selector' => 'languageId',
-                'foreign_unique' => 'languageId',
-                'size' => 4,
-                'minitems' => 1,
-                'appearance' => [
-                    'collapseAll' => true,
-                    'enabledControls' => [
-                        'info' => false,
-                    ],
-                ],
+                'type' => 'siteLanguage',
             ],
         ],
         'errorHandling' => [
@@ -116,10 +106,10 @@ return [
     ],
     'palettes' => [
         'default' => [
-            'showitem' => 'rootPageId, identifier, --linebreak--, websiteTitle'
+            'showitem' => 'rootPageId, identifier, --linebreak--, websiteTitle',
         ],
         'base' => [
-            'showitem' => 'base, baseVariants'
-        ]
-    ]
+            'showitem' => 'base, baseVariants',
+        ],
+    ],
 ];

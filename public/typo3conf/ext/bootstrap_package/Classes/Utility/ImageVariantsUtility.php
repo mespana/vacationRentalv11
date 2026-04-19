@@ -114,12 +114,12 @@ class ImageVariantsUtility
             ) {
                 continue;
             }
-            $settings['multiplier'] = gettype($settings['multiplier']) === 'double' ? (float) $settings['multiplier'] : (int) $settings['multiplier'];
             $workingSizes[substr($key, 0, -1) . ''] = [
                 'multiplier' => 1 * $settings['multiplier'],
             ];
         }
 
+        // @phpstan-ignore-next-line
         if (!isset($workingSizes['1'])) {
             $workingSizes['1'] = ['multiplier' => 1];
         }

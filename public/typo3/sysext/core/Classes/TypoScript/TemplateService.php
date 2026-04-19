@@ -15,10 +15,9 @@
 
 namespace TYPO3\CMS\Core\TypoScript;
 
+use Psr\Log\LogLevel;
 use TYPO3\CMS\Core\Cache\CacheManager;
-use TYPO3\CMS\Core\Compatibility\PublicPropertyDeprecationTrait;
 use TYPO3\CMS\Core\Context\Context;
-use TYPO3\CMS\Core\Context\TypoScriptAspect;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\AbstractRestrictionContainer;
@@ -34,6 +33,7 @@ use TYPO3\CMS\Core\TypoScript\Parser\TypoScriptParser;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Utility\PathUtility;
 use TYPO3\CMS\Frontend\Configuration\TypoScript\ConditionMatching\ConditionMatcher;
 use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
 
@@ -44,15 +44,6 @@ use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
  */
 class TemplateService
 {
-    use PublicPropertyDeprecationTrait;
-
-    /**
-     * @var string[]
-     */
-    private $deprecatedPublicProperties = [
-        'forceTemplateParsing' => 'Using tmpl->forceTemplateParsing is deprecated and will no longer work with TYPO3 v11.0. Use TypoScriptAspect from Context instead.'
-    ];
-
     /**
      * option to enable logging, time-tracking (FE-only)
      * usually, this is only done when
@@ -68,14 +59,6 @@ class TemplateService
      * @var bool
      */
     public $tt_track = true;
-
-    /**
-     * If set, the template is always rendered. Used from Admin Panel.
-     *
-     * @var bool
-     * @deprecated
-     */
-    private $forceTemplateParsing = false;
 
     /**
      * This array is passed on to matchObj by generateConfig().
@@ -95,14 +78,12 @@ class TemplateService
     protected $matchAll = false;
 
     /**
-     * Externally set breakpoints (used by Backend Modules)
-     *
-     * @var int
+     * @deprecated Unused since v11, will be removed in v12
      */
     public $ext_constants_BRP = 0;
 
     /**
-     * @var int
+     * @deprecated Unused since v11, will be removed in v12
      */
     public $ext_config_BRP = 0;
 
@@ -206,13 +187,6 @@ class TemplateService
     protected $rowSum;
 
     /**
-     * The current site title field.
-     *
-     * @var string
-     */
-    protected $sitetitle = '';
-
-    /**
      * Tracking all conditions found during parsing of TypoScript. Used for the "all" key in currentPageData
      *
      * @var array|null
@@ -312,7 +286,7 @@ class TemplateService
      * @param PackageManager|null $packageManager
      * @param TypoScriptFrontendController|null $frontendController
      */
-    public function __construct(Context $context = null, PackageManager $packageManager = null, TypoScriptFrontendController $frontendController = null)
+    public function __construct(?Context $context = null, ?PackageManager $packageManager = null, ?TypoScriptFrontendController $frontendController = null)
     {
         $this->context = $context ?? GeneralUtility::makeInstance(Context::class);
         $this->packageManager = $packageManager ?? GeneralUtility::makeInstance(PackageManager::class);
@@ -384,7 +358,8 @@ class TemplateService
      */
     public function getCurrentPageData(int $pageId, string $mountPointValue)
     {
-        return GeneralUtility::makeInstance(CacheManager::class)->getCache('pagesection')->get($pageId . '_' . GeneralUtility::md5int($mountPointValue));
+        return GeneralUtility::makeInstance(CacheManager::class)->getCache('pagesection')
+            ->get($pageId . '_' . $this->context->getPropertyFromAspect('language', 'id') . '_' . GeneralUtility::md5int($mountPointValue));
     }
 
     /**
@@ -396,8 +371,7 @@ class TemplateService
     public function matching($cc)
     {
         if (is_array($cc['all'])) {
-            /** @var ConditionMatcher $matchObj */
-            $matchObj = GeneralUtility::makeInstance(ConditionMatcher::class);
+            $matchObj = GeneralUtility::makeInstance(ConditionMatcher::class, null, null, null, $this->absoluteRootLine);
             $matchObj->setRootline((array)($cc['rootLine'] ?? []));
             $sectionsMatch = [];
             foreach ($cc['all'] as $key => $pre) {
@@ -421,10 +395,6 @@ class TemplateService
     public function start($theRootLine)
     {
         $cc = [];
-        // @deprecated - can be removed with TYPO3 v11.0
-        if ((bool)$this->forceTemplateParsing) {
-            $this->context->setAspect('typoscript', GeneralUtility::makeInstance(TypoScriptAspect::class, true));
-        }
         if (is_array($theRootLine)) {
             $constantsData = [];
             $setupData = [];
@@ -484,11 +454,11 @@ class TemplateService
                 $this->setup_constants = $constantsData;
                 $this->setup = $setupData;
                 if ($this->tt_track) {
-                    $this->getTimeTracker()->setTSlogMessage('Using cached TS template data');
+                    $this->getTimeTracker()->setTSlogMessage('Using cached TS template data', LogLevel::INFO);
                 }
             } else {
                 if ($this->tt_track) {
-                    $this->getTimeTracker()->setTSlogMessage('Not using any cached TS data');
+                    $this->getTimeTracker()->setTSlogMessage('Not using any cached TS data', LogLevel::INFO);
                 }
 
                 // Make configuration
@@ -505,7 +475,7 @@ class TemplateService
                 // This stores the data.
                 $this->setCacheEntry($cacheIdentifier, ['constants' => $this->setup_constants, 'setup' => $this->setup], 'TS_TEMPLATE');
                 if ($this->tt_track) {
-                    $this->getTimeTracker()->setTSlogMessage('TS template size, serialized: ' . strlen(serialize($this->setup)) . ' bytes');
+                    $this->getTimeTracker()->setTSlogMessage('TS template size, serialized: ' . strlen(serialize($this->setup)) . ' bytes', LogLevel::INFO);
                 }
                 $rowSumHash = md5('ROWSUM:' . serialize($this->rowSum));
                 $this->setCacheEntry($rowSumHash, $cc['all'], 'TMPL_CONDITIONS_ALL');
@@ -520,12 +490,15 @@ class TemplateService
             if (!$isCached && !$this->simulationHiddenOrTime && !$this->getTypoScriptFrontendController()->no_cache) {
                 // Only save the data if we're not simulating by hidden/starttime/endtime
                 $mpvarHash = GeneralUtility::md5int($this->getTypoScriptFrontendController()->MP);
-                /** @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface $pageSectionCache */
                 $pageSectionCache = GeneralUtility::makeInstance(CacheManager::class)->getCache('pagesection');
-                $pageSectionCache->set((int)$this->getTypoScriptFrontendController()->id . '_' . $mpvarHash, $cc, [
-                    'pageId_' . (int)$this->getTypoScriptFrontendController()->id,
-                    'mpvarHash_' . $mpvarHash
-                ]);
+                $pageSectionCache->set(
+                    (int)$this->getTypoScriptFrontendController()->id . '_' . $this->context->getPropertyFromAspect('language', 'id') . '_' . $mpvarHash,
+                    $cc,
+                    [
+                        'pageId_' . (int)$this->getTypoScriptFrontendController()->id,
+                        'mpvarHash_' . $mpvarHash,
+                    ]
+                );
             }
             // If everything OK.
             if ($this->rootId && $this->rootLine && $this->setup) {
@@ -564,14 +537,14 @@ class TemplateService
             $where = [
                 $queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($this->absoluteRootLine[$a]['uid'], \PDO::PARAM_INT)
-                )
+                    $queryBuilder->createNamedParameter($this->absoluteRootLine[$a]['uid'], Connection::PARAM_INT)
+                ),
             ];
             // If first loop AND there is set an alternative template uid, use that
             if ($a === $c - 1 && $start_template_uid) {
                 $where[] = $queryBuilder->expr()->eq(
                     'uid',
-                    $queryBuilder->createNamedParameter($start_template_uid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($start_template_uid, Connection::PARAM_INT)
                 );
             }
             $queryBuilder->setRestrictions($this->queryBuilderRestrictions);
@@ -582,8 +555,8 @@ class TemplateService
                 ->orderBy('root', 'DESC')
                 ->addOrderBy('sorting')
                 ->setMaxResults(1)
-                ->execute();
-            if ($row = $queryResult->fetch()) {
+                ->executeQuery();
+            if ($row = $queryResult->fetchAssociative()) {
                 $this->versionOL($row);
                 if (is_array($row)) {
                     $this->processTemplate($row, 'sys_' . $row['uid'], $this->absoluteRootLine[$a]['uid'], 'sys_' . $row['uid']);
@@ -685,15 +658,15 @@ class TemplateService
                             $queryBuilder->createNamedParameter($basedOnIds, Connection::PARAM_INT_ARRAY)
                         )
                     )
-                    ->execute();
+                    ->executeQuery();
                 // make it an associative array with the UID as key
                 $subTemplates = [];
-                while ($rowItem = $queryResult->fetch()) {
+                while ($rowItem = $queryResult->fetchAssociative()) {
                     $subTemplates[(int)$rowItem['uid']] = $rowItem;
                 }
                 // Traversing list again to ensure the sorting of the templates
                 foreach ($basedOnIds as $id) {
-                    if (is_array($subTemplates[$id])) {
+                    if (is_array($subTemplates[$id] ?? false)) {
                         $this->versionOL($subTemplates[$id]);
                         $this->processTemplate($subTemplates[$id], $idList . ',sys_' . $id, $pid, 'sys_' . $id, $templateID);
                     }
@@ -714,7 +687,7 @@ class TemplateService
             'title' => $row['title'],
             'uid' => $row['uid'],
             'pid' => $row['pid'] ?? null,
-            'configLines' => substr_count($row['config'], LF) + 1
+            'configLines' => substr_count((string)$row['config'], LF) + 1,
         ]);
         // Adding the content of the fields constants (Constants) and config (Setup)
         $this->constants[] = $row['constants'];
@@ -723,9 +696,6 @@ class TemplateService
         // For backend analysis (Template Analyzer) provide the order of added constants/config template IDs
         $this->clearList_const[] = $templateID;
         $this->clearList_setup[] = $templateID;
-        if (trim($row['sitetitle'] ?? null)) {
-            $this->sitetitle = $row['sitetitle'];
-        }
         // If the template record is a Rootlevel record, set the flag and clear the template rootLine (so it starts over from this point)
         if (trim($row['root'] ?? '')) {
             $this->rootId = $pid;
@@ -782,7 +752,7 @@ class TemplateService
             'idList' => &$idList,
             'templateId' => &$templateID,
             'pid' => &$pid,
-            'row' => &$row
+            'row' => &$row,
         ];
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_tstemplate.php']['includeStaticTypoScriptSources'] ?? [] as $_funcRef) {
             GeneralUtility::callUserFunction($_funcRef, $_params, $this);
@@ -797,7 +767,7 @@ class TemplateService
             $include_static_fileArr = GeneralUtility::trimExplode(',', $row['include_static_file'], true);
             // Traversing list
             foreach ($include_static_fileArr as $ISF_file) {
-                if (strpos($ISF_file, 'EXT:') === 0) {
+                if (PathUtility::isExtensionPath($ISF_file)) {
                     [$ISF_extKey, $ISF_localPath] = explode('/', substr($ISF_file, 4), 2);
                     if ((string)$ISF_extKey !== '' && ExtensionManagementUtility::isLoaded($ISF_extKey) && (string)$ISF_localPath !== '') {
                         $ISF_localPath = rtrim($ISF_localPath, '/') . '/';
@@ -825,7 +795,7 @@ class TemplateService
                                 'include_static' => $includeStaticTxtContents,
                                 'include_static_file' => $includeStaticFileTxtContents,
                                 'title' => $ISF_file,
-                                'uid' => $mExtKey
+                                'uid' => $mExtKey,
                             ];
                             $subrow = $this->prependStaticExtra($subrow);
                             $this->processTemplate($subrow, $idList . ',ext_' . $mExtKey, $pid, 'ext_' . $mExtKey, $templateID, $ISF_filePath);
@@ -844,7 +814,7 @@ class TemplateService
             'idList' => &$idList,
             'templateId' => &$templateID,
             'pid' => &$pid,
-            'row' => &$row
+            'row' => &$row,
         ];
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_tstemplate.php']['includeStaticTypoScriptSourcesAtEnd'] ?? [] as $_funcRef) {
             GeneralUtility::callUserFunction($_funcRef, $_params, $this);
@@ -927,7 +897,7 @@ class TemplateService
                         'constants' => $constants,
                         'config' => $config,
                         'title' => $extKey,
-                        'uid' => $mExtKey
+                        'uid' => $mExtKey,
                     ]),
                     $idList . ',ext_' . $mExtKey,
                     $pid,
@@ -952,12 +922,12 @@ class TemplateService
     {
         // the identifier can be "43" if coming from "static template" extension or a path like "cssstyledcontent/static/"
         $identifier = $subrow['uid'];
-        $subrow['config'] .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_setup.'][$identifier] ?? null;
-        $subrow['constants'] .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_constants.'][$identifier] ?? null;
+        $subrow['config'] .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_setup.'][$identifier] ?? '';
+        $subrow['constants'] .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_constants.'][$identifier] ?? '';
         // if this is a template of type "default content rendering", also see if other extensions have added their TypoScript that should be included after the content definitions
         if (in_array($identifier, $GLOBALS['TYPO3_CONF_VARS']['FE']['contentRenderingTemplates'], true)) {
-            $subrow['config'] .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_setup.']['defaultContentRendering'];
-            $subrow['constants'] .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_constants.']['defaultContentRendering'];
+            $subrow['config'] .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_setup.']['defaultContentRendering'] ?? '';
+            $subrow['constants'] .= $GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_constants.']['defaultContentRendering'] ?? '';
         }
         return $subrow;
     }
@@ -994,16 +964,11 @@ class TemplateService
 
         // Parse the TypoScript code text for include-instructions!
         $this->processIncludes();
-        // These vars are also set later on...
-        $this->setup['sitetitle'] = $this->sitetitle;
         // ****************************
         // Parse TypoScript Constants
         // ****************************
         // Initialize parser and match-condition classes:
-        /** @var Parser\TypoScriptParser $constants */
         $constants = GeneralUtility::makeInstance(TypoScriptParser::class);
-        $constants->breakPointLN = (int)$this->ext_constants_BRP;
-        /** @var ConditionMatcher $matchObj */
         $matchObj = GeneralUtility::makeInstance(ConditionMatcher::class);
         $matchObj->setSimulateMatchConditions($this->matchAlternative);
         $matchObj->setSimulateMatchResult((bool)$this->matchAll);
@@ -1019,9 +984,7 @@ class TemplateService
         // Parse TypoScript Setup (here called "config")
         // ***********************************************
         // Initialize parser and match-condition classes:
-        /** @var Parser\TypoScriptParser $config */
         $config = GeneralUtility::makeInstance(TypoScriptParser::class);
-        $config->breakPointLN = (int)$this->ext_config_BRP;
         $config->regLinenumbers = $this->ext_regLinenumbers;
         $config->regComments = $this->ext_regComments;
         $config->setup = $this->setup;
@@ -1048,14 +1011,14 @@ class TemplateService
         if ($this->verbose) {
             if (preg_match_all('/\\{\\$.[^}]*\\}/', $all, $constantList) > 0) {
                 if ($this->tt_track) {
-                    $this->getTimeTracker()->setTSlogMessage(implode(', ', $constantList[0]) . ': Constants may remain un-substituted!!', 2);
+                    $this->getTimeTracker()->setTSlogMessage(implode(', ', $constantList[0]) . ': Constants may remain un-substituted!!', LogLevel::WARNING);
                 }
             }
         }
 
         // Logging the textual size of the TypoScript Setup field text with all constants substituted:
         if ($this->tt_track) {
-            $this->getTimeTracker()->setTSlogMessage('TypoScript template size as textfile: ' . strlen($all) . ' bytes');
+            $this->getTimeTracker()->setTSlogMessage('TypoScript template size as textfile: ' . strlen($all) . ' bytes', LogLevel::INFO);
         }
         // Finally parse the Setup field TypoScript code (where constants are now substituted)
         $config->parse($all, $matchObj);
@@ -1070,10 +1033,6 @@ class TemplateService
         // Basically: This is unsetting/setting of certain reserved keys.
         // ****************************************************************
         // These vars are already set after 'processTemplate', but because $config->setup overrides them (in the line above!), we set them again. They are not changed compared to the value they had in the top of the page!
-        unset($this->setup['sitetitle']);
-        unset($this->setup['sitetitle.']);
-        $this->setup['sitetitle'] = $this->sitetitle;
-        // Unsetting some vars...
         unset($this->setup['types.']);
         unset($this->setup['types']);
         if (is_array($this->setup)) {
@@ -1146,7 +1105,7 @@ class TemplateService
     protected function substituteConstants($all)
     {
         if ($this->tt_track) {
-            $this->getTimeTracker()->setTSlogMessage('Constants to substitute: ' . count($this->flatSetup));
+            $this->getTimeTracker()->setTSlogMessage('Constants to substitute: ' . count($this->flatSetup), LogLevel::INFO);
         }
         $noChange = false;
         // Recursive substitution of constants (up to 10 nested levels)
@@ -1231,11 +1190,18 @@ class TemplateService
             if ($this->getTypoScriptFrontendController() instanceof TypoScriptFrontendController) {
                 $site = $this->getTypoScriptFrontendController()->getSite();
             } else {
-                $currentPage = end($this->absoluteRootLine);
-                try {
-                    $site = GeneralUtility::makeInstance(SiteFinder::class)->getSiteByPageId((int)($currentPage['uid'] ?? 0));
-                } catch (SiteNotFoundException $exception) {
-                    $site = null;
+                $possibleRoots = array_filter($this->absoluteRootLine, static function (array $page) {
+                    return $page['is_siteroot'] === 1;
+                });
+                $possibleRoots[] = end($this->absoluteRootLine);
+                $site = null;
+                foreach ($possibleRoots as $possibleRoot) {
+                    try {
+                        $site = GeneralUtility::makeInstance(SiteFinder::class)->getSiteByPageId((int)($possibleRoot['uid'] ?? 0));
+                        break;
+                    } catch (SiteNotFoundException $exception) {
+                        // continue
+                    }
                 }
             }
             if ($site instanceof Site) {
@@ -1263,7 +1229,7 @@ class TemplateService
                     'title' => 'Site settings',
                     'uid' => '_siteConstants_',
                     'pid' => '',
-                    'configLines' => 0
+                    'configLines' => 0,
                 ];
                 // push info to information arrays used in BE by TemplateTools (Analyzer)
                 array_unshift($this->clearList_const, $defaultTemplateInfo['uid']);
@@ -1287,7 +1253,7 @@ class TemplateService
                 'title' => 'SYS:TYPO3_CONF_VARS:FE:defaultTypoScript',
                 'uid' => '_defaultTypoScript_',
                 'pid' => '',
-                'configLines' => substr_count((string)$GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_setup'], LF) + 1
+                'configLines' => substr_count((string)$GLOBALS['TYPO3_CONF_VARS']['FE']['defaultTypoScript_setup'], LF) + 1,
             ];
             // push info to information arrays used in BE by TemplateTools (Analyzer)
             array_unshift($this->clearList_const, $defaultTemplateInfo['uid']);
@@ -1299,7 +1265,7 @@ class TemplateService
     }
 
     /**
-     * @return TypoScriptFrontendController
+     * @return TypoScriptFrontendController|null
      */
     protected function getTypoScriptFrontendController()
     {

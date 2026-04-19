@@ -59,7 +59,7 @@ class DatabaseSystemLanguageRows implements FormDataProviderInterface
                 'uid' => $languageId,
                 'title' => $language->getTitle(),
                 'iso' => $iso,
-                'flagIconIdentifier' => $language->getFlagIdentifier()
+                'flagIconIdentifier' => $language->getFlagIdentifier(),
             ];
 
             if (empty($iso)) {
@@ -76,14 +76,12 @@ class DatabaseSystemLanguageRows implements FormDataProviderInterface
                     $language->getTwoLetterIsoCode(),
                     $languageId
                 );
-                /** @var FlashMessage $flashMessage */
                 $flashMessage = GeneralUtility::makeInstance(
                     FlashMessage::class,
                     $message,
                     '',
                     FlashMessage::ERROR
                 );
-                /** @var FlashMessageService $flashMessageService */
                 $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
                 $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
                 $defaultFlashMessageQueue->enqueue($flashMessage);

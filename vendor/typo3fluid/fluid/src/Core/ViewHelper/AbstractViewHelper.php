@@ -1,11 +1,13 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\ViewHelper;
+
+use TYPO3Fluid\Fluid\Core\Compiler\StopCompilingChildrenException;
 use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\NodeInterface;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\TextNode;
@@ -20,7 +22,6 @@ use TYPO3Fluid\Fluid\Core\Variables\VariableProviderInterface;
  */
 abstract class AbstractViewHelper implements ViewHelperInterface
 {
-
     /**
      * Stores all \TYPO3Fluid\Fluid\ArgumentDefinition instances
      * @var ArgumentDefinition[]
@@ -35,7 +36,7 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      * ViewHelper class many times throughout the rendering process.
      * @var array
      */
-    static private $argumentDefinitionCache = [];
+    private static $argumentDefinitionCache = [];
 
     /**
      * Current view helper node
@@ -44,14 +45,12 @@ abstract class AbstractViewHelper implements ViewHelperInterface
     protected $viewHelperNode;
 
     /**
-     * Arguments array.
-     * @var array
+     * @var array<string, mixed>
      * @api
      */
     protected $arguments = [];
 
     /**
-     * Arguments array.
      * @var NodeInterface[] array
      * @api
      */
@@ -70,9 +69,19 @@ abstract class AbstractViewHelper implements ViewHelperInterface
     protected $renderingContext;
 
     /**
+     * Stores rendering contexts in a situation where ViewHelpers are called recursively from inside
+     * one of their child nodes. In that case, the rendering context can change during the recursion,
+     * but needs to be restored properly after each run. Thus, we store a stack of rendering contexts
+     * to be able to restore the initial state of the ViewHelper.
+     *
+     * @var RenderingContextInterface[]
+     */
+    protected array $renderingContextStack = [];
+
+    /**
      * @var \Closure
      */
-    protected $renderChildrenClosure = null;
+    protected $renderChildrenClosure;
 
     /**
      * ViewHelper Variable Container
@@ -85,25 +94,24 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      * Specifies whether the escaping interceptors should be disabled or enabled for the result of renderChildren() calls within this ViewHelper
      * @see isChildrenEscapingEnabled()
      *
-     * Note: If this is NULL the value of $this->escapingInterceptorEnabled is considered for backwards compatibility
+     * Note: If this is null, the value of $this->escapingInterceptorEnabled is considered for backwards compatibility.
      *
-     * @var boolean
+     * @var bool
      * @api
      */
-    protected $escapeChildren = null;
+    protected $escapeChildren;
 
     /**
      * Specifies whether the escaping interceptors should be disabled or enabled for the render-result of this ViewHelper
      * @see isOutputEscapingEnabled()
      *
-     * @var boolean
+     * @var bool
      * @api
      */
-    protected $escapeOutput = null;
+    protected $escapeOutput;
 
     /**
-     * @param array $arguments
-     * @return void
+     * @param array<string, mixed> $arguments
      */
     public function setArguments(array $arguments)
     {
@@ -112,7 +120,6 @@ abstract class AbstractViewHelper implements ViewHelperInterface
 
     /**
      * @param RenderingContextInterface $renderingContext
-     * @return void
      */
     public function setRenderingContext(RenderingContextInterface $renderingContext)
     {
@@ -126,7 +133,7 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      *
      * Note: This method is no public API, use $this->escapeChildren instead!
      *
-     * @return boolean
+     * @return bool
      */
     public function isChildrenEscapingEnabled()
     {
@@ -140,9 +147,9 @@ abstract class AbstractViewHelper implements ViewHelperInterface
     /**
      * Returns whether the escaping interceptors should be disabled or enabled for the render-result of this ViewHelper
      *
-     * Note: This method is no public API, use $this->escapeChildren instead!
+     * Note: This method is no public API, use $this->escapeOutput instead!
      *
-     * @return boolean
+     * @return bool
      */
     public function isOutputEscapingEnabled()
     {
@@ -150,27 +157,32 @@ abstract class AbstractViewHelper implements ViewHelperInterface
     }
 
     /**
+     * Returns the name of variable that contains the value to use instead of render children closure, if specified.
+     * ViewHelpers that want to use contentArgumentName are expected to override this method with their own implementation.
+     *
+     * @api
+     */
+    public function getContentArgumentName(): ?string
+    {
+        return null;
+    }
+
+    /**
      * Register a new argument. Call this method from your ViewHelper subclass
-     * inside the initializeArguments() method.
+     * inside the initializeArguments() method. If an argument with the same name
+     * is already defined, it will be overridden.
      *
      * @param string $name Name of the argument
      * @param string $type Type of the argument
      * @param string $description Description of the argument
-     * @param boolean $required If TRUE, argument is required. Defaults to FALSE.
-     * @param mixed $defaultValue Default value of argument
-     * @param bool|null $escape Can be toggled to TRUE to force escaping of variables and inline syntax passed as argument value.
+     * @param bool $required If true, argument is required. Defaults to false.
+     * @param mixed $defaultValue Default value of argument. Will be used if the argument is not set.
+     * @param bool|null $escape Can be toggled to true to force escaping of variables and inline syntax passed as argument value.
      * @return \TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper $this, to allow chaining.
-     * @throws Exception
      * @api
      */
     protected function registerArgument($name, $type, $description, $required = false, $defaultValue = null, $escape = null)
     {
-        if (array_key_exists($name, $this->argumentDefinitions)) {
-            throw new Exception(
-                'Argument "' . $name . '" has already been defined, thus it should not be defined again.',
-                1253036401
-            );
-        }
         $this->argumentDefinitions[$name] = new ArgumentDefinition($name, $type, $description, $required, $defaultValue, $escape);
         return $this;
     }
@@ -183,19 +195,20 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      * @param string $name Name of the argument
      * @param string $type Type of the argument
      * @param string $description Description of the argument
-     * @param boolean $required If TRUE, argument is required. Defaults to FALSE.
+     * @param bool $required If true, argument is required. Defaults to false.
      * @param mixed $defaultValue Default value of argument
-     * @param bool|null $escape Can be toggled to TRUE to force escaping of variables and inline syntax passed as argument value.
+     * @param bool|null $escape Can be toggled to true to force escaping of variables and inline syntax passed as argument value.
      * @return \TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper $this, to allow chaining.
      * @throws Exception
      * @api
+     * @deprecated Will log deprecation in v4, will be removed in v5. No longer necessary since self::registerArgument() now allows overriding
      */
     protected function overrideArgument($name, $type, $description, $required = false, $defaultValue = null, $escape = null)
     {
         if (!array_key_exists($name, $this->argumentDefinitions)) {
             throw new Exception(
                 'Argument "' . $name . '" has not been defined, thus it can\'t be overridden.',
-                1279212461
+                1279212461,
             );
         }
         $this->argumentDefinitions[$name] = new ArgumentDefinition($name, $type, $description, $required, $defaultValue, $escape);
@@ -205,10 +218,8 @@ abstract class AbstractViewHelper implements ViewHelperInterface
     /**
      * Sets all needed attributes needed for the rendering. Called by the
      * framework. Populates $this->viewHelperNode.
-     * This is PURELY INTERNAL! Never override this method!!
-     *
      * @param ViewHelperNode $node View Helper node to be set.
-     * @return void
+     * @internal
      */
     public function setViewHelperNode(ViewHelperNode $node)
     {
@@ -218,10 +229,8 @@ abstract class AbstractViewHelper implements ViewHelperInterface
     /**
      * Sets all needed attributes needed for the rendering. Called by the
      * framework. Populates $this->viewHelperNode.
-     * This is PURELY INTERNAL! Never override this method!!
-     *
      * @param NodeInterface[] $childNodes
-     * @return void
+     * @internal
      */
     public function setChildNodes(array $childNodes)
     {
@@ -232,7 +241,6 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      * Called when being inside a cached template.
      *
      * @param \Closure $renderChildrenClosure
-     * @return void
      */
     public function setRenderChildrenClosure(\Closure $renderChildrenClosure)
     {
@@ -273,8 +281,8 @@ abstract class AbstractViewHelper implements ViewHelperInterface
                 'ViewHelper class "%s" does not declare a "render()" method and inherits the default "renderStatic". ' .
                 'Executing this ViewHelper would cause infinite recursion - please either implement "render()" or ' .
                 '"renderStatic()" on your ViewHelper class',
-                get_class($this)
-            )
+                get_class($this),
+            ),
         );
     }
 
@@ -283,12 +291,9 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      *
      * Override this method to solve tasks before the view helper content is rendered.
      *
-     * @return void
      * @api
      */
-    public function initialize()
-    {
-    }
+    public function initialize() {}
 
     /**
      * Helper method which triggers the rendering of everything between the
@@ -299,11 +304,7 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      */
     public function renderChildren()
     {
-        if ($this->renderChildrenClosure !== null) {
-            $closure = $this->renderChildrenClosure;
-            return $closure();
-        }
-        return $this->viewHelperNode->evaluateChildNodes($this->renderingContext);
+        return $this->buildRenderChildrenClosure()();
     }
 
     /**
@@ -316,9 +317,18 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      */
     protected function buildRenderChildrenClosure()
     {
-        $self = clone $this;
-        return function() use ($self) {
-            return $self->renderChildren();
+        $contentArgumentName = $this->getContentArgumentName();
+        if ($contentArgumentName !== null && isset($this->arguments[$contentArgumentName])) {
+            return fn() => $this->arguments[$contentArgumentName];
+        }
+        if ($this->renderChildrenClosure !== null) {
+            return $this->renderChildrenClosure;
+        }
+        return function () {
+            $this->renderingContextStack[] = $this->renderingContext;
+            $result = $this->viewHelperNode->evaluateChildNodes($this->renderingContext);
+            $this->setRenderingContext(array_pop($this->renderingContextStack));
+            return $result;
         };
     }
 
@@ -342,7 +352,6 @@ abstract class AbstractViewHelper implements ViewHelperInterface
     /**
      * Validate arguments, and throw exception if arguments do not validate.
      *
-     * @return void
      * @throws \InvalidArgumentException
      */
     public function validateArguments()
@@ -358,7 +367,7 @@ abstract class AbstractViewHelper implements ViewHelperInterface
                         throw new \InvalidArgumentException(
                             'The argument "' . $argumentName . '" was registered with type "' . $type . '", but is of type "' .
                             $givenType . '" in view helper "' . get_class($this) . '".',
-                            1256475113
+                            1256475113,
                         );
                     }
                 }
@@ -371,7 +380,7 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      *
      * @param string $type
      * @param mixed $value
-     * @return boolean
+     * @return bool
      */
     protected function isValidType($type, $value)
     {
@@ -382,7 +391,8 @@ abstract class AbstractViewHelper implements ViewHelperInterface
         } elseif ($type === 'array' || substr($type, -2) === '[]') {
             if (!is_array($value) && !$value instanceof \ArrayAccess && !$value instanceof \Traversable && !empty($value)) {
                 return false;
-            } elseif (substr($type, -2) === '[]') {
+            }
+            if (substr($type, -2) === '[]') {
                 $firstElement = $this->getFirstElementOfNonEmpty($value);
                 if ($firstElement === null) {
                     return true;
@@ -414,7 +424,8 @@ abstract class AbstractViewHelper implements ViewHelperInterface
     {
         if (is_array($value)) {
             return reset($value);
-        } elseif ($value instanceof \Traversable) {
+        }
+        if ($value instanceof \Traversable) {
             foreach ($value as $element) {
                 return $element;
             }
@@ -426,19 +437,16 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      * Initialize all arguments. You need to override this method and call
      * $this->registerArgument(...) inside this method, to register all your arguments.
      *
-     * @return void
      * @api
      */
-    public function initializeArguments()
-    {
-    }
+    public function initializeArguments() {}
 
     /**
-     * Tests if the given $argumentName is set, and not NULL.
+     * Tests if the given $argumentName is set, and not null.
      * The isset() test used fills both those requirements.
      *
      * @param string $argumentName
-     * @return boolean TRUE if $argumentName is found, FALSE otherwise
+     * @return bool true if $argumentName is found
      * @api
      */
     protected function hasArgument($argumentName)
@@ -454,12 +462,9 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      * method must not be called, obviously.
      *
      * @throws Exception
-     * @param array $arguments
-     * @return void
+     * @param array<string, mixed> $arguments
      */
-    public function handleAdditionalArguments(array $arguments)
-    {
-    }
+    public function handleAdditionalArguments(array $arguments) {}
 
     /**
      * Default implementation of validating additional, undeclared arguments.
@@ -469,8 +474,7 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      * method must not be called, obviously.
      *
      * @throws Exception
-     * @param array $arguments
-     * @return void
+     * @param array<string, mixed> $arguments
      */
     public function validateAdditionalArguments(array $arguments)
     {
@@ -480,8 +484,8 @@ abstract class AbstractViewHelper implements ViewHelperInterface
                     'Undeclared arguments passed to ViewHelper %s: %s. Valid arguments are: %s',
                     get_class($this),
                     implode(', ', array_keys($arguments)),
-                    implode(', ', array_keys($this->argumentDefinitions))
-                )
+                    implode(', ', array_keys($this->argumentDefinitions)),
+                ),
             );
         }
     }
@@ -500,12 +504,28 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      */
     public function compile($argumentsName, $closureName, &$initializationPhpCode, ViewHelperNode $node, TemplateCompiler $compiler)
     {
-        return sprintf(
+        $execution = sprintf(
             '%s::renderStatic(%s, %s, $renderingContext)',
-            get_class($this),
+            static::class,
             $argumentsName,
-            $closureName
+            $closureName,
         );
+
+        $contentArgumentName = $this->getContentArgumentName();
+        if ($contentArgumentName !== null) {
+            $initializationPhpCode .= sprintf(
+                '%s = (%s[\'%s\'] !== null) ? function() use (%s) { return %s[\'%s\']; } : %s;',
+                $closureName,
+                $argumentsName,
+                $contentArgumentName,
+                $argumentsName,
+                $argumentsName,
+                $contentArgumentName,
+                $closureName,
+            );
+        }
+
+        return $execution;
     }
 
     /**
@@ -513,10 +533,14 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      * when compiled is able to render itself statically to increase performance. This
      * default implementation will simply delegate to the ViewHelperInvoker.
      *
-     * @param array $arguments
+     * @param array<string, mixed> $arguments
      * @param \Closure $renderChildrenClosure
      * @param RenderingContextInterface $renderingContext
      * @return mixed
+     * @deprecated renderStatic() on ViewHelpers will still be called in v4, but will log a
+     *             deprecation level error message. It will no longer be called in v5.
+     *             This concrete fallback implementation in AbstractViewHelper will be removed
+     *             with v4.
      */
     public static function renderStatic(array $arguments, \Closure $renderChildrenClosure, RenderingContextInterface $renderingContext)
     {
@@ -529,22 +553,94 @@ abstract class AbstractViewHelper implements ViewHelperInterface
      * called directly after the ViewHelper was built.
      *
      * @param ViewHelperNode $node
-     * @param TextNode[] $arguments
+     * @param array<string, TextNode> $arguments
      * @param VariableProviderInterface $variableContainer
-     * @return void
      */
-    public static function postParseEvent(ViewHelperNode $node, array $arguments, VariableProviderInterface $variableContainer)
-    {
-    }
+    public static function postParseEvent(ViewHelperNode $node, array $arguments, VariableProviderInterface $variableContainer) {}
 
     /**
      * Resets the ViewHelper state.
      *
      * Overwrite this method if you need to get a clean state of your ViewHelper.
-     *
-     * @return void
      */
-    public function resetState()
+    public function resetState() {}
+
+    /**
+     * @internal See interface description.
+     */
+    public function convert(TemplateCompiler $templateCompiler): array
     {
+        $initializationPhpCode = '// Rendering ViewHelper ' . $this->viewHelperNode->getViewHelperClassName() . chr(10);
+
+        $argumentsVariableName = $templateCompiler->variableName('arguments');
+        $renderChildrenClosureVariableName = $templateCompiler->variableName('renderChildrenClosure');
+        $viewHelperInitializationPhpCode = '';
+
+        try {
+            $convertedViewHelperExecutionCode = $this->compile(
+                $argumentsVariableName,
+                $renderChildrenClosureVariableName,
+                $viewHelperInitializationPhpCode,
+                $this->viewHelperNode,
+                $templateCompiler,
+            );
+
+            $accumulatedArgumentInitializationCode = '';
+            $argumentInitializationCode = sprintf('%s = [' . chr(10), $argumentsVariableName);
+
+            $arguments = $this->viewHelperNode->getArguments();
+            $argumentDefinitions = $this->viewHelperNode->getArgumentDefinitions();
+            foreach ($argumentDefinitions as $argumentName => $argumentDefinition) {
+                if (!array_key_exists($argumentName, $arguments)) {
+                    // Argument *not* given to VH, use default value
+                    $defaultValue = $argumentDefinition->getDefaultValue();
+                    $argumentInitializationCode .= sprintf(
+                        '\'%s\' => %s,' . chr(10),
+                        $argumentName,
+                        is_array($defaultValue) && empty($defaultValue) ? '[]' : var_export($defaultValue, true),
+                    );
+                }
+            }
+
+            foreach ($arguments as $argumentName => $argumentValue) {
+                if ($argumentValue instanceof NodeInterface) {
+                    $converted = $argumentValue->convert($templateCompiler);
+                    if (!empty($converted['initialization'])) {
+                        $accumulatedArgumentInitializationCode .= $converted['initialization'];
+                    }
+                    $argumentInitializationCode .= sprintf(
+                        '\'%s\' => %s,' . chr(10),
+                        $argumentName,
+                        $converted['execution'],
+                    );
+                } else {
+                    $argumentInitializationCode .= sprintf(
+                        '\'%s\' => %s,' . chr(10),
+                        $argumentName,
+                        $argumentValue,
+                    );
+                }
+            }
+
+            $argumentInitializationCode .= '];' . chr(10);
+
+            // Build up closure which renders the child nodes
+            $initializationPhpCode .= sprintf(
+                '%s = %s;' . chr(10),
+                $renderChildrenClosureVariableName,
+                $templateCompiler->wrapChildNodesInClosure($this->viewHelperNode),
+            );
+
+            $initializationPhpCode .= $accumulatedArgumentInitializationCode . chr(10) . $argumentInitializationCode . $viewHelperInitializationPhpCode;
+        } catch (StopCompilingChildrenException $stopCompilingChildrenException) {
+            // @deprecated: Will be removed in v4. Remove together with StopCompilingChildrenException and simplify surrounding code.
+            $convertedViewHelperExecutionCode = '\'' . str_replace("'", "\'", $stopCompilingChildrenException->getReplacementString()) . '\'';
+        }
+        return [
+            'initialization' => $initializationPhpCode,
+            // @todo: compile() *should* return strings, but it's not enforced in the interface.
+            //        The string cast is here to stay compatible in case something still returns for instance null.
+            'execution' => (string)$convertedViewHelperExecutionCode === '' ? "''" : $convertedViewHelperExecutionCode,
+        ];
     }
 }

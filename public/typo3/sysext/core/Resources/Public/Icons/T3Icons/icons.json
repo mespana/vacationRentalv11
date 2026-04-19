@@ -24,11 +24,29 @@
       "svg": "svgs/actions/actions-archive.svg",
       "sprite": "sprites/actions.svg#actions-archive"
     },
+    "actions-arrow-down-alt": {
+      "identifier": "actions-arrow-down-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-arrow-down-alt.svg",
+      "sprite": "sprites/actions.svg#actions-arrow-down-alt"
+    },
+    "actions-arrow-down-left-alt": {
+      "identifier": "actions-arrow-down-left-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-arrow-down-left-alt.svg",
+      "sprite": "sprites/actions.svg#actions-arrow-down-left-alt"
+    },
     "actions-arrow-down-left": {
       "identifier": "actions-arrow-down-left",
       "category": "actions",
       "svg": "svgs/actions/actions-arrow-down-left.svg",
       "sprite": "sprites/actions.svg#actions-arrow-down-left"
+    },
+    "actions-arrow-down-right-alt": {
+      "identifier": "actions-arrow-down-right-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-arrow-down-right-alt.svg",
+      "sprite": "sprites/actions.svg#actions-arrow-down-right-alt"
     },
     "actions-arrow-down-right": {
       "identifier": "actions-arrow-down-right",
@@ -42,17 +60,41 @@
       "svg": "svgs/actions/actions-arrow-down.svg",
       "sprite": "sprites/actions.svg#actions-arrow-down"
     },
+    "actions-arrow-left-alt": {
+      "identifier": "actions-arrow-left-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-arrow-left-alt.svg",
+      "sprite": "sprites/actions.svg#actions-arrow-left-alt"
+    },
     "actions-arrow-left": {
       "identifier": "actions-arrow-left",
       "category": "actions",
       "svg": "svgs/actions/actions-arrow-left.svg",
       "sprite": "sprites/actions.svg#actions-arrow-left"
     },
+    "actions-arrow-right-alt": {
+      "identifier": "actions-arrow-right-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-arrow-right-alt.svg",
+      "sprite": "sprites/actions.svg#actions-arrow-right-alt"
+    },
+    "actions-arrow-right-down-alt": {
+      "identifier": "actions-arrow-right-down-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-arrow-right-down-alt.svg",
+      "sprite": "sprites/actions.svg#actions-arrow-right-down-alt"
+    },
     "actions-arrow-right-down": {
       "identifier": "actions-arrow-right-down",
       "category": "actions",
       "svg": "svgs/actions/actions-arrow-right-down.svg",
       "sprite": "sprites/actions.svg#actions-arrow-right-down"
+    },
+    "actions-arrow-right-up-alt": {
+      "identifier": "actions-arrow-right-up-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-arrow-right-up-alt.svg",
+      "sprite": "sprites/actions.svg#actions-arrow-right-up-alt"
     },
     "actions-arrow-right-up": {
       "identifier": "actions-arrow-right-up",
@@ -66,11 +108,23 @@
       "svg": "svgs/actions/actions-arrow-right.svg",
       "sprite": "sprites/actions.svg#actions-arrow-right"
     },
+    "actions-arrow-up-alt": {
+      "identifier": "actions-arrow-up-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-arrow-up-alt.svg",
+      "sprite": "sprites/actions.svg#actions-arrow-up-alt"
+    },
     "actions-arrow-up": {
       "identifier": "actions-arrow-up",
       "category": "actions",
       "svg": "svgs/actions/actions-arrow-up.svg",
       "sprite": "sprites/actions.svg#actions-arrow-up"
+    },
+    "actions-badge": {
+      "identifier": "actions-badge",
+      "category": "actions",
+      "svg": "svgs/actions/actions-badge.svg",
+      "sprite": "sprites/actions.svg#actions-badge"
     },
     "actions-ban": {
       "identifier": "actions-ban",
@@ -78,11 +132,113 @@
       "svg": "svgs/actions/actions-ban.svg",
       "sprite": "sprites/actions.svg#actions-ban"
     },
+    "actions-barcode-read": {
+      "identifier": "actions-barcode-read",
+      "category": "actions",
+      "svg": "svgs/actions/actions-barcode-read.svg",
+      "sprite": "sprites/actions.svg#actions-barcode-read"
+    },
+    "actions-barcode-scan": {
+      "identifier": "actions-barcode-scan",
+      "category": "actions",
+      "svg": "svgs/actions/actions-barcode-scan.svg",
+      "sprite": "sprites/actions.svg#actions-barcode-scan"
+    },
+    "actions-barcode": {
+      "identifier": "actions-barcode",
+      "category": "actions",
+      "svg": "svgs/actions/actions-barcode.svg",
+      "sprite": "sprites/actions.svg#actions-barcode"
+    },
     "actions-bolt": {
       "identifier": "actions-bolt",
       "category": "actions",
       "svg": "svgs/actions/actions-bolt.svg",
       "sprite": "sprites/actions.svg#actions-bolt"
+    },
+    "actions-brand-apple": {
+      "identifier": "actions-brand-apple",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-apple.svg",
+      "sprite": "sprites/actions.svg#actions-brand-apple"
+    },
+    "actions-brand-discord": {
+      "identifier": "actions-brand-discord",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-discord.svg",
+      "sprite": "sprites/actions.svg#actions-brand-discord"
+    },
+    "actions-brand-facebook": {
+      "identifier": "actions-brand-facebook",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-facebook.svg",
+      "sprite": "sprites/actions.svg#actions-brand-facebook"
+    },
+    "actions-brand-git": {
+      "identifier": "actions-brand-git",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-git.svg",
+      "sprite": "sprites/actions.svg#actions-brand-git"
+    },
+    "actions-brand-linkedin": {
+      "identifier": "actions-brand-linkedin",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-linkedin.svg",
+      "sprite": "sprites/actions.svg#actions-brand-linkedin"
+    },
+    "actions-brand-linux": {
+      "identifier": "actions-brand-linux",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-linux.svg",
+      "sprite": "sprites/actions.svg#actions-brand-linux"
+    },
+    "actions-brand-php": {
+      "identifier": "actions-brand-php",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-php.svg",
+      "sprite": "sprites/actions.svg#actions-brand-php"
+    },
+    "actions-brand-slack": {
+      "identifier": "actions-brand-slack",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-slack.svg",
+      "sprite": "sprites/actions.svg#actions-brand-slack"
+    },
+    "actions-brand-twitter": {
+      "identifier": "actions-brand-twitter",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-twitter.svg",
+      "sprite": "sprites/actions.svg#actions-brand-twitter"
+    },
+    "actions-brand-typo3": {
+      "identifier": "actions-brand-typo3",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-typo3.svg",
+      "sprite": "sprites/actions.svg#actions-brand-typo3"
+    },
+    "actions-brand-windows": {
+      "identifier": "actions-brand-windows",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-windows.svg",
+      "sprite": "sprites/actions.svg#actions-brand-windows"
+    },
+    "actions-brand-xing": {
+      "identifier": "actions-brand-xing",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-xing.svg",
+      "sprite": "sprites/actions.svg#actions-brand-xing"
+    },
+    "actions-brand-youtube": {
+      "identifier": "actions-brand-youtube",
+      "category": "actions",
+      "svg": "svgs/actions/actions-brand-youtube.svg",
+      "sprite": "sprites/actions.svg#actions-brand-youtube"
+    },
+    "actions-browser": {
+      "identifier": "actions-browser",
+      "category": "actions",
+      "svg": "svgs/actions/actions-browser.svg",
+      "sprite": "sprites/actions.svg#actions-browser"
     },
     "actions-building": {
       "identifier": "actions-building",
@@ -101,6 +257,12 @@
       "category": "actions",
       "svg": "svgs/actions/actions-calendar.svg",
       "sprite": "sprites/actions.svg#actions-calendar"
+    },
+    "actions-canvas": {
+      "identifier": "actions-canvas",
+      "category": "actions",
+      "svg": "svgs/actions/actions-canvas.svg",
+      "sprite": "sprites/actions.svg#actions-canvas"
     },
     "actions-caret-bar-bottom": {
       "identifier": "actions-caret-bar-bottom",
@@ -179,6 +341,36 @@
       "category": "actions",
       "svg": "svgs/actions/actions-chat.svg",
       "sprite": "sprites/actions.svg#actions-chat"
+    },
+    "actions-check-badge-alt": {
+      "identifier": "actions-check-badge-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-check-badge-alt.svg",
+      "sprite": "sprites/actions.svg#actions-check-badge-alt"
+    },
+    "actions-check-badge": {
+      "identifier": "actions-check-badge",
+      "category": "actions",
+      "svg": "svgs/actions/actions-check-badge.svg",
+      "sprite": "sprites/actions.svg#actions-check-badge"
+    },
+    "actions-check-circle-alt": {
+      "identifier": "actions-check-circle-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-check-circle-alt.svg",
+      "sprite": "sprites/actions.svg#actions-check-circle-alt"
+    },
+    "actions-check-circle": {
+      "identifier": "actions-check-circle",
+      "category": "actions",
+      "svg": "svgs/actions/actions-check-circle.svg",
+      "sprite": "sprites/actions.svg#actions-check-circle"
+    },
+    "actions-check-square-alt": {
+      "identifier": "actions-check-square-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-check-square-alt.svg",
+      "sprite": "sprites/actions.svg#actions-check-square-alt"
     },
     "actions-check-square": {
       "identifier": "actions-check-square",
@@ -264,6 +456,12 @@
       "svg": "svgs/actions/actions-chevron-up.svg",
       "sprite": "sprites/actions.svg#actions-chevron-up"
     },
+    "actions-circle": {
+      "identifier": "actions-circle",
+      "category": "actions",
+      "svg": "svgs/actions/actions-circle.svg",
+      "sprite": "sprites/actions.svg#actions-circle"
+    },
     "actions-clipboard-close": {
       "identifier": "actions-clipboard-close",
       "category": "actions",
@@ -306,6 +504,18 @@
       "svg": "svgs/actions/actions-cloud.svg",
       "sprite": "sprites/actions.svg#actions-cloud"
     },
+    "actions-code-commit": {
+      "identifier": "actions-code-commit",
+      "category": "actions",
+      "svg": "svgs/actions/actions-code-commit.svg",
+      "sprite": "sprites/actions.svg#actions-code-commit"
+    },
+    "actions-code-compare": {
+      "identifier": "actions-code-compare",
+      "category": "actions",
+      "svg": "svgs/actions/actions-code-compare.svg",
+      "sprite": "sprites/actions.svg#actions-code-compare"
+    },
     "actions-code-fork": {
       "identifier": "actions-code-fork",
       "category": "actions",
@@ -323,6 +533,24 @@
       "category": "actions",
       "svg": "svgs/actions/actions-code-merge.svg",
       "sprite": "sprites/actions.svg#actions-code-merge"
+    },
+    "actions-code-pull-request-close": {
+      "identifier": "actions-code-pull-request-close",
+      "category": "actions",
+      "svg": "svgs/actions/actions-code-pull-request-close.svg",
+      "sprite": "sprites/actions.svg#actions-code-pull-request-close"
+    },
+    "actions-code-pull-request-draft": {
+      "identifier": "actions-code-pull-request-draft",
+      "category": "actions",
+      "svg": "svgs/actions/actions-code-pull-request-draft.svg",
+      "sprite": "sprites/actions.svg#actions-code-pull-request-draft"
+    },
+    "actions-code-pull-request": {
+      "identifier": "actions-code-pull-request",
+      "category": "actions",
+      "svg": "svgs/actions/actions-code-pull-request.svg",
+      "sprite": "sprites/actions.svg#actions-code-pull-request"
     },
     "actions-code": {
       "identifier": "actions-code",
@@ -347,6 +575,24 @@
       "category": "actions",
       "svg": "svgs/actions/actions-comment.svg",
       "sprite": "sprites/actions.svg#actions-comment"
+    },
+    "actions-cookie-bite": {
+      "identifier": "actions-cookie-bite",
+      "category": "actions",
+      "svg": "svgs/actions/actions-cookie-bite.svg",
+      "sprite": "sprites/actions.svg#actions-cookie-bite"
+    },
+    "actions-cookie": {
+      "identifier": "actions-cookie",
+      "category": "actions",
+      "svg": "svgs/actions/actions-cookie.svg",
+      "sprite": "sprites/actions.svg#actions-cookie"
+    },
+    "actions-cpu": {
+      "identifier": "actions-cpu",
+      "category": "actions",
+      "svg": "svgs/actions/actions-cpu.svg",
+      "sprite": "sprites/actions.svg#actions-cpu"
     },
     "actions-credit-card": {
       "identifier": "actions-credit-card",
@@ -413,6 +659,18 @@
       "category": "actions",
       "svg": "svgs/actions/actions-delete.svg",
       "sprite": "sprites/actions.svg#actions-delete"
+    },
+    "actions-device-desktop-star": {
+      "identifier": "actions-device-desktop-star",
+      "category": "actions",
+      "svg": "svgs/actions/actions-device-desktop-star.svg",
+      "sprite": "sprites/actions.svg#actions-device-desktop-star"
+    },
+    "actions-device-desktop-user": {
+      "identifier": "actions-device-desktop-user",
+      "category": "actions",
+      "svg": "svgs/actions/actions-device-desktop-user.svg",
+      "sprite": "sprites/actions.svg#actions-device-desktop-user"
     },
     "actions-device-desktop": {
       "identifier": "actions-device-desktop",
@@ -540,6 +798,60 @@
       "svg": "svgs/actions/actions-duplicates.svg",
       "sprite": "sprites/actions.svg#actions-duplicates"
     },
+    "actions-envelope-open-text": {
+      "identifier": "actions-envelope-open-text",
+      "category": "actions",
+      "svg": "svgs/actions/actions-envelope-open-text.svg",
+      "sprite": "sprites/actions.svg#actions-envelope-open-text"
+    },
+    "actions-envelope-open": {
+      "identifier": "actions-envelope-open",
+      "category": "actions",
+      "svg": "svgs/actions/actions-envelope-open.svg",
+      "sprite": "sprites/actions.svg#actions-envelope-open"
+    },
+    "actions-envelope": {
+      "identifier": "actions-envelope",
+      "category": "actions",
+      "svg": "svgs/actions/actions-envelope.svg",
+      "sprite": "sprites/actions.svg#actions-envelope"
+    },
+    "actions-exchange": {
+      "identifier": "actions-exchange",
+      "category": "actions",
+      "svg": "svgs/actions/actions-exchange.svg",
+      "sprite": "sprites/actions.svg#actions-exchange"
+    },
+    "actions-exclamation-circle-alt": {
+      "identifier": "actions-exclamation-circle-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-exclamation-circle-alt.svg",
+      "sprite": "sprites/actions.svg#actions-exclamation-circle-alt"
+    },
+    "actions-exclamation-circle": {
+      "identifier": "actions-exclamation-circle",
+      "category": "actions",
+      "svg": "svgs/actions/actions-exclamation-circle.svg",
+      "sprite": "sprites/actions.svg#actions-exclamation-circle"
+    },
+    "actions-exclamation-triangle-alt": {
+      "identifier": "actions-exclamation-triangle-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-exclamation-triangle-alt.svg",
+      "sprite": "sprites/actions.svg#actions-exclamation-triangle-alt"
+    },
+    "actions-exclamation-triangle": {
+      "identifier": "actions-exclamation-triangle",
+      "category": "actions",
+      "svg": "svgs/actions/actions-exclamation-triangle.svg",
+      "sprite": "sprites/actions.svg#actions-exclamation-triangle"
+    },
+    "actions-exclamation": {
+      "identifier": "actions-exclamation",
+      "category": "actions",
+      "svg": "svgs/actions/actions-exclamation.svg",
+      "sprite": "sprites/actions.svg#actions-exclamation"
+    },
     "actions-expand": {
       "identifier": "actions-expand",
       "category": "actions",
@@ -594,6 +906,18 @@
       "svg": "svgs/actions/actions-file-add.svg",
       "sprite": "sprites/actions.svg#actions-file-add"
     },
+    "actions-file-audio": {
+      "identifier": "actions-file-audio",
+      "category": "actions",
+      "svg": "svgs/actions/actions-file-audio.svg",
+      "sprite": "sprites/actions.svg#actions-file-audio"
+    },
+    "actions-file-certificate": {
+      "identifier": "actions-file-certificate",
+      "category": "actions",
+      "svg": "svgs/actions/actions-file-certificate.svg",
+      "sprite": "sprites/actions.svg#actions-file-certificate"
+    },
     "actions-file-csv-download": {
       "identifier": "actions-file-csv-download",
       "category": "actions",
@@ -617,6 +941,12 @@
       "category": "actions",
       "svg": "svgs/actions/actions-file-html.svg",
       "sprite": "sprites/actions.svg#actions-file-html"
+    },
+    "actions-file-image": {
+      "identifier": "actions-file-image",
+      "category": "actions",
+      "svg": "svgs/actions/actions-file-image.svg",
+      "sprite": "sprites/actions.svg#actions-file-image"
     },
     "actions-file-move": {
       "identifier": "actions-file-move",
@@ -659,6 +989,18 @@
       "category": "actions",
       "svg": "svgs/actions/actions-file-t3d.svg",
       "sprite": "sprites/actions.svg#actions-file-t3d"
+    },
+    "actions-file-text": {
+      "identifier": "actions-file-text",
+      "category": "actions",
+      "svg": "svgs/actions/actions-file-text.svg",
+      "sprite": "sprites/actions.svg#actions-file-text"
+    },
+    "actions-file-video": {
+      "identifier": "actions-file-video",
+      "category": "actions",
+      "svg": "svgs/actions/actions-file-video.svg",
+      "sprite": "sprites/actions.svg#actions-file-video"
     },
     "actions-file-view": {
       "identifier": "actions-file-view",
@@ -708,6 +1050,18 @@
       "svg": "svgs/actions/actions-fullscreen.svg",
       "sprite": "sprites/actions.svg#actions-fullscreen"
     },
+    "actions-gift-card": {
+      "identifier": "actions-gift-card",
+      "category": "actions",
+      "svg": "svgs/actions/actions-gift-card.svg",
+      "sprite": "sprites/actions.svg#actions-gift-card"
+    },
+    "actions-gift": {
+      "identifier": "actions-gift",
+      "category": "actions",
+      "svg": "svgs/actions/actions-gift.svg",
+      "sprite": "sprites/actions.svg#actions-gift"
+    },
     "actions-git": {
       "identifier": "actions-git",
       "category": "actions",
@@ -725,6 +1079,18 @@
       "category": "actions",
       "svg": "svgs/actions/actions-globe.svg",
       "sprite": "sprites/actions.svg#actions-globe"
+    },
+    "actions-graduation-cap": {
+      "identifier": "actions-graduation-cap",
+      "category": "actions",
+      "svg": "svgs/actions/actions-graduation-cap.svg",
+      "sprite": "sprites/actions.svg#actions-graduation-cap"
+    },
+    "actions-hand-pointer": {
+      "identifier": "actions-hand-pointer",
+      "category": "actions",
+      "svg": "svgs/actions/actions-hand-pointer.svg",
+      "sprite": "sprites/actions.svg#actions-hand-pointer"
     },
     "actions-heart": {
       "identifier": "actions-heart",
@@ -744,11 +1110,35 @@
       "svg": "svgs/actions/actions-house.svg",
       "sprite": "sprites/actions.svg#actions-house"
     },
+    "actions-id-badge": {
+      "identifier": "actions-id-badge",
+      "category": "actions",
+      "svg": "svgs/actions/actions-id-badge.svg",
+      "sprite": "sprites/actions.svg#actions-id-badge"
+    },
     "actions-image": {
       "identifier": "actions-image",
       "category": "actions",
       "svg": "svgs/actions/actions-image.svg",
       "sprite": "sprites/actions.svg#actions-image"
+    },
+    "actions-infinity": {
+      "identifier": "actions-infinity",
+      "category": "actions",
+      "svg": "svgs/actions/actions-infinity.svg",
+      "sprite": "sprites/actions.svg#actions-infinity"
+    },
+    "actions-info-circle-alt": {
+      "identifier": "actions-info-circle-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-info-circle-alt.svg",
+      "sprite": "sprites/actions.svg#actions-info-circle-alt"
+    },
+    "actions-info-circle": {
+      "identifier": "actions-info-circle",
+      "category": "actions",
+      "svg": "svgs/actions/actions-info-circle.svg",
+      "sprite": "sprites/actions.svg#actions-info-circle"
     },
     "actions-info": {
       "identifier": "actions-info",
@@ -761,6 +1151,24 @@
       "category": "actions",
       "svg": "svgs/actions/actions-insert.svg",
       "sprite": "sprites/actions.svg#actions-insert"
+    },
+    "actions-key": {
+      "identifier": "actions-key",
+      "category": "actions",
+      "svg": "svgs/actions/actions-key.svg",
+      "sprite": "sprites/actions.svg#actions-key"
+    },
+    "actions-lightbulb-on": {
+      "identifier": "actions-lightbulb-on",
+      "category": "actions",
+      "svg": "svgs/actions/actions-lightbulb-on.svg",
+      "sprite": "sprites/actions.svg#actions-lightbulb-on"
+    },
+    "actions-lightbulb": {
+      "identifier": "actions-lightbulb",
+      "category": "actions",
+      "svg": "svgs/actions/actions-lightbulb.svg",
+      "sprite": "sprites/actions.svg#actions-lightbulb"
     },
     "actions-link": {
       "identifier": "actions-link",
@@ -828,6 +1236,12 @@
       "svg": "svgs/actions/actions-message-add.svg",
       "sprite": "sprites/actions.svg#actions-message-add"
     },
+    "actions-message-dots": {
+      "identifier": "actions-message-dots",
+      "category": "actions",
+      "svg": "svgs/actions/actions-message-dots.svg",
+      "sprite": "sprites/actions.svg#actions-message-dots"
+    },
     "actions-message-localize": {
       "identifier": "actions-message-localize",
       "category": "actions",
@@ -846,17 +1260,41 @@
       "svg": "svgs/actions/actions-message.svg",
       "sprite": "sprites/actions.svg#actions-message"
     },
+    "actions-microchip": {
+      "identifier": "actions-microchip",
+      "category": "actions",
+      "svg": "svgs/actions/actions-microchip.svg",
+      "sprite": "sprites/actions.svg#actions-microchip"
+    },
     "actions-move": {
       "identifier": "actions-move",
       "category": "actions",
       "svg": "svgs/actions/actions-move.svg",
       "sprite": "sprites/actions.svg#actions-move"
     },
+    "actions-music-alt": {
+      "identifier": "actions-music-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-music-alt.svg",
+      "sprite": "sprites/actions.svg#actions-music-alt"
+    },
+    "actions-music": {
+      "identifier": "actions-music",
+      "category": "actions",
+      "svg": "svgs/actions/actions-music.svg",
+      "sprite": "sprites/actions.svg#actions-music"
+    },
     "actions-newspaper": {
       "identifier": "actions-newspaper",
       "category": "actions",
       "svg": "svgs/actions/actions-newspaper.svg",
       "sprite": "sprites/actions.svg#actions-newspaper"
+    },
+    "actions-note": {
+      "identifier": "actions-note",
+      "category": "actions",
+      "svg": "svgs/actions/actions-note.svg",
+      "sprite": "sprites/actions.svg#actions-note"
     },
     "actions-notebook-typoscript": {
       "identifier": "actions-notebook-typoscript",
@@ -882,6 +1320,12 @@
       "svg": "svgs/actions/actions-options.svg",
       "sprite": "sprites/actions.svg#actions-options"
     },
+    "actions-package": {
+      "identifier": "actions-package",
+      "category": "actions",
+      "svg": "svgs/actions/actions-package.svg",
+      "sprite": "sprites/actions.svg#actions-package"
+    },
     "actions-pagetree-mount": {
       "identifier": "actions-pagetree-mount",
       "category": "actions",
@@ -893,6 +1337,12 @@
       "category": "actions",
       "svg": "svgs/actions/actions-pagetree.svg",
       "sprite": "sprites/actions.svg#actions-pagetree"
+    },
+    "actions-paperplane": {
+      "identifier": "actions-paperplane",
+      "category": "actions",
+      "svg": "svgs/actions/actions-paperplane.svg",
+      "sprite": "sprites/actions.svg#actions-paperplane"
     },
     "actions-paste-after": {
       "identifier": "actions-paste-after",
@@ -911,6 +1361,24 @@
       "category": "actions",
       "svg": "svgs/actions/actions-pause.svg",
       "sprite": "sprites/actions.svg#actions-pause"
+    },
+    "actions-percent-badge": {
+      "identifier": "actions-percent-badge",
+      "category": "actions",
+      "svg": "svgs/actions/actions-percent-badge.svg",
+      "sprite": "sprites/actions.svg#actions-percent-badge"
+    },
+    "actions-percent": {
+      "identifier": "actions-percent",
+      "category": "actions",
+      "svg": "svgs/actions/actions-percent.svg",
+      "sprite": "sprites/actions.svg#actions-percent"
+    },
+    "actions-phone": {
+      "identifier": "actions-phone",
+      "category": "actions",
+      "svg": "svgs/actions/actions-phone.svg",
+      "sprite": "sprites/actions.svg#actions-phone"
     },
     "actions-placeholder-add": {
       "identifier": "actions-placeholder-add",
@@ -936,11 +1404,41 @@
       "svg": "svgs/actions/actions-preview.svg",
       "sprite": "sprites/actions.svg#actions-preview"
     },
+    "actions-qrcode": {
+      "identifier": "actions-qrcode",
+      "category": "actions",
+      "svg": "svgs/actions/actions-qrcode.svg",
+      "sprite": "sprites/actions.svg#actions-qrcode"
+    },
+    "actions-question-circle-alt": {
+      "identifier": "actions-question-circle-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-question-circle-alt.svg",
+      "sprite": "sprites/actions.svg#actions-question-circle-alt"
+    },
+    "actions-question-circle": {
+      "identifier": "actions-question-circle",
+      "category": "actions",
+      "svg": "svgs/actions/actions-question-circle.svg",
+      "sprite": "sprites/actions.svg#actions-question-circle"
+    },
     "actions-question": {
       "identifier": "actions-question",
       "category": "actions",
       "svg": "svgs/actions/actions-question.svg",
       "sprite": "sprites/actions.svg#actions-question"
+    },
+    "actions-random": {
+      "identifier": "actions-random",
+      "category": "actions",
+      "svg": "svgs/actions/actions-random.svg",
+      "sprite": "sprites/actions.svg#actions-random"
+    },
+    "actions-receipt": {
+      "identifier": "actions-receipt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-receipt.svg",
+      "sprite": "sprites/actions.svg#actions-receipt"
     },
     "actions-redo": {
       "identifier": "actions-redo",
@@ -1032,17 +1530,35 @@
       "svg": "svgs/actions/actions-server.svg",
       "sprite": "sprites/actions.svg#actions-server"
     },
+    "actions-share-alt": {
+      "identifier": "actions-share-alt",
+      "category": "actions",
+      "svg": "svgs/actions/actions-share-alt.svg",
+      "sprite": "sprites/actions.svg#actions-share-alt"
+    },
+    "actions-share": {
+      "identifier": "actions-share",
+      "category": "actions",
+      "svg": "svgs/actions/actions-share.svg",
+      "sprite": "sprites/actions.svg#actions-share"
+    },
+    "actions-shield-star": {
+      "identifier": "actions-shield-star",
+      "category": "actions",
+      "svg": "svgs/actions/actions-shield-star.svg",
+      "sprite": "sprites/actions.svg#actions-shield-star"
+    },
+    "actions-shield-typo3": {
+      "identifier": "actions-shield-typo3",
+      "category": "actions",
+      "svg": "svgs/actions/actions-shield-typo3.svg",
+      "sprite": "sprites/actions.svg#actions-shield-typo3"
+    },
     "actions-shield": {
       "identifier": "actions-shield",
       "category": "actions",
       "svg": "svgs/actions/actions-shield.svg",
       "sprite": "sprites/actions.svg#actions-shield"
-    },
-    "actions-slack": {
-      "identifier": "actions-slack",
-      "category": "actions",
-      "svg": "svgs/actions/actions-slack.svg",
-      "sprite": "sprites/actions.svg#actions-slack"
     },
     "actions-sort-amount-down": {
       "identifier": "actions-sort-amount-down",
@@ -1110,6 +1626,24 @@
       "svg": "svgs/actions/actions-template.svg",
       "sprite": "sprites/actions.svg#actions-template"
     },
+    "actions-terminal": {
+      "identifier": "actions-terminal",
+      "category": "actions",
+      "svg": "svgs/actions/actions-terminal.svg",
+      "sprite": "sprites/actions.svg#actions-terminal"
+    },
+    "actions-thumbtack": {
+      "identifier": "actions-thumbtack",
+      "category": "actions",
+      "svg": "svgs/actions/actions-thumbtack.svg",
+      "sprite": "sprites/actions.svg#actions-thumbtack"
+    },
+    "actions-ticket": {
+      "identifier": "actions-ticket",
+      "category": "actions",
+      "svg": "svgs/actions/actions-ticket.svg",
+      "sprite": "sprites/actions.svg#actions-ticket"
+    },
     "actions-toggle-off": {
       "identifier": "actions-toggle-off",
       "category": "actions",
@@ -1128,23 +1662,29 @@
       "svg": "svgs/actions/actions-translate.svg",
       "sprite": "sprites/actions.svg#actions-translate"
     },
+    "actions-triangle": {
+      "identifier": "actions-triangle",
+      "category": "actions",
+      "svg": "svgs/actions/actions-triangle.svg",
+      "sprite": "sprites/actions.svg#actions-triangle"
+    },
     "actions-trophy": {
       "identifier": "actions-trophy",
       "category": "actions",
       "svg": "svgs/actions/actions-trophy.svg",
       "sprite": "sprites/actions.svg#actions-trophy"
     },
-    "actions-typo3": {
-      "identifier": "actions-typo3",
-      "category": "actions",
-      "svg": "svgs/actions/actions-typo3.svg",
-      "sprite": "sprites/actions.svg#actions-typo3"
-    },
     "actions-undo": {
       "identifier": "actions-undo",
       "category": "actions",
       "svg": "svgs/actions/actions-undo.svg",
       "sprite": "sprites/actions.svg#actions-undo"
+    },
+    "actions-university": {
+      "identifier": "actions-university",
+      "category": "actions",
+      "svg": "svgs/actions/actions-university.svg",
+      "sprite": "sprites/actions.svg#actions-university"
     },
     "actions-unlink": {
       "identifier": "actions-unlink",
@@ -1181,6 +1721,12 @@
       "category": "actions",
       "svg": "svgs/actions/actions-user.svg",
       "sprite": "sprites/actions.svg#actions-user"
+    },
+    "actions-users": {
+      "identifier": "actions-users",
+      "category": "actions",
+      "svg": "svgs/actions/actions-users.svg",
+      "sprite": "sprites/actions.svg#actions-users"
     },
     "actions-variable-add": {
       "identifier": "actions-variable-add",
@@ -1224,11 +1770,29 @@
       "svg": "svgs/actions/actions-wallet.svg",
       "sprite": "sprites/actions.svg#actions-wallet"
     },
+    "actions-window-cog": {
+      "identifier": "actions-window-cog",
+      "category": "actions",
+      "svg": "svgs/actions/actions-window-cog.svg",
+      "sprite": "sprites/actions.svg#actions-window-cog"
+    },
     "actions-window-open": {
       "identifier": "actions-window-open",
       "category": "actions",
       "svg": "svgs/actions/actions-window-open.svg",
       "sprite": "sprites/actions.svg#actions-window-open"
+    },
+    "actions-window-restore": {
+      "identifier": "actions-window-restore",
+      "category": "actions",
+      "svg": "svgs/actions/actions-window-restore.svg",
+      "sprite": "sprites/actions.svg#actions-window-restore"
+    },
+    "actions-window": {
+      "identifier": "actions-window",
+      "category": "actions",
+      "svg": "svgs/actions/actions-window.svg",
+      "sprite": "sprites/actions.svg#actions-window"
     },
     "apps-clipboard-images": {
       "identifier": "apps-clipboard-images",
@@ -1836,6 +2400,12 @@
       "svg": "svgs/content/content-briefcase.svg",
       "sprite": "sprites/content.svg#content-briefcase"
     },
+    "content-building": {
+      "identifier": "content-building",
+      "category": "content",
+      "svg": "svgs/content/content-building.svg",
+      "sprite": "sprites/content.svg#content-building"
+    },
     "content-bullets": {
       "identifier": "content-bullets",
       "category": "content",
@@ -1902,6 +2472,48 @@
       "svg": "svgs/content/content-coffee.svg",
       "sprite": "sprites/content.svg#content-coffee"
     },
+    "content-container-columns-1": {
+      "identifier": "content-container-columns-1",
+      "category": "content",
+      "svg": "svgs/content/content-container-columns-1.svg",
+      "sprite": "sprites/content.svg#content-container-columns-1"
+    },
+    "content-container-columns-2-left": {
+      "identifier": "content-container-columns-2-left",
+      "category": "content",
+      "svg": "svgs/content/content-container-columns-2-left.svg",
+      "sprite": "sprites/content.svg#content-container-columns-2-left"
+    },
+    "content-container-columns-2-right": {
+      "identifier": "content-container-columns-2-right",
+      "category": "content",
+      "svg": "svgs/content/content-container-columns-2-right.svg",
+      "sprite": "sprites/content.svg#content-container-columns-2-right"
+    },
+    "content-container-columns-2": {
+      "identifier": "content-container-columns-2",
+      "category": "content",
+      "svg": "svgs/content/content-container-columns-2.svg",
+      "sprite": "sprites/content.svg#content-container-columns-2"
+    },
+    "content-container-columns-3": {
+      "identifier": "content-container-columns-3",
+      "category": "content",
+      "svg": "svgs/content/content-container-columns-3.svg",
+      "sprite": "sprites/content.svg#content-container-columns-3"
+    },
+    "content-container-columns-4": {
+      "identifier": "content-container-columns-4",
+      "category": "content",
+      "svg": "svgs/content/content-container-columns-4.svg",
+      "sprite": "sprites/content.svg#content-container-columns-4"
+    },
+    "content-cpu": {
+      "identifier": "content-cpu",
+      "category": "content",
+      "svg": "svgs/content/content-cpu.svg",
+      "sprite": "sprites/content.svg#content-cpu"
+    },
     "content-csv": {
       "identifier": "content-csv",
       "category": "content",
@@ -1920,6 +2532,24 @@
       "svg": "svgs/content/content-dashboard.svg",
       "sprite": "sprites/content.svg#content-dashboard"
     },
+    "content-device-desktop": {
+      "identifier": "content-device-desktop",
+      "category": "content",
+      "svg": "svgs/content/content-device-desktop.svg",
+      "sprite": "sprites/content.svg#content-device-desktop"
+    },
+    "content-device-mobile": {
+      "identifier": "content-device-mobile",
+      "category": "content",
+      "svg": "svgs/content/content-device-mobile.svg",
+      "sprite": "sprites/content.svg#content-device-mobile"
+    },
+    "content-device-tablet": {
+      "identifier": "content-device-tablet",
+      "category": "content",
+      "svg": "svgs/content/content-device-tablet.svg",
+      "sprite": "sprites/content.svg#content-device-tablet"
+    },
     "content-elements-login": {
       "identifier": "content-elements-login",
       "category": "content",
@@ -1937,6 +2567,12 @@
       "category": "content",
       "svg": "svgs/content/content-elements-searchform.svg",
       "sprite": "sprites/content.svg#content-elements-searchform"
+    },
+    "content-extension": {
+      "identifier": "content-extension",
+      "category": "content",
+      "svg": "svgs/content/content-extension.svg",
+      "sprite": "sprites/content.svg#content-extension"
     },
     "content-form": {
       "identifier": "content-form",
@@ -2070,11 +2706,47 @@
       "svg": "svgs/content/content-menu-thumbnail.svg",
       "sprite": "sprites/content.svg#content-menu-thumbnail"
     },
+    "content-message-dots": {
+      "identifier": "content-message-dots",
+      "category": "content",
+      "svg": "svgs/content/content-message-dots.svg",
+      "sprite": "sprites/content.svg#content-message-dots"
+    },
+    "content-message": {
+      "identifier": "content-message",
+      "category": "content",
+      "svg": "svgs/content/content-message.svg",
+      "sprite": "sprites/content.svg#content-message"
+    },
+    "content-messages": {
+      "identifier": "content-messages",
+      "category": "content",
+      "svg": "svgs/content/content-messages.svg",
+      "sprite": "sprites/content.svg#content-messages"
+    },
+    "content-microchip": {
+      "identifier": "content-microchip",
+      "category": "content",
+      "svg": "svgs/content/content-microchip.svg",
+      "sprite": "sprites/content.svg#content-microchip"
+    },
     "content-news": {
       "identifier": "content-news",
       "category": "content",
       "svg": "svgs/content/content-news.svg",
       "sprite": "sprites/content.svg#content-news"
+    },
+    "content-note": {
+      "identifier": "content-note",
+      "category": "content",
+      "svg": "svgs/content/content-note.svg",
+      "sprite": "sprites/content.svg#content-note"
+    },
+    "content-package": {
+      "identifier": "content-package",
+      "category": "content",
+      "svg": "svgs/content/content-package.svg",
+      "sprite": "sprites/content.svg#content-package"
     },
     "content-panel": {
       "identifier": "content-panel",
@@ -2190,6 +2862,12 @@
       "svg": "svgs/content/content-textpic.svg",
       "sprite": "sprites/content.svg#content-textpic"
     },
+    "content-thumbtack": {
+      "identifier": "content-thumbtack",
+      "category": "content",
+      "svg": "svgs/content/content-thumbtack.svg",
+      "sprite": "sprites/content.svg#content-thumbtack"
+    },
     "content-timeline-item": {
       "identifier": "content-timeline-item",
       "category": "content",
@@ -2201,6 +2879,12 @@
       "category": "content",
       "svg": "svgs/content/content-timeline.svg",
       "sprite": "sprites/content.svg#content-timeline"
+    },
+    "content-user": {
+      "identifier": "content-user",
+      "category": "content",
+      "svg": "svgs/content/content-user.svg",
+      "sprite": "sprites/content.svg#content-user"
     },
     "content-widget-calltoaction": {
       "identifier": "content-widget-calltoaction",
@@ -3536,16 +4220,33 @@
     "actions-system-cache-clear-impact-medium": "actions-bolt",
     "actions-system-cache-clear-impact-low": "actions-bolt",
     "actions-system-cache-clear-rte": "actions-bolt",
+    "information-os-apple": "actions-brand-apple",
+    "information-git": "actions-brand-git",
+    "information-os-linux": "actions-brand-linux",
+    "information-php-version": "actions-brand-php",
+    "actions-slack": "actions-brand-slack",
+    "actions-typo3": "actions-brand-typo3",
+    "information-os-windows": "actions-brand-windows",
     "actions-edit-pick-date": "actions-calendar-alternative",
     "actions-move-to-bottom": "actions-caret-bar-bottom",
     "actions-move-to-top": "actions-caret-bar-top",
     "actions-move-down": "actions-caret-down",
     "actions-pagetree-expand": "actions-caret-down",
+    "status-status-sorting-desc": "actions-caret-down",
+    "status-status-sorting-light-desc": "actions-caret-down",
     "actions-move-left": "actions-caret-left",
     "actions-move-right": "actions-caret-right",
     "actions-pagetree-collapse": "actions-caret-right",
+    "status-status-current": "actions-caret-right",
     "actions-move-up": "actions-caret-up",
+    "status-status-sorting-asc": "actions-caret-up",
+    "status-status-sorting-light-asc": "actions-caret-up",
+    "status-dialog-ok": "actions-check-circle",
     "actions-check-unmarkstate": "actions-check-square",
+    "apps-pagetree-category-toggle-hide-checked": "actions-check-square",
+    "sysnote-type-4": "actions-check-square",
+    "status-status-checked": "actions-check",
+    "status-status-permission-granted": "actions-check",
     "actions-view-paging-first": "actions-chevron-bar-left",
     "actions-view-paging-first-disabled": "actions-chevron-bar-left",
     "actions-view-paging-last": "actions-chevron-bar-right",
@@ -3568,18 +4269,23 @@
     "actions-message-ok-close": "actions-close",
     "actions-message-warning-close": "actions-close",
     "actions-input-clear": "actions-close",
+    "status-status-permission-denied": "actions-close",
     "actions-online-media-add": "actions-cloud",
     "actions-edit-merge-localization": "actions-code-merge-localization",
     "actions-merge": "actions-code-merge",
+    "actions-version-document-remove": "actions-code-pull-request-close",
+    "sysnote-type-2": "actions-code",
     "actions-system-extension-configure": "actions-cog-alt",
+    "sysnote-type-1": "actions-cog",
     "actions-edit-cut-release": "actions-cut-release",
     "actions-edit-cut": "actions-cut",
     "actions-system-extension-sqldump": "actions-database-export",
+    "information-database": "actions-database",
+    "information-debugger": "actions-debug",
     "actions-edit-undelete-edit": "actions-delete-edit",
     "actions-edit-restore": "actions-delete-restore",
     "actions-edit-delete": "actions-delete",
     "actions-selection-delete": "actions-delete",
-    "actions-version-document-remove": "actions-delete",
     "actions-document-new": "actions-document-add",
     "actions-document-open": "actions-document-edit",
     "actions-document-open-read-only": "actions-document-readonly",
@@ -3588,6 +4294,10 @@
     "actions-edit-download": "actions-download",
     "actions-move-move": "actions-drag",
     "actions-document-duplicates-select": "actions-duplicates",
+    "status-dialog-information": "actions-exclamation-circle",
+    "status-dialog-notification": "actions-exclamation-circle",
+    "status-dialog-warning": "actions-exclamation-triangle",
+    "status-dialog-error": "actions-exclamation-triangle",
     "actions-system-extension-install": "actions-extension-add",
     "actions-system-extension-import": "actions-extension-import",
     "actions-system-extension-update": "actions-extension-refresh",
@@ -3618,6 +4328,8 @@
     "actions-edit-localize-status-high": "actions-message-add",
     "actions-localize": "actions-message-localize",
     "actions-edit-localize-status-low": "actions-message-remove",
+    "information-composer-mode": "actions-music",
+    "sysnote-type-0": "actions-note",
     "actions-system-typoscript-documentation": "actions-notebook-typoscript",
     "actions-system-typoscript-documentation-open": "actions-notebook-typoscript",
     "actions-system-extension-documentation": "actions-notebook",
@@ -3638,17 +4350,22 @@
     "actions-document-save-translation": "actions-save-translation",
     "actions-document-save-view": "actions-save-view",
     "actions-document-save": "actions-save",
+    "information-webserver": "actions-server",
+    "share-alt": "actions-share-alt",
     "actions-check-markstate": "actions-square",
     "actions-system-shortcut-active": "actions-star",
     "actions-system-shortcut-new": "actions-star",
     "actions-version-swap-version": "actions-swap",
     "actions-version-swap-workspace": "actions-swap",
+    "sysnote-type-3": "actions-thumbtack",
     "actions-edit-unhide": "actions-toggle-off",
     "actions-edit-hide": "actions-toggle-on",
     "actions-edit-undo": "actions-undo",
     "actions-edit-upload": "actions-upload",
     "actions-system-backend-user-emulate": "actions-user-emulate",
     "actions-system-backend-user-switch": "actions-user-switch",
-    "actions-variable-select": "actions-variable-add"
+    "actions-variable-select": "actions-variable-add",
+    "information-application-context": "actions-window-cog",
+    "empty-empty": "miscellaneous-placeholder"
   }
 }

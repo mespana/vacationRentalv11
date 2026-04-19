@@ -15,13 +15,15 @@
 
 namespace TYPO3\CMS\Extbase\Persistence\Generic;
 
+use Psr\Container\ContainerInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Object\ObjectManager;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
+use TYPO3\CMS\Extbase\Persistence\ForwardCompatibleQueryInterface;
+use TYPO3\CMS\Extbase\Persistence\ForwardCompatibleQueryResultInterface;
 use TYPO3\CMS\Extbase\Persistence\Generic\Exception\InvalidNumberOfConstraintsException;
-use TYPO3\CMS\Extbase\Persistence\Generic\Exception\NotImplementedException;
 use TYPO3\CMS\Extbase\Persistence\Generic\Exception\UnexpectedTypeException;
 use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapFactory;
+use TYPO3\CMS\Extbase\Persistence\Generic\Qom\AndInterface;
 use TYPO3\CMS\Extbase\Persistence\Generic\Qom\ConstraintInterface;
 use TYPO3\CMS\Extbase\Persistence\Generic\Qom\QueryObjectModelFactory;
 use TYPO3\CMS\Extbase\Persistence\Generic\Qom\SelectorInterface;
@@ -33,53 +35,41 @@ use TYPO3\CMS\Extbase\Utility\TypeHandlingUtility;
 
 /**
  * The Query class used to run queries against the database
+ *
+ * @todo v12: Drop ForwardCompatibleQueryInterface when merged into QueryInterface
+ * @todo v12: Candidate to declare final - Can be decorated or standalone class implementing the interface
  */
-class Query implements QueryInterface
+class Query implements QueryInterface, ForwardCompatibleQueryInterface
 {
     /**
      * An inner join.
      */
-    const JCR_JOIN_TYPE_INNER = '{http://www.jcp.org/jcr/1.0}joinTypeInner';
+    public const JCR_JOIN_TYPE_INNER = '{http://www.jcp.org/jcr/1.0}joinTypeInner';
 
     /**
      * A left-outer join.
      */
-    const JCR_JOIN_TYPE_LEFT_OUTER = '{http://www.jcp.org/jcr/1.0}joinTypeLeftOuter';
+    public const JCR_JOIN_TYPE_LEFT_OUTER = '{http://www.jcp.org/jcr/1.0}joinTypeLeftOuter';
 
     /**
      * A right-outer join.
      */
-    const JCR_JOIN_TYPE_RIGHT_OUTER = '{http://www.jcp.org/jcr/1.0}joinTypeRightOuter';
+    public const JCR_JOIN_TYPE_RIGHT_OUTER = '{http://www.jcp.org/jcr/1.0}joinTypeRightOuter';
 
     /**
      * Charset of strings in QOM
      */
-    const CHARSET = 'utf-8';
+    public const CHARSET = 'utf-8';
 
     /**
      * @var string
      */
     protected $type;
 
-    /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
-     */
-    protected $objectManager;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapFactory
-     */
-    protected $dataMapFactory;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\PersistenceManagerInterface
-     */
-    protected $persistenceManager;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Persistence\Generic\Qom\QueryObjectModelFactory
-     */
-    protected $qomFactory;
+    protected DataMapFactory $dataMapFactory;
+    protected PersistenceManagerInterface $persistenceManager;
+    protected QueryObjectModelFactory $qomFactory;
+    protected ContainerInterface $container;
 
     /**
      * @var \TYPO3\CMS\Extbase\Persistence\Generic\Qom\SourceInterface
@@ -97,7 +87,7 @@ class Query implements QueryInterface
     protected $statement;
 
     /**
-     * @var int[]
+     * @var array<string, string>
      */
     protected $orderings = [];
 
@@ -124,44 +114,19 @@ class Query implements QueryInterface
      */
     protected $parentQuery;
 
-    /**
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
-    {
-        $this->objectManager = $objectManager;
-    }
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapFactory $dataMapFactory
-     */
-    public function injectDataMapFactory(DataMapFactory $dataMapFactory)
-    {
+    public function __construct(
+        DataMapFactory $dataMapFactory,
+        PersistenceManagerInterface $persistenceManager,
+        QueryObjectModelFactory $qomFactory,
+        ContainerInterface $container
+    ) {
         $this->dataMapFactory = $dataMapFactory;
-    }
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Persistence\PersistenceManagerInterface $persistenceManager
-     */
-    public function injectPersistenceManager(PersistenceManagerInterface $persistenceManager)
-    {
         $this->persistenceManager = $persistenceManager;
-    }
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Persistence\Generic\Qom\QueryObjectModelFactory $qomFactory
-     */
-    public function injectQomFactory(QueryObjectModelFactory $qomFactory)
-    {
         $this->qomFactory = $qomFactory;
+        $this->container = $container;
     }
 
-    /**
-     * Constructs a query object working on the given class name
-     *
-     * @param string $type
-     */
-    public function __construct($type)
+    public function setType(string $type): void
     {
         $this->type = $type;
     }
@@ -176,7 +141,7 @@ class Query implements QueryInterface
     }
 
     /**
-     * @param ?QueryInterface $parentQuery
+     * @param QueryInterface|null $parentQuery
      * @internal
      */
     public function setParentQuery(?QueryInterface $parentQuery): void
@@ -261,14 +226,23 @@ class Query implements QueryInterface
      * Executes the query against the database and returns the result
      *
      * @param bool $returnRawQueryResult avoids the object mapping by the persistence
-     * @return \TYPO3\CMS\Extbase\Persistence\QueryResultInterface|array The query result object or an array if $returnRawQueryResult is TRUE
+     * @return QueryResultInterface|array The query result object or an array if $returnRawQueryResult is TRUE
      */
     public function execute($returnRawQueryResult = false)
     {
         if ($returnRawQueryResult) {
             return $this->persistenceManager->getObjectDataByQuery($this);
         }
-        return $this->objectManager->get(QueryResultInterface::class, $this);
+        if ($this->container->has(QueryResultInterface::class)) {
+            $queryResult = $this->container->get(QueryResultInterface::class);
+            if ($queryResult instanceof ForwardCompatibleQueryResultInterface) {
+                $queryResult->setQuery($this);
+                return $queryResult;
+            }
+        }
+        // @deprecated since v11, will be removed in v12. Fallback to ObjectManager, drop together with ForwardCompatibleQueryResultInterface.
+        $queryResult = GeneralUtility::makeInstance(ObjectManager::class)->get(QueryResultInterface::class, $this);
+        return $queryResult;
     }
 
     /**
@@ -295,7 +269,7 @@ class Query implements QueryInterface
      * 'bar' => \TYPO3\CMS\Extbase\Persistence\QueryInterface::ORDER_DESCENDING
      * )
      *
-     * @return int
+     * @return array<string, string>
      */
     public function getOrderings()
     {
@@ -443,9 +417,7 @@ class Query implements QueryInterface
 
         $constraints[] = $constraint2;
         $constraints = array_merge($constraints, $furtherConstraints);
-        $constraints = array_filter($constraints, function ($constraint) {
-            return $constraint instanceof ConstraintInterface;
-        });
+        $constraints = array_filter($constraints, fn($constraint) => $constraint instanceof ConstraintInterface);
 
         // todo: remove this check as soon as first and second constraint are mandatory
         if (count($constraints) < 1) {
@@ -486,9 +458,7 @@ class Query implements QueryInterface
 
         $constraints[] = $constraint2;
         $constraints = array_merge($constraints, $furtherConstraints);
-        $constraints = array_filter($constraints, function ($constraint) {
-            return $constraint instanceof ConstraintInterface;
-        });
+        $constraints = array_filter($constraints, fn($constraint) => $constraint instanceof ConstraintInterface);
 
         // todo: remove this check as soon as first and second constraint are mandatory
         if (count($constraints) < 1) {
@@ -656,10 +626,9 @@ class Query implements QueryInterface
      */
     public function __wakeup()
     {
-        $this->objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        $this->persistenceManager = $this->objectManager->get(PersistenceManagerInterface::class);
-        $this->dataMapFactory = $this->objectManager->get(DataMapFactory::class);
-        $this->qomFactory = $this->objectManager->get(QueryObjectModelFactory::class);
+        $this->persistenceManager = GeneralUtility::makeInstance(PersistenceManagerInterface::class);
+        $this->dataMapFactory = GeneralUtility::makeInstance(DataMapFactory::class);
+        $this->qomFactory = GeneralUtility::makeInstance(QueryObjectModelFactory::class);
     }
 
     /**
@@ -679,17 +648,5 @@ class Query implements QueryInterface
     public function count()
     {
         return $this->execute()->count();
-    }
-
-    /**
-     * Returns an "isEmpty" criterion used for matching objects against a query.
-     * It matches if the multivalued property contains no values or is NULL.
-     *
-     * @param string $propertyName The name of the multivalued property to compare against
-     * @throws Exception\NotImplementedException
-     */
-    public function isEmpty($propertyName)
-    {
-        throw new NotImplementedException(__METHOD__, 1476122265);
     }
 }

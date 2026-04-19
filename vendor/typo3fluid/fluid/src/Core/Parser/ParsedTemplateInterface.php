@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Parser;
 
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 use TYPO3Fluid\Fluid\Core\Variables\VariableProviderInterface;
@@ -15,10 +16,8 @@ use TYPO3Fluid\Fluid\Core\Variables\VariableProviderInterface;
  */
 interface ParsedTemplateInterface
 {
-
     /**
      * @param string $identifier
-     * @return void
      */
     public function setIdentifier($identifier);
 
@@ -44,11 +43,11 @@ interface ParsedTemplateInterface
 
     /**
      * Returns the name of the layout that is defined within the current template via <f:layout name="..." />
-     * If no layout is defined, this returns NULL
+     * If no layout is defined, this returns null.
      * This requires the current rendering context in order to be able to evaluate the layout name
      *
      * @param RenderingContextInterface $renderingContext
-     * @return string
+     * @return string|null
      */
     public function getLayoutName(RenderingContextInterface $renderingContext);
 
@@ -57,27 +56,26 @@ interface ParsedTemplateInterface
      * and add those to the ones already defined in the ViewHelperResolver.
      *
      * @param RenderingContextInterface $renderingContext
-     * @return void
      */
     public function addCompiledNamespaces(RenderingContextInterface $renderingContext);
 
     /**
-     * Returns TRUE if the current template has a template defined via <f:layout name="..." />
+     * Returns true if the current template has a template defined via <f:layout name="..." />
      *
-     * @return boolean
+     * @return bool
      */
     public function hasLayout();
 
     /**
      * If the template contains constructs which prevent the compiler from compiling the template
-     * correctly, isCompilable() will return FALSE.
+     * correctly, isCompilable() will return false.
      *
-     * @return boolean TRUE if the template can be compiled
+     * @return bool true if the template can be compiled
      */
     public function isCompilable();
 
     /**
-     * @return boolean TRUE if the template is already compiled, FALSE otherwise
+     * @return bool true if the template is already compiled
      */
     public function isCompiled();
 }

@@ -18,13 +18,13 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Extbase\Utility;
 
 use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Localization\Locales;
 use TYPO3\CMS\Core\Localization\LocalizationFactory;
 use TYPO3\CMS\Core\Site\Entity\SiteLanguage;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
 
 /**
  * Localization helper which should be used to fetch localized labels.
@@ -63,12 +63,12 @@ class LocalizationUtility
      *
      * @param string $key The key from the LOCAL_LANG array for which to return the value.
      * @param string|null $extensionName The name of the extension
-     * @param array $arguments The arguments of the extension, being passed over to vsprintf
+     * @param array $arguments The arguments of the extension, being passed over to sprintf
      * @param string $languageKey The language key or null for using the current language from the system
      * @param string[] $alternativeLanguageKeys The alternative language keys if no translation was found.
      * @return string|null The value from LOCAL_LANG or null if no translation was found.
      */
-    public static function translate(string $key, ?string $extensionName = null, array $arguments = null, string $languageKey = null, array $alternativeLanguageKeys = null): ?string
+    public static function translate(string $key, ?string $extensionName = null, ?array $arguments = null, ?string $languageKey = null, ?array $alternativeLanguageKeys = null): ?string
     {
         if ($key === '') {
             // Early return guard: returns null if the key was empty, because the key may be a dynamic value
@@ -76,7 +76,7 @@ class LocalizationUtility
             return null;
         }
         $value = null;
-        if (GeneralUtility::isFirstPartOfStr($key, 'LLL:')) {
+        if (str_starts_with($key, 'LLL:')) {
             $keyParts = explode(':', $key);
             unset($keyParts[0]);
             $key = array_pop($keyParts);
@@ -125,7 +125,7 @@ class LocalizationUtility
             $value = self::$LOCAL_LANG[$languageFilePath]['default'][$key][0]['target'];
         }
 
-        if (is_array($arguments) && $value !== null) {
+        if (is_array($arguments) && $arguments !== [] && $value !== null) {
             // This unrolls arguments from $arguments - instead of calling vsprintf which receives arguments as an array.
             // The reason is that only sprintf() will return an error message if the number of arguments does not match
             // the number of placeholders in the format string. Whereas, vsprintf would silently return nothing.
@@ -135,7 +135,7 @@ class LocalizationUtility
     }
 
     /**
-     * Loads local-language values by looking for a "locallang.xlf" (or "locallang.xml") file in the plugin resources directory and if found includes it.
+     * Loads local-language values by looking for a "locallang.xlf" file in the plugin resources directory and if found includes it.
      * Also locallang values set in the TypoScript property "_LOCAL_LANG" are merged onto the values found in the "locallang.xlf" file.
      *
      * @param string $languageFilePath
@@ -143,7 +143,7 @@ class LocalizationUtility
      * @param string[] $alternativeLanguageKeys
      * @param string $extensionName
      */
-    protected static function initializeLocalization(string $languageFilePath, string $languageKey, array $alternativeLanguageKeys, string $extensionName = null): void
+    protected static function initializeLocalization(string $languageFilePath, string $languageKey, array $alternativeLanguageKeys, ?string $extensionName = null): void
     {
         $languageFactory = GeneralUtility::makeInstance(LocalizationFactory::class);
 
@@ -192,7 +192,10 @@ class LocalizationUtility
             'languageKey' => 'default',
             'alternativeLanguageKeys' => [],
         ];
-        if (TYPO3_MODE === 'FE') {
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
+        ) {
+            // Frontend application
             $siteLanguage = self::getCurrentSiteLanguage();
 
             // Get values from site language
@@ -206,8 +209,8 @@ class LocalizationUtility
                     $languageKeys['alternativeLanguageKeys'][] = $language;
                 }
             }
-        } elseif (!empty($GLOBALS['BE_USER']->uc['lang'])) {
-            $languageKeys['languageKey'] = $GLOBALS['BE_USER']->uc['lang'];
+        } elseif (!empty($GLOBALS['BE_USER']->user['lang'])) {
+            $languageKeys['languageKey'] = $GLOBALS['BE_USER']->user['lang'];
         } elseif (!empty(static::getLanguageService()->lang)) {
             $languageKeys['languageKey'] = static::getLanguageService()->lang;
         }
@@ -295,10 +298,8 @@ class LocalizationUtility
         if (static::$configurationManager !== null) {
             return static::$configurationManager;
         }
-        $objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        $configurationManager = $objectManager->get(ConfigurationManagerInterface::class);
-        static::$configurationManager = $configurationManager;
-        return $configurationManager;
+        static::$configurationManager = GeneralUtility::makeInstance(ConfigurationManagerInterface::class);
+        return static::$configurationManager;
     }
 
     /**

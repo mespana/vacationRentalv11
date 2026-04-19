@@ -33,8 +33,6 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\TagBuilder;
  *    <f:asset.css identifier="identifier123">
  *       .foo { color: black; }
  *    </f:asset.css>
- *
- * See also :ref:`_changelog-Feature-90522-IntroduceAssetCollector`
  */
 class CssViewHelper extends AbstractTagBasedViewHelper
 {
@@ -51,7 +49,7 @@ class CssViewHelper extends AbstractTagBasedViewHelper
      *
      * @var bool
      */
-    protected $escapeChildren = false;
+    protected $escapeChildren = true;
 
     /**
      * @var AssetCollector
@@ -70,7 +68,7 @@ class CssViewHelper extends AbstractTagBasedViewHelper
     {
         // Add a tag builder, that does not html encode values, because rendering with encoding happens in AssetRenderer
         $this->setTagBuilder(
-            new class() extends TagBuilder {
+            new class () extends TagBuilder {
                 public function addAttribute($attributeName, $attributeValue, $escapeSpecialCharacters = false): void
                 {
                     parent::addAttribute($attributeName, $attributeValue, false);
@@ -86,7 +84,7 @@ class CssViewHelper extends AbstractTagBasedViewHelper
     public function initializeArguments(): void
     {
         parent::initializeArguments();
-        parent::registerUniversalTagAttributes();
+        $this->registerUniversalTagAttributes();
         $this->registerTagAttribute('as', 'string', 'Define the type of content being loaded (For rel="preload" or rel="prefetch" only).', false);
         $this->registerTagAttribute('crossorigin', 'string', 'Define how to handle crossorigin requests.', false);
         $this->registerTagAttribute('disabled', 'bool', 'Define whether or not the described stylesheet should be loaded and applied to the document.', false);
@@ -128,7 +126,7 @@ class CssViewHelper extends AbstractTagBasedViewHelper
         $file = $this->tag->getAttribute('href');
         unset($attributes['href']);
         $options = [
-            'priority' => $this->arguments['priority']
+            'priority' => $this->arguments['priority'],
         ];
         if ($file !== null) {
             $this->assetCollector->addStyleSheet($identifier, $file, $attributes, $options);

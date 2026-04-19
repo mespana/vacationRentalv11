@@ -1,21 +1,19 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Variables;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\Variables;
+
 /**
- * Class ChainedVariableProvider
- *
- * Allows chainging any number of prioritised VariableProviders
+ * Allows chaining any number of prioritised VariableProviders
  * to be consulted whenever a variable is requested. First
  * VariableProvider to return a value "wins".
  */
 class ChainedVariableProvider extends StandardVariableProvider implements VariableProviderInterface
 {
-
     /**
      * @var VariableProviderInterface[]
      */
@@ -61,17 +59,16 @@ class ChainedVariableProvider extends StandardVariableProvider implements Variab
 
     /**
      * @param string $path
-     * @param array $accessors
      * @return mixed|null
      */
-    public function getByPath($path, array $accessors = [])
+    public function getByPath($path)
     {
-        $value = VariableExtractor::extract($this->variables, $path, $accessors);
-        if ($value !== null) {
-            return $value;
+        if (array_key_exists($path, $this->variables)) {
+            return $this->variables[$path];
         }
+        // We did not resolve with native StandardVariableProvider. Let's try the chain.
         foreach ($this->variableProviders as $provider) {
-            $value = $provider->getByPath($path, $accessors);
+            $value = $provider->getByPath($path);
             if ($value !== null) {
                 return $value;
             }

@@ -68,7 +68,6 @@ class RecordStateFactory
         $node = $this->createEntityPointer($pageId, 'pages');
         $subject = $this->createEntityPointer($recordId);
 
-        /** @var RecordState $target */
         $target = GeneralUtility::makeInstance(
             RecordState::class,
             $context,
@@ -101,7 +100,7 @@ class RecordStateFactory
     protected function resolveAspectFieldValues(array $data): array
     {
         return array_map(
-            function ($aspectFieldName) use ($data) {
+            static function ($aspectFieldName) use ($data) {
                 return (int)($data[$aspectFieldName] ?? 0);
             },
             $this->resolveAspectFieldNames()
@@ -161,7 +160,7 @@ class RecordStateFactory
      * @return EntityPointer
      * @throws \LogicException
      */
-    protected function createEntityPointer($identifier, string $name = null): EntityPointer
+    protected function createEntityPointer($identifier, ?string $name = null): EntityPointer
     {
         if ($identifier === null) {
             throw new \LogicException(

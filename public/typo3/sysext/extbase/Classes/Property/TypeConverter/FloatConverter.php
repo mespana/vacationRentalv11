@@ -30,12 +30,12 @@ class FloatConverter extends AbstractTypeConverter
     /**
      * @var string
      */
-    const CONFIGURATION_THOUSANDS_SEPARATOR = 'thousandsSeparator';
+    public const CONFIGURATION_THOUSANDS_SEPARATOR = 'thousandsSeparator';
 
     /**
      * @var string
      */
-    const CONFIGURATION_DECIMAL_POINT = 'decimalPoint';
+    public const CONFIGURATION_DECIMAL_POINT = 'decimalPoint';
 
     /**
      * @var string[]
@@ -61,7 +61,7 @@ class FloatConverter extends AbstractTypeConverter
      * @param \TYPO3\CMS\Extbase\Property\PropertyMappingConfigurationInterface $configuration
      * @return float|\TYPO3\CMS\Extbase\Error\Error
      */
-    public function convertFrom($source, string $targetType, array $convertedChildProperties = [], PropertyMappingConfigurationInterface $configuration = null)
+    public function convertFrom($source, string $targetType, array $convertedChildProperties = [], ?PropertyMappingConfigurationInterface $configuration = null)
     {
         if ($source === null || (string)$source === '') {
             return null;

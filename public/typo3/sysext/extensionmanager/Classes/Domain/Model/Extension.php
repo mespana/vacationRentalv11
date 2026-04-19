@@ -16,10 +16,9 @@
 namespace TYPO3\CMS\Extensionmanager\Domain\Model;
 
 use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Extbase\DomainObject\AbstractEntity;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
-use TYPO3\CMS\Extensionmanager\Utility\ExtensionModelUtility;
 
 /**
  * Main extension model
@@ -30,7 +29,7 @@ class Extension extends AbstractEntity
     /**
      * Category index for distributions
      */
-    const DISTRIBUTION_CATEGORY = 10;
+    public const DISTRIBUTION_CATEGORY = 10;
 
     /**
      * Contains default categories.
@@ -47,7 +46,7 @@ class Extension extends AbstractEntity
         6 => 'templates',
         8 => 'doc',
         9 => 'example',
-        self::DISTRIBUTION_CATEGORY => 'distribution'
+        self::DISTRIBUTION_CATEGORY => 'distribution',
     ];
 
     /**
@@ -64,13 +63,8 @@ class Extension extends AbstractEntity
         5 => 'obsolete',
         6 => 'excludeFromUpdates',
         7 => 'deprecated',
-        999 => 'n/a'
+        999 => 'n/a',
     ];
-
-    /**
-     * @var ObjectManager
-     */
-    protected $objectManager;
 
     /**
      * @var string
@@ -153,7 +147,7 @@ class Extension extends AbstractEntity
     protected $serializedDependencies = '';
 
     /**
-     * @var \SplObjectStorage<\TYPO3\CMS\Extensionmanager\Domain\Model\Dependency>
+     * @var \SplObjectStorage<Dependency>
      */
     protected $dependencies;
 
@@ -163,18 +157,25 @@ class Extension extends AbstractEntity
     protected $documentationLink = '';
 
     /**
+     * @var string
+     */
+    protected $distributionImage = '';
+
+    /**
+     * @var string
+     */
+    protected $distributionWelcomeImage = '';
+
+    /**
+     * @var string
+     */
+    protected $remote;
+
+    /**
      * @internal
      * @var int
      */
     protected $position = 0;
-
-    /**
-     * @param ObjectManager $objectManager
-     */
-    public function injectObjectManager(ObjectManager $objectManager)
-    {
-        $this->objectManager = $objectManager;
-    }
 
     /**
      * @param string $authorEmail
@@ -259,7 +260,7 @@ class Extension extends AbstractEntity
                 $categoryIndex = 4;
             }
         }
-        return $categoryIndex;
+        return (int)$categoryIndex;
     }
 
     /**
@@ -466,7 +467,7 @@ class Extension extends AbstractEntity
         $installPaths = [
             'System' => Environment::getFrameworkBasePath() . '/',
             'Global' => Environment::getBackendPath() . '/ext/',
-            'Local' => Environment::getExtensionsPath() . '/'
+            'Local' => Environment::getExtensionsPath() . '/',
         ];
         return $installPaths;
     }
@@ -518,7 +519,7 @@ class Extension extends AbstractEntity
     }
 
     /**
-     * @param \SplObjectStorage $dependencies
+     * @param \SplObjectStorage<Dependency> $dependencies
      */
     public function setDependencies($dependencies)
     {
@@ -526,15 +527,24 @@ class Extension extends AbstractEntity
     }
 
     /**
-     * @return \SplObjectStorage
+     * @return \SplObjectStorage<Dependency>
      */
     public function getDependencies()
     {
         if (!is_object($this->dependencies)) {
-            $extensionModelUtility = $this->objectManager->get(ExtensionModelUtility::class);
-            $this->setDependencies($extensionModelUtility->convertDependenciesToObjects($this->getSerializedDependencies()));
+            $this->setDependencies($this->convertDependenciesToObjects($this->getSerializedDependencies()));
         }
         return $this->dependencies;
+    }
+
+    public function getTypo3Dependency(): ?Dependency
+    {
+        foreach ($this->getDependencies() as $dependency) {
+            if ($dependency->getIdentifier() === 'typo3') {
+                return $dependency;
+            }
+        }
+        return null;
     }
 
     /**
@@ -623,5 +633,81 @@ class Extension extends AbstractEntity
     public function setDocumentationLink(string $documentationLink): void
     {
         $this->documentationLink = $documentationLink;
+    }
+
+    public function getRemoteIdentifier(): string
+    {
+        return $this->remote;
+    }
+
+    /**
+     * Map a legacy extension array to an object
+     *
+     * @param array $extensionArray
+     * @return Extension
+     */
+    public static function createFromExtensionArray(array $extensionArray): self
+    {
+        $extension = GeneralUtility::makeInstance(self::class);
+        $extension->setExtensionKey($extensionArray['key']);
+        if (isset($extensionArray['version'])) {
+            $extension->setVersion($extensionArray['version']);
+        }
+        $extension->remote = $extensionArray['remote'] ?? 'ter';
+        if (isset($extensionArray['constraints'])) {
+            $extension->setDependencies($extension->convertDependenciesToObjects(is_array($extensionArray['constraints']) ? serialize($extensionArray['constraints']) : $extensionArray['constraints']));
+        }
+        return $extension;
+    }
+
+    /**
+     * Converts string dependencies to an object storage of dependencies
+     *
+     * @param string $dependencies
+     * @return \SplObjectStorage<Dependency>
+     */
+    protected function convertDependenciesToObjects(string $dependencies): \SplObjectStorage
+    {
+        $dependenciesObject = new \SplObjectStorage();
+        $unserializedDependencies = unserialize($dependencies, ['allowed_classes' => false]);
+        if (!is_array($unserializedDependencies)) {
+            return $dependenciesObject;
+        }
+        foreach ($unserializedDependencies as $dependencyType => $dependencyValues) {
+            // Dependencies might be given as empty string, e.g. conflicts => ''
+            if (!is_array($dependencyValues)) {
+                continue;
+            }
+            if (!$dependencyType) {
+                continue;
+            }
+            foreach ($dependencyValues as $dependency => $versionConstraint) {
+                if ($dependency) {
+                    $dependencyObject = Dependency::createFromEmConf((string)$dependency, $versionConstraint, (string)$dependencyType);
+                    $dependenciesObject->attach($dependencyObject);
+                }
+            }
+        }
+        return $dependenciesObject;
+    }
+
+    public function setDistributionImage(string $imageUrl): void
+    {
+        $this->distributionImage = $imageUrl;
+    }
+
+    public function getDistributionImage(): string
+    {
+        return $this->distributionImage;
+    }
+
+    public function setDistributionWelcomeImage(string $imageUrl): void
+    {
+        $this->distributionWelcomeImage = $imageUrl;
+    }
+
+    public function getDistributionWelcomeImage(): string
+    {
+        return $this->distributionWelcomeImage;
     }
 }

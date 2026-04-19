@@ -42,9 +42,11 @@ class RendererRegistry implements SingletonInterface
      * Returns an instance of this class
      *
      * @return RendererRegistry
+     * @deprecated will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.
      */
     public static function getInstance()
     {
+        trigger_error(__CLASS__ . '::getInstance() will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.', E_USER_DEPRECATED);
         return GeneralUtility::makeInstance(self::class);
     }
 
@@ -59,7 +61,7 @@ class RendererRegistry implements SingletonInterface
         if (!class_exists($className)) {
             throw new \InvalidArgumentException('The class "' . $className . '" you are trying to register is not available', 1411840171);
         }
-        if (!in_array(FileRendererInterface::class, class_implements($className), true)) {
+        if (!in_array(FileRendererInterface::class, class_implements($className) ?: [], true)) {
             throw new \InvalidArgumentException('The renderer needs to implement the FileRendererInterface', 1411840172);
         }
         $this->classNames[] = $className;
@@ -80,7 +82,6 @@ class RendererRegistry implements SingletonInterface
             // priority in the same order as they were added to the registry.
             $classNames = array_reverse($this->classNames);
             foreach ($classNames as $className) {
-                /** @var FileRendererInterface $object */
                 $object = $this->createRendererInstance($className);
                 $this->instances[] = $object;
             }
@@ -128,7 +129,6 @@ class RendererRegistry implements SingletonInterface
     {
         $matchingFileRenderer = null;
 
-        /** @var FileRendererInterface $fileRenderer */
         foreach ($this->getRendererInstances() as $fileRenderer) {
             if ($fileRenderer->canRender($file)) {
                 $matchingFileRenderer = $fileRenderer;

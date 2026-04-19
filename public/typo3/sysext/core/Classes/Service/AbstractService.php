@@ -17,6 +17,7 @@ namespace TYPO3\CMS\Core\Service;
 
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
+use Psr\Log\LogLevel;
 use TYPO3\CMS\Core\Security\BlockSerializationTrait;
 use TYPO3\CMS\Core\TimeTracker\TimeTracker;
 use TYPO3\CMS\Core\Utility\CommandUtility;
@@ -25,6 +26,8 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
  * Parent class for "Services" classes
+ *
+ * @deprecated since v11, will be removed in v12.
  */
 abstract class AbstractService implements LoggerAwareInterface
 {
@@ -32,33 +35,33 @@ abstract class AbstractService implements LoggerAwareInterface
     use LoggerAwareTrait;
 
     // General error - something went wrong
-    const ERROR_GENERAL = -1;
+    public const ERROR_GENERAL = -1;
 
     // During execution it showed that the service is not available and
     // should be ignored. The service itself should call $this->setNonAvailable()
-    const ERROR_SERVICE_NOT_AVAILABLE = -2;
+    public const ERROR_SERVICE_NOT_AVAILABLE = -2;
 
     // Passed subtype is not possible with this service
-    const ERROR_WRONG_SUBTYPE = -3;
+    public const ERROR_WRONG_SUBTYPE = -3;
 
     // Passed subtype is not possible with this service
-    const ERROR_NO_INPUT = -4;
+    public const ERROR_NO_INPUT = -4;
 
     // File not found which the service should process
-    const ERROR_FILE_NOT_FOUND = -20;
+    public const ERROR_FILE_NOT_FOUND = -20;
 
     // File not readable
-    const ERROR_FILE_NOT_READABLE = -21;
+    public const ERROR_FILE_NOT_READABLE = -21;
 
     // File not writable
     // @todo: check writeable vs. writable
-    const ERROR_FILE_NOT_WRITEABLE = -22;
+    public const ERROR_FILE_NOT_WRITEABLE = -22;
 
     // Passed subtype is not possible with this service
-    const ERROR_PROGRAM_NOT_FOUND = -40;
+    public const ERROR_PROGRAM_NOT_FOUND = -40;
 
     // Passed subtype is not possible with this service
-    const ERROR_PROGRAM_FAILED = -41;
+    public const ERROR_PROGRAM_FAILED = -41;
     /**
      * @var array service description array
      */
@@ -187,9 +190,8 @@ abstract class AbstractService implements LoggerAwareInterface
     public function errorPush($errNum = self::ERROR_GENERAL, $errMsg = 'Unspecified error occurred')
     {
         $this->error[] = ['nr' => $errNum, 'msg' => $errMsg];
-        /** @var \TYPO3\CMS\Core\TimeTracker\TimeTracker $timeTracker */
         $timeTracker = GeneralUtility::makeInstance(TimeTracker::class);
-        $timeTracker->setTSlogMessage($errMsg, 2);
+        $timeTracker->setTSlogMessage($errMsg, LogLevel::WARNING);
     }
 
     /**
@@ -450,12 +452,12 @@ abstract class AbstractService implements LoggerAwareInterface
      * Get the input content.
      * Will be read from input file if needed. (That is if ->inputContent is empty and ->inputFile is not)
      *
-     * @return string|bool
+     * @return string
      */
     public function getInput()
     {
         if ($this->inputContent == '') {
-            $this->inputContent = $this->readFile($this->inputFile);
+            $this->inputContent = (string)$this->readFile($this->inputFile);
         }
         return $this->inputContent;
     }
@@ -470,9 +472,9 @@ abstract class AbstractService implements LoggerAwareInterface
     public function getInputFile($createFile = '')
     {
         if ($this->inputFile) {
-            $this->inputFile = $this->checkInputFile($this->inputFile);
+            $this->inputFile = (string)$this->checkInputFile($this->inputFile);
         } elseif ($this->inputContent) {
-            $this->inputFile = $this->writeFile($this->inputContent, $createFile);
+            $this->inputFile = (string)$this->writeFile($this->inputContent, $createFile);
         }
         return $this->inputFile;
     }
@@ -485,7 +487,7 @@ abstract class AbstractService implements LoggerAwareInterface
     /**
      * Set the output file name.
      *
-     * @param string|bool $absFile File name
+     * @param string $absFile File name
      */
     public function setOutputFile($absFile)
     {
@@ -500,7 +502,7 @@ abstract class AbstractService implements LoggerAwareInterface
     public function getOutput()
     {
         if ($this->outputFile) {
-            $this->out = $this->readFile($this->outputFile);
+            $this->out = (string)$this->readFile($this->outputFile);
         }
         return $this->out;
     }
@@ -514,7 +516,7 @@ abstract class AbstractService implements LoggerAwareInterface
     public function getOutputFile($absFile = '')
     {
         if (!$this->outputFile) {
-            $this->outputFile = $this->writeFile($this->out, $absFile);
+            $this->outputFile = (string)$this->writeFile($this->out, $absFile);
         }
         return $this->outputFile;
     }

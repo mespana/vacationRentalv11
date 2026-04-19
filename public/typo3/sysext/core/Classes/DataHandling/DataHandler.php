@@ -15,10 +15,9 @@
 
 namespace TYPO3\CMS\Core\DataHandling;
 
-use Doctrine\DBAL\DBALException;
-use Doctrine\DBAL\Driver\Statement;
-use Doctrine\DBAL\Platforms\PostgreSqlPlatform;
-use Doctrine\DBAL\Platforms\SQLServerPlatform;
+use Doctrine\DBAL\Exception as DBALException;
+use Doctrine\DBAL\Platforms\PostgreSQL94Platform as PostgreSqlPlatform;
+use Doctrine\DBAL\Platforms\SQLServer2012Platform as SQLServerPlatform;
 use Doctrine\DBAL\Types\IntegerType;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
@@ -26,6 +25,7 @@ use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
+use TYPO3\CMS\Core\Configuration\Features;
 use TYPO3\CMS\Core\Configuration\FlexForm\Exception\InvalidIdentifierException;
 use TYPO3\CMS\Core\Configuration\FlexForm\Exception\InvalidParentRowException;
 use TYPO3\CMS\Core\Configuration\FlexForm\Exception\InvalidParentRowLoopException;
@@ -47,13 +47,16 @@ use TYPO3\CMS\Core\DataHandling\History\RecordHistoryStore;
 use TYPO3\CMS\Core\DataHandling\Localization\DataMapProcessor;
 use TYPO3\CMS\Core\DataHandling\Model\CorrelationId;
 use TYPO3\CMS\Core\DataHandling\Model\RecordStateFactory;
+use TYPO3\CMS\Core\Exception\SiteNotFoundException;
 use TYPO3\CMS\Core\Html\RteHtmlParser;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Log\LogDataTrait;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
 use TYPO3\CMS\Core\Service\OpcodeCacheService;
-use TYPO3\CMS\Core\SysLog\Action as SystemLogGenericAction;
+use TYPO3\CMS\Core\Site\Entity\SiteLanguage;
+use TYPO3\CMS\Core\Site\SiteFinder;
 use TYPO3\CMS\Core\SysLog\Action\Cache as SystemLogCacheAction;
 use TYPO3\CMS\Core\SysLog\Action\Database as SystemLogDatabaseAction;
 use TYPO3\CMS\Core\SysLog\Error as SystemLogErrorClassification;
@@ -62,7 +65,6 @@ use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\HttpUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\CMS\Core\Versioning\VersionState;
@@ -82,6 +84,7 @@ use TYPO3\CMS\Core\Versioning\VersionState;
  */
 class DataHandler implements LoggerAwareInterface
 {
+    use LogDataTrait;
     use LoggerAwareTrait;
 
     // *********************
@@ -133,14 +136,6 @@ class DataHandler implements LoggerAwareInterface
      * @var bool
      */
     public $checkStoredRecords_loose = true;
-
-    /**
-     * If this is set, then a page is deleted by deleting the whole branch under it (user must have
-     * delete permissions to it all). If not set, then the page is deleted ONLY if it has no branch.
-     *
-     * @var bool
-     */
-    public $deleteTree = false;
 
     /**
      * If set, then the 'hideAtCopy' flag for tables will be ignored.
@@ -272,7 +267,7 @@ class DataHandler implements LoggerAwareInterface
     /**
      * Contains mapping of auto-versionized records.
      *
-     * @var array
+     * @var array<string, array<int, string>>
      * @internal should only be used from within TYPO3 Core
      */
     public $autoVersionIdMap = [];
@@ -376,18 +371,6 @@ class DataHandler implements LoggerAwareInterface
     public $admin;
 
     /**
-     * Can be overridden from $GLOBALS['TYPO3_CONF_VARS']
-     *
-     * @var array
-     * @deprecated will be removed in TYPO3 11. use PagePermissionAssembler instead.
-     */
-    public $defaultPermissions = [
-        'user' => 'show,edit,delete,new,editcontent',
-        'group' => 'show,edit,new,editcontent',
-        'everybody' => ''
-    ];
-
-    /**
      * @var PagePermissionAssembler
      */
     protected $pagePermissionAssembler;
@@ -410,14 +393,14 @@ class DataHandler implements LoggerAwareInterface
     /**
      * Set with incoming data array
      *
-     * @var array
+     * @var array<int|string, array<int|string, array>>
      */
     public $datamap = [];
 
     /**
      * Set with incoming cmd array
      *
-     * @var array
+     * @var array<string, array<int|string, array>>
      */
     public $cmdmap = [];
 
@@ -436,23 +419,6 @@ class DataHandler implements LoggerAwareInterface
     protected $historyRecords = [];
 
     // Internal static:
-    /**
-     * Permission mapping
-     *
-     * @var array
-     * @deprecated will be removed in TYPO3 11. use PagePermissionAssembler instead.
-     */
-    public $pMap = [
-        'show' => 1,
-        // 1st bit
-        'edit' => 2,
-        // 2nd bit
-        'delete' => 4,
-        // 3rd bit
-        'new' => 8,
-        // 4th bit
-        'editcontent' => 16
-    ];
 
     /**
      * The interval between sorting numbers used with tables with a 'sorting' field defined.
@@ -489,7 +455,7 @@ class DataHandler implements LoggerAwareInterface
     /**
      * Used for caching page records in pageInfo()
      *
-     * @var array
+     * @var array<int, array<string, array>>
      */
     protected $pageCache = [];
 
@@ -505,7 +471,7 @@ class DataHandler implements LoggerAwareInterface
     /**
      * Used for tracking references that might need correction after operations
      *
-     * @var array
+     * @var array<string, array<int, array>>
      * @internal
      */
     public $registerDBList = [];
@@ -526,7 +492,7 @@ class DataHandler implements LoggerAwareInterface
      * NOTE: This is used by some outside scripts (e.g. hooks), as the results in $copyMappingArray_merged
      * are only available after an action has been completed.
      *
-     * @var array
+     * @var array<string, array>
      * @internal
      */
     public $copyMappingArray = [];
@@ -573,15 +539,6 @@ class DataHandler implements LoggerAwareInterface
      */
     protected $referenceIndexUpdater;
 
-    /**
-     * Tells, that this DataHandler instance was called from \TYPO3\CMS\Impext\ImportExport.
-     * This variable is set by \TYPO3\CMS\Impext\ImportExport
-     *
-     * @var bool
-     * @internal only used within TYPO3 Core
-     */
-    public $callFromImpExp = false;
-
     // Various
 
     /**
@@ -600,20 +557,15 @@ class DataHandler implements LoggerAwareInterface
     protected $disableDeleteClause = false;
 
     /**
-     * @var array
+     * @var array|null
      */
     protected $checkModifyAccessListHookObjects;
-
-    /**
-     * @var array
-     */
-    protected $version_remapMMForVersionSwap_reg;
 
     /**
      * The outer most instance of \TYPO3\CMS\Core\DataHandling\DataHandler:
      * This object instantiates itself on versioning and localization ...
      *
-     * @var \TYPO3\CMS\Core\DataHandling\DataHandler
+     * @var \TYPO3\CMS\Core\DataHandling\DataHandler|null
      */
     protected $outerMostInstance;
 
@@ -635,7 +587,7 @@ class DataHandler implements LoggerAwareInterface
     /**
      * Runtime Cache to store and retrieve data computed for a single request
      *
-     * @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface
+     * @var FrontendInterface
      */
     protected $runtimeCache;
 
@@ -651,7 +603,7 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param ReferenceIndexUpdater|null $referenceIndexUpdater Hand over from outer most instance to sub instances
      */
-    public function __construct(ReferenceIndexUpdater $referenceIndexUpdater = null)
+    public function __construct(?ReferenceIndexUpdater $referenceIndexUpdater = null)
     {
         $this->checkStoredRecords = (bool)$GLOBALS['TYPO3_CONF_VARS']['BE']['checkStoredRecords'];
         $this->checkStoredRecords_loose = (bool)$GLOBALS['TYPO3_CONF_VARS']['BE']['checkStoredRecordsLoose'];
@@ -687,12 +639,9 @@ class DataHandler implements LoggerAwareInterface
     {
         // Initializing BE_USER
         $this->BE_USER = is_object($altUserObject) ? $altUserObject : $GLOBALS['BE_USER'];
-        $this->userid = $this->BE_USER->user['uid'] ?? 0;
+        $this->userid = (int)($this->BE_USER->user['uid'] ?? 0);
         $this->username = $this->BE_USER->user['username'] ?? '';
         $this->admin = $this->BE_USER->user['admin'] ?? false;
-        if ($this->BE_USER->uc['recursiveDelete'] ?? false) {
-            $this->deleteTree = 1;
-        }
 
         // set correlation id for each new set of data or commands
         $this->correlationId = CorrelationId::forScope(
@@ -705,17 +654,6 @@ class DataHandler implements LoggerAwareInterface
             $this->setDefaultsFromUserTS($tcaDefaultOverride);
         }
 
-        // Initializing default permissions for pages
-        $defaultPermissions = $GLOBALS['TYPO3_CONF_VARS']['BE']['defaultPermissions'];
-        if (isset($defaultPermissions['user'])) {
-            $this->defaultPermissions['user'] = $defaultPermissions['user'];
-        }
-        if (isset($defaultPermissions['group'])) {
-            $this->defaultPermissions['group'] = $defaultPermissions['group'];
-        }
-        if (isset($defaultPermissions['everybody'])) {
-            $this->defaultPermissions['everybody'] = $defaultPermissions['everybody'];
-        }
         // generates the excludelist, based on TCA/exclude-flag and non_exclude_fields for the user:
         if (!$this->admin) {
             $this->excludedTablesAndFields = array_flip($this->getExcludeListArray());
@@ -780,7 +718,7 @@ class DataHandler implements LoggerAwareInterface
                 continue;
             }
 
-            if (is_array($this->defaultValues[$k])) {
+            if (is_array($this->defaultValues[$k] ?? false)) {
                 $this->defaultValues[$k] = array_merge($this->defaultValues[$k], $v);
             } else {
                 $this->defaultValues[$k] = $v;
@@ -817,16 +755,6 @@ class DataHandler implements LoggerAwareInterface
         return $cleanFieldArray;
     }
 
-    /**
-     * Dummy method formerly used for file handling.
-     *
-     * @deprecated since TYPO3 v10.0, will be removed in TYPO3 v11.0.
-     */
-    public function process_uploads()
-    {
-        trigger_error('DataHandler->process_uploads() will be removed in TYPO3 v11.0.', E_USER_DEPRECATED);
-    }
-
     /*********************************************
      *
      * HOOKS
@@ -859,7 +787,7 @@ class DataHandler implements LoggerAwareInterface
             $this->remapStackRecords[$table][$id]['processDatamap_afterDatabaseOperations'] = [
                 'status' => $status,
                 'fieldArray' => $fieldArray,
-                'hookObjectsArr' => $hookObjectsArr
+                'hookObjectsArr' => $hookObjectsArr,
             ];
         }
     }
@@ -906,8 +834,8 @@ class DataHandler implements LoggerAwareInterface
         $this->registerElementsToBeDeleted();
         $this->datamap = $this->unsetElementsToBeDeleted($this->datamap);
         // Editing frozen:
-        if ($this->BE_USER->workspace !== 0 && $this->BE_USER->workspaceRec['freeze']) {
-            $this->newlog('All editing in this workspace has been frozen!', SystemLogErrorClassification::USER_ERROR);
+        if ($this->BE_USER->workspace !== 0 && ($this->BE_USER->workspaceRec['freeze'] ?? false)) {
+            $this->log('sys_workspace', $this->BE_USER->workspace, SystemLogDatabaseAction::VERSIONIZE, 0, SystemLogErrorClassification::USER_ERROR, 'All editing in this workspace has been frozen!');
             return false;
         }
         // First prepare user defined objects (if any) for hooks which extend this function:
@@ -945,7 +873,7 @@ class DataHandler implements LoggerAwareInterface
             }
 
             if ($this->reverseOrder) {
-                $this->datamap[$table] = array_reverse($this->datamap[$table], 1);
+                $this->datamap[$table] = array_reverse($this->datamap[$table], true);
             }
             // For each record from the table, do:
             // $id is the record uid, may be a string if new records...
@@ -960,13 +888,16 @@ class DataHandler implements LoggerAwareInterface
                 foreach ($hookObjectsArr as $hookObj) {
                     if (method_exists($hookObj, 'processDatamap_preProcessFieldArray')) {
                         $hookObj->processDatamap_preProcessFieldArray($incomingFieldArray, $table, $id, $this);
+                        // in case hook invalidated `$incomingFieldArray`, skip the record completely
+                        if (!is_array($incomingFieldArray)) {
+                            continue 2;
+                        }
                     }
                 }
                 // ******************************
                 // Checking access to the record
                 // ******************************
                 $createNewVersion = false;
-                $recordAccess = false;
                 $old_pid_value = '';
                 // Is it a new record? (Then Id is a string)
                 if (!MathUtility::canBeInterpretedAsInteger($id)) {
@@ -978,7 +909,7 @@ class DataHandler implements LoggerAwareInterface
                         // Checking and finding numerical pid, it may be a string-reference to another value
                         $canProceed = true;
                         // If a NEW... id
-                        if (strpos($pid_value, 'NEW') !== false) {
+                        if (str_contains($pid_value, 'NEW')) {
                             if ($pid_value[0] === '-') {
                                 $negFlag = -1;
                                 $pid_value = substr($pid_value, 1);
@@ -1003,16 +934,21 @@ class DataHandler implements LoggerAwareInterface
                     $theRealPid = $fieldArray['pid'];
                     // Checks if records can be inserted on this $pid.
                     // If this is a page translation, the check needs to be done for the l10n_parent record
-                    if ($table === 'pages' && $incomingFieldArray[$GLOBALS['TCA'][$table]['ctrl']['languageField']] > 0 && $incomingFieldArray[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] > 0) {
-                        $recordAccess = $this->checkRecordInsertAccess($table, $incomingFieldArray[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']]);
+                    $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? null;
+                    $transOrigPointerField = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? null;
+                    if ($table === 'pages'
+                        && $languageField && isset($incomingFieldArray[$languageField]) && $incomingFieldArray[$languageField] > 0
+                        && $transOrigPointerField && isset($incomingFieldArray[$transOrigPointerField]) && $incomingFieldArray[$transOrigPointerField] > 0
+                    ) {
+                        $recordAccess = $this->checkRecordInsertAccess($table, $incomingFieldArray[$transOrigPointerField]);
                     } else {
                         $recordAccess = $this->checkRecordInsertAccess($table, $theRealPid);
                     }
                     if ($recordAccess) {
-                        $this->addDefaultPermittedLanguageIfNotSet($table, $incomingFieldArray);
+                        $this->addDefaultPermittedLanguageIfNotSet($table, $incomingFieldArray, $theRealPid);
                         $recordAccess = $this->BE_USER->recordEditAccessInternals($table, $incomingFieldArray, true);
                         if (!$recordAccess) {
-                            $this->newlog('recordEditAccessInternals() check failed. [' . $this->BE_USER->errorMsg . ']', SystemLogErrorClassification::USER_ERROR);
+                            $this->log($table, 0, SystemLogDatabaseAction::INSERT, 0, SystemLogErrorClassification::USER_ERROR, 'recordEditAccessInternals() check failed. [{reason}]', -1, ['reason' => $this->BE_USER->errorMsg]);
                         } elseif (!$this->bypassWorkspaceRestrictions && !$this->BE_USER->workspaceAllowsLiveEditingInTable($table)) {
                             // If LIVE records cannot be created due to workspace restrictions, prepare creation of placeholder-record
                             // So, if no live records were allowed in the current workspace, we have to create a new version of this record
@@ -1020,7 +956,7 @@ class DataHandler implements LoggerAwareInterface
                                 $createNewVersion = true;
                             } else {
                                 $recordAccess = false;
-                                $this->newlog('Record could not be created in this workspace', SystemLogErrorClassification::USER_ERROR);
+                                $this->log($table, 0, SystemLogDatabaseAction::VERSIONIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Record could not be created in this workspace');
                             }
                         }
                     }
@@ -1028,6 +964,7 @@ class DataHandler implements LoggerAwareInterface
                     $status = 'new';
                 } else {
                     // Nope... $id is a number
+                    $id = (int)$id;
                     $fieldArray = [];
                     $recordAccess = $this->checkRecordUpdateAccess($table, $id, $incomingFieldArray, $hookObjectsArr);
                     if (!$recordAccess) {
@@ -1040,7 +977,7 @@ class DataHandler implements LoggerAwareInterface
                     // Next check of the record permissions (internals)
                     $recordAccess = $this->BE_USER->recordEditAccessInternals($table, $id);
                     if (!$recordAccess) {
-                        $this->newlog('recordEditAccessInternals() check failed. [' . $this->BE_USER->errorMsg . ']', SystemLogErrorClassification::USER_ERROR);
+                        $this->log($table, $id, SystemLogDatabaseAction::UPDATE, 0, SystemLogErrorClassification::USER_ERROR, 'recordEditAccessInternals() check failed. [{reason}]', -1, ['reason' => $this->BE_USER->errorMsg]);
                     } else {
                         // Here we fetch the PID of the record that we point to...
                         $tempdata = $this->recordInfo($table, $id, 'pid' . (BackendUtility::isTableWorkspaceEnabled($table) ? ',t3ver_oid,t3ver_wsid,t3ver_stage' : ''));
@@ -1054,7 +991,7 @@ class DataHandler implements LoggerAwareInterface
                             // Use the new id of the copied/versionized record:
                             $id = $this->autoVersionIdMap[$table][$id];
                             $recordAccess = true;
-                        } elseif (!$this->bypassWorkspaceRestrictions && ($errorCode = $this->BE_USER->workspaceCannotEditRecord($table, $tempdata))) {
+                        } elseif (!$this->bypassWorkspaceRestrictions && $tempdata && ($errorCode = $this->workspaceCannotEditRecord($table, $tempdata))) {
                             $recordAccess = false;
                             // Versioning is required and it must be offline version!
                             // Check if there already is a workspace version
@@ -1062,19 +999,18 @@ class DataHandler implements LoggerAwareInterface
                             if ($workspaceVersion) {
                                 $id = $workspaceVersion['uid'];
                                 $recordAccess = true;
-                            } elseif ($this->BE_USER->workspaceAllowAutoCreation($table, $id, $theRealPid)) {
+                            } elseif ($this->workspaceAllowAutoCreation($table, $id, $theRealPid)) {
                                 // new version of a record created in a workspace - so always refresh pagetree to indicate there is a change in the workspace
                                 $this->pagetreeNeedsRefresh = true;
 
-                                /** @var DataHandler $tce */
-                                $tce = GeneralUtility::makeInstance(__CLASS__, $this->referenceIndexUpdater);
+                                $tce = GeneralUtility::makeInstance(self::class, $this->referenceIndexUpdater);
                                 $tce->enableLogging = $this->enableLogging;
                                 // Setting up command for creating a new version of the record:
                                 $cmd = [];
                                 $cmd[$table][$id]['version'] = [
                                     'action' => 'new',
                                     // Default is to create a version of the individual records
-                                    'label' => 'Auto-created for WS #' . $this->BE_USER->workspace
+                                    'label' => 'Auto-created for WS #' . $this->BE_USER->workspace,
                                 ];
                                 $tce->start([], $cmd, $this->BE_USER);
                                 $tce->process_cmdmap();
@@ -1095,10 +1031,10 @@ class DataHandler implements LoggerAwareInterface
                                     $id = $this->autoVersionIdMap[$table][$id];
                                     $recordAccess = true;
                                 } else {
-                                    $this->newlog('Could not be edited in offline workspace in the branch where found (failure state: \'' . $errorCode . '\'). Auto-creation of version failed!', SystemLogErrorClassification::USER_ERROR);
+                                    $this->log($table, $id, SystemLogDatabaseAction::VERSIONIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Could not be edited in offline workspace in the branch where found (failure state: \'{reason}\'). Auto-creation of version failed!', -1, ['reason' => $errorCode]);
                                 }
                             } else {
-                                $this->newlog('Could not be edited in offline workspace in the branch where found (failure state: \'' . $errorCode . '\'). Auto-creation of version not allowed in workspace!', SystemLogErrorClassification::USER_ERROR);
+                                $this->log($table, $id, SystemLogDatabaseAction::VERSIONIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Could not be edited in offline workspace in the branch where found (failure state: \'{reason}\'). Auto-creation of version not allowed in workspace!', -1, ['reason' => $errorCode]);
                             }
                         }
                     }
@@ -1111,7 +1047,7 @@ class DataHandler implements LoggerAwareInterface
                 }
 
                 // Here the "pid" is set IF NOT the old pid was a string pointing to a place in the subst-id array.
-                [$tscPID] = BackendUtility::getTSCpid($table, $id, $old_pid_value ?: $fieldArray['pid']);
+                [$tscPID] = BackendUtility::getTSCpid($table, $id, $old_pid_value ?: ($fieldArray['pid'] ?? 0));
                 if ($status === 'new') {
                     // Apply TCAdefaults from pageTS
                     $fieldArray = $this->applyDefaultsForFieldArray($table, (int)$tscPID, $fieldArray);
@@ -1132,45 +1068,29 @@ class DataHandler implements LoggerAwareInterface
                 }
                 // Processing of all fields in incomingFieldArray and setting them in $fieldArray
                 $fieldArray = $this->fillInFieldArray($table, $id, $fieldArray, $incomingFieldArray, $theRealPid, $status, $tscPID);
-                $newVersion_placeholderFieldArray = [];
-                if ($createNewVersion) {
-                    // create a placeholder array with already processed field content
-                    $newVersion_placeholderFieldArray = $fieldArray;
-                }
                 // NOTICE! All manipulation beyond this point bypasses both "excludeFields" AND possible "MM" relations to field!
                 // Forcing some values unto field array:
                 // NOTICE: This overriding is potentially dangerous; permissions per field is not checked!!!
                 $fieldArray = $this->overrideFieldArray($table, $fieldArray);
-                if ($createNewVersion) {
-                    $newVersion_placeholderFieldArray = $this->overrideFieldArray($table, $newVersion_placeholderFieldArray);
-                }
                 // Setting system fields
                 if ($status === 'new') {
-                    if ($GLOBALS['TCA'][$table]['ctrl']['crdate']) {
+                    if ($GLOBALS['TCA'][$table]['ctrl']['crdate'] ?? false) {
                         $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['crdate']] = $GLOBALS['EXEC_TIME'];
-                        if ($createNewVersion) {
-                            $newVersion_placeholderFieldArray[$GLOBALS['TCA'][$table]['ctrl']['crdate']] = $GLOBALS['EXEC_TIME'];
-                        }
                     }
-                    if ($GLOBALS['TCA'][$table]['ctrl']['cruser_id']) {
+                    if ($GLOBALS['TCA'][$table]['ctrl']['cruser_id'] ?? false) {
                         $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['cruser_id']] = $this->userid;
-                        if ($createNewVersion) {
-                            $newVersion_placeholderFieldArray[$GLOBALS['TCA'][$table]['ctrl']['cruser_id']] = $this->userid;
-                        }
-                    }
-                } elseif ($this->checkSimilar) {
-                    // Removing fields which are equal to the current value:
-                    $fieldArray = $this->compareFieldArrayWithCurrentAndUnset($table, $id, $fieldArray);
-                }
-                if ($GLOBALS['TCA'][$table]['ctrl']['tstamp'] && !empty($fieldArray)) {
-                    $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['tstamp']] = $GLOBALS['EXEC_TIME'];
-                    if ($createNewVersion) {
-                        $newVersion_placeholderFieldArray[$GLOBALS['TCA'][$table]['ctrl']['tstamp']] = $GLOBALS['EXEC_TIME'];
                     }
                 }
                 // Set stage to "Editing" to make sure we restart the workflow
                 if (BackendUtility::isTableWorkspaceEnabled($table)) {
                     $fieldArray['t3ver_stage'] = 0;
+                }
+                if ($status !== 'new' && $this->checkSimilar) {
+                    // Removing fields which are equal to the current value:
+                    $fieldArray = $this->compareFieldArrayWithCurrentAndUnset($table, $id, $fieldArray);
+                }
+                if (($GLOBALS['TCA'][$table]['ctrl']['tstamp'] ?? false) && !empty($fieldArray)) {
+                    $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['tstamp']] = $GLOBALS['EXEC_TIME'];
                 }
                 // Hook: processDatamap_postProcessFieldArray
                 foreach ($hookObjectsArr as $hookObj) {
@@ -1187,36 +1107,18 @@ class DataHandler implements LoggerAwareInterface
                             $this->pagetreeNeedsRefresh = true;
                         }
 
-                        // This creates a new version of the record with online placeholder and offline version
+                        // This creates a version of the record, instead of adding it to the live workspace
                         if ($createNewVersion) {
                             // new record created in a workspace - so always refresh pagetree to indicate there is a change in the workspace
                             $this->pagetreeNeedsRefresh = true;
-
-                            // Setting placeholder state value for temporary record
-                            $newVersion_placeholderFieldArray['t3ver_state'] = (string)new VersionState(VersionState::NEW_PLACEHOLDER);
-                            // Setting workspace - only so display of placeholders can filter out those from other workspaces.
-                            $newVersion_placeholderFieldArray['t3ver_wsid'] = $this->BE_USER->workspace;
-                            // Only set a label if it is an input field
-                            $labelField = $GLOBALS['TCA'][$table]['ctrl']['label'];
-                            if ($GLOBALS['TCA'][$table]['columns'][$labelField]['config']['type'] === 'input') {
-                                $newVersion_placeholderFieldArray[$labelField] = $this->getPlaceholderTitleForTableLabel($table);
-                            }
-                            // Saving placeholder as 'original'
-                            $this->insertDB($table, $id, $newVersion_placeholderFieldArray, false, (int)($incomingFieldArray['uid'] ?? 0));
-                            // For the actual new offline version, set versioning values to point to placeholder
                             $fieldArray['pid'] = $theRealPid;
-                            $fieldArray['t3ver_oid'] = $this->substNEWwithIDs[$id];
-                            // Setting placeholder state value for version (so it can know it is currently a new version...)
-                            $fieldArray['t3ver_state'] = (string)new VersionState(VersionState::NEW_PLACEHOLDER_VERSION);
+                            $fieldArray['t3ver_oid'] = 0;
+                            // Setting state for version (so it can know it is currently a new version...)
+                            $fieldArray['t3ver_state'] = (string)new VersionState(VersionState::NEW_PLACEHOLDER);
                             $fieldArray['t3ver_wsid'] = $this->BE_USER->workspace;
-                            // When inserted, $this->substNEWwithIDs[$id] will be changed to the uid of THIS version and so the interface will pick it up just nice!
-                            $phShadowId = $this->insertDB($table, $id, $fieldArray, true, 0, true);
-                            if ($phShadowId) {
-                                // Processes fields of the placeholder record:
-                                $this->triggerRemapAction($table, $id, [$this, 'placeholderShadowing'], [$table, $phShadowId]);
-                                // Hold auto-versionized ids of placeholders:
-                                $this->autoVersionIdMap[$table][$this->substNEWwithIDs[$id]] = $phShadowId;
-                            }
+                            $this->insertDB($table, $id, $fieldArray, true, (int)($incomingFieldArray['uid'] ?? 0));
+                            // Hold auto-versionized ids of placeholders
+                            $this->autoVersionIdMap[$table][$this->substNEWwithIDs[$id]] = $this->substNEWwithIDs[$id];
                         } else {
                             $this->insertDB($table, $id, $fieldArray, false, (int)($incomingFieldArray['uid'] ?? 0));
                         }
@@ -1230,7 +1132,6 @@ class DataHandler implements LoggerAwareInterface
                             }
                         }
                         $this->updateDB($table, $id, $fieldArray);
-                        $this->placeholderShadowing($table, $id);
                     }
                 }
                 // Hook: processDatamap_afterDatabaseOperations
@@ -1319,91 +1220,11 @@ class DataHandler implements LoggerAwareInterface
     }
 
     /**
-     * Fix shadowing of data in case we are editing an offline version of a live "New" placeholder record.
-     *
-     * @param string $table Table name
-     * @param int $id Record uid
-     * @internal should only be used from within DataHandler
-     */
-    public function placeholderShadowing($table, $id)
-    {
-        $liveRecord = BackendUtility::getLiveVersionOfRecord($table, $id, '*');
-        if (empty($liveRecord)) {
-            return;
-        }
-
-        $liveState = VersionState::cast($liveRecord['t3ver_state']);
-        $versionRecord = BackendUtility::getRecord($table, $id);
-        $versionState = VersionState::cast($versionRecord['t3ver_state']);
-
-        if (!$liveState->indicatesPlaceholder() && !$versionState->indicatesPlaceholder()) {
-            return;
-        }
-        $factory = GeneralUtility::makeInstance(
-            PlaceholderShadowColumnsResolver::class,
-            $table,
-            $GLOBALS['TCA'][$table] ?? []
-        );
-
-        if ($versionState->equals(VersionState::MOVE_POINTER)) {
-            $placeholderRecord = BackendUtility::getMovePlaceholder($table, $liveRecord['uid'], '*', $versionRecord['t3ver_wsid']);
-            $shadowColumns = $factory->forMovePlaceholder();
-        } elseif ($liveState->indicatesPlaceholder()) {
-            $placeholderRecord = $liveRecord;
-            $shadowColumns = $factory->forNewPlaceholder();
-        } else {
-            return;
-        }
-        if (empty($shadowColumns)) {
-            return;
-        }
-
-        $placeholderValues = [];
-        foreach ($shadowColumns as $fieldName) {
-            if ((string)$versionRecord[$fieldName] !== (string)$placeholderRecord[$fieldName]) {
-                $placeholderValues[$fieldName] = $versionRecord[$fieldName];
-            }
-        }
-        if (empty($placeholderValues)) {
-            return;
-        }
-
-        if ($this->enableLogging) {
-            $this->log($table, $placeholderRecord['uid'], SystemLogGenericAction::UNDEFINED, 0, SystemLogErrorClassification::MESSAGE, 'Shadowing done on fields <i>' . implode(',', array_keys($placeholderValues)) . '</i> in placeholder record ' . $table . ':' . $liveRecord['uid'] . ' (offline version UID=' . $id . ')', -1, [], $this->eventPid($table, $liveRecord['uid'], $liveRecord['pid']));
-        }
-        $this->updateDB($table, $placeholderRecord['uid'], $placeholderValues);
-    }
-
-    /**
-     * Create a placeholder title for the label field that does match the field requirements
-     *
-     * @param string $table The table name
-     * @param string $placeholderContent Placeholder content to be used
-     * @return string placeholder value
-     * @internal should only be used from within DataHandler
-     */
-    public function getPlaceholderTitleForTableLabel($table, $placeholderContent = null)
-    {
-        if ($placeholderContent === null) {
-            $placeholderContent = 'PLACEHOLDER';
-        }
-
-        $labelPlaceholder = '[' . $placeholderContent . ', WS#' . $this->BE_USER->workspace . ']';
-        $labelField = $GLOBALS['TCA'][$table]['ctrl']['label'];
-        if (!isset($GLOBALS['TCA'][$table]['columns'][$labelField]['config']['eval'])) {
-            return $labelPlaceholder;
-        }
-        $evalCodesArray = GeneralUtility::trimExplode(',', $GLOBALS['TCA'][$table]['columns'][$labelField]['config']['eval'], true);
-        $transformedLabel = $this->checkValue_input_Eval($labelPlaceholder, $evalCodesArray, '', $table);
-        return $transformedLabel['value'] ?? $labelPlaceholder;
-    }
-
-    /**
      * Filling in the field array
      * $this->excludedTablesAndFields is used to filter fields if needed.
      *
      * @param string $table Table name
-     * @param int $id Record ID
+     * @param int|string $id Record ID
      * @param array $fieldArray Default values, Preset $fieldArray with 'pid' maybe (pid and uid will be not be overridden anyway)
      * @param array $incomingFieldArray Is which fields/values you want to set. There are processed and put into $fieldArray if OK
      * @param int $realPid The real PID value of the record. For updates, this is just the pid of the record. For new records this is the PID of the page where it is inserted.
@@ -1418,8 +1239,9 @@ class DataHandler implements LoggerAwareInterface
         $originalLanguageRecord = null;
         $originalLanguage_diffStorage = null;
         $diffStorageFlag = false;
+        $isNewRecord = str_contains((string)$id, 'NEW');
         // Setting 'currentRecord' and 'checkValueRecord':
-        if (strpos($id, 'NEW') !== false) {
+        if ($isNewRecord) {
             // Must have the 'current' array - not the values after processing below...
             $checkValueRecord = $fieldArray;
             // IF $incomingFieldArray is an array, overlay it.
@@ -1429,25 +1251,24 @@ class DataHandler implements LoggerAwareInterface
             }
             $currentRecord = $checkValueRecord;
         } else {
+            $id = (int)$id;
             // We must use the current values as basis for this!
             $currentRecord = ($checkValueRecord = $this->recordInfo($table, $id, '*'));
-            // This is done to make the pid positive for offline versions; Necessary to have diff-view for page translations in workspaces.
-            BackendUtility::fixVersioningPid($table, $currentRecord);
         }
 
         // Get original language record if available:
         if (is_array($currentRecord)
-            && $GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField']
-            && $GLOBALS['TCA'][$table]['ctrl']['languageField']
-            && $currentRecord[$GLOBALS['TCA'][$table]['ctrl']['languageField']] > 0
-            && $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']
-            && (int)$currentRecord[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] > 0
+            && ($GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField'] ?? false)
+            && !empty($GLOBALS['TCA'][$table]['ctrl']['languageField'])
+            && (int)($currentRecord[$GLOBALS['TCA'][$table]['ctrl']['languageField']] ?? 0) > 0
+            && ($GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? false)
+            && (int)($currentRecord[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] ?? 0) > 0
         ) {
             $originalLanguageRecord = $this->recordInfo($table, $currentRecord[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']], '*');
             BackendUtility::workspaceOL($table, $originalLanguageRecord);
-            $originalLanguage_diffStorage = unserialize(
-                $currentRecord[$GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField']],
-                ['allowed_classes' => false]
+            $originalLanguage_diffStorage = json_decode(
+                (string)($currentRecord[$GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField']] ?? ''),
+                true
             );
         }
 
@@ -1459,14 +1280,16 @@ class DataHandler implements LoggerAwareInterface
         // - If the field is nothing of the above and the field is configured in TCA, the fieldvalues are evaluated by ->checkValue
         // If everything is OK, the field is entered into $fieldArray[]
         foreach ($incomingFieldArray as $field => $fieldValue) {
-            if (isset($this->excludedTablesAndFields[$table . '-' . $field]) || $this->data_disableFields[$table][$id][$field]) {
+            if (isset($this->excludedTablesAndFields[$table . '-' . $field]) || (bool)($this->data_disableFields[$table][$id][$field] ?? false)) {
                 continue;
             }
 
             // The field must be editable.
             // Checking if a value for language can be changed:
-            $languageDeny = $GLOBALS['TCA'][$table]['ctrl']['languageField'] && (string)$GLOBALS['TCA'][$table]['ctrl']['languageField'] === (string)$field && !$this->BE_USER->checkLanguageAccess($fieldValue);
-            if ($languageDeny) {
+            if (($GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? false)
+                && (string)$GLOBALS['TCA'][$table]['ctrl']['languageField'] === (string)$field
+                && !$this->BE_USER->checkLanguageAccess($fieldValue)
+            ) {
                 continue;
             }
 
@@ -1481,7 +1304,7 @@ class DataHandler implements LoggerAwareInterface
                 case 'perms_group':
                 case 'perms_everybody':
                     // Permissions can be edited by the owner or the administrator
-                    if ($table === 'pages' && ($this->admin || $status === 'new' || $this->pageInfo($id, 'perms_userid') == $this->userid)) {
+                    if ($table === 'pages' && ($this->admin || $status === 'new' || $this->pageInfo((int)$id, 'perms_userid') == $this->userid)) {
                         $value = (int)$fieldValue;
                         switch ($field) {
                             case 'perms_userid':
@@ -1498,9 +1321,7 @@ class DataHandler implements LoggerAwareInterface
                 case 't3ver_oid':
                 case 't3ver_wsid':
                 case 't3ver_state':
-                case 't3ver_count':
                 case 't3ver_stage':
-                case 't3ver_tstamp':
                     break;
                 case 'l10n_state':
                     $fieldArray[$field] = $fieldValue;
@@ -1513,11 +1334,11 @@ class DataHandler implements LoggerAwareInterface
                             $fieldArray[$field] = $res['value'];
                         }
                         // Add the value of the original record to the diff-storage content:
-                        if ($GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField']) {
-                            $originalLanguage_diffStorage[$field] = $originalLanguageRecord[$field];
+                        if ($GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField'] ?? false) {
+                            $originalLanguage_diffStorage[$field] = (string)($originalLanguageRecord[$field] ?? '');
                             $diffStorageFlag = true;
                         }
-                    } elseif ($GLOBALS['TCA'][$table]['ctrl']['origUid'] === $field) {
+                    } elseif (isset($GLOBALS['TCA'][$table]['ctrl']['origUid']) && $GLOBALS['TCA'][$table]['ctrl']['origUid'] === $field) {
                         // Allow value for original UID to pass by...
                         $fieldArray[$field] = $fieldValue;
                     }
@@ -1534,14 +1355,17 @@ class DataHandler implements LoggerAwareInterface
             $fieldArray['perms_everybody'] = $originalLanguageRecord['perms_everybody'];
         }
 
-        // Add diff-storage information:
+        // Add diff-storage information
         if ($diffStorageFlag
-            && !array_key_exists($GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField'], $fieldArray)
+            && (
+                !array_key_exists($GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField'], $fieldArray)
+                || ($isNewRecord && $originalLanguageRecord !== null)
+            )
         ) {
-            // If the field is set it would probably be because of an undo-operation - in which case we should not update the field of course...
-            $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField']] = serialize($originalLanguage_diffStorage);
+            // If the field is set it would probably be because of an undo-operation - in which case we should not
+            // update the field of course. On the other hand, e.g. for record localization, we need to update the field.
+            $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['transOrigDiffSourceField']] = json_encode($originalLanguage_diffStorage);
         }
-        // Return fieldArray
         return $fieldArray;
     }
 
@@ -1558,7 +1382,7 @@ class DataHandler implements LoggerAwareInterface
      * @param string $table Table name
      * @param string $field Field name
      * @param string $value Value to be evaluated. Notice, this is the INPUT value from the form. The original value (from any existing record) must be manually looked up inside the function if needed - or taken from $currentRecord array.
-     * @param string $id The record-uid, mainly - but not exclusively - used for logging
+     * @param int|string $id The record-uid, mainly - but not exclusively - used for logging
      * @param string $status 'update' or 'new' flag
      * @param int $realPid The real PID value of the record. For updates, this is just the pid of the record. For new records this is the PID of the page where it is inserted.
      * @param int $tscPID TSconfig PID
@@ -1578,7 +1402,7 @@ class DataHandler implements LoggerAwareInterface
             if (!($this->admin || GeneralUtility::inList($this->BE_USER->groupData['pagetypes_select'], $value))) {
                 if ($this->enableLogging) {
                     $propArr = $this->getRecordProperties($table, $id);
-                    $this->log($table, $id, SystemLogDatabaseAction::CHECK, 0, SystemLogErrorClassification::USER_ERROR, 'You cannot change the \'doktype\' of page \'%s\' to the desired value.', 1, [$propArr['header']], $propArr['event_pid']);
+                    $this->log($table, (int)$id, SystemLogDatabaseAction::CHECK, 0, SystemLogErrorClassification::USER_ERROR, 'You cannot change the \'doktype\' of page \'%s\' to the desired value.', 1, [$propArr['header']], $propArr['event_pid']);
                 }
                 return $res;
             }
@@ -1587,12 +1411,12 @@ class DataHandler implements LoggerAwareInterface
                 $onlyAllowedTables = $GLOBALS['PAGES_TYPES'][$value]['onlyAllowedTables'] ?? $GLOBALS['PAGES_TYPES']['default']['onlyAllowedTables'];
                 if ($onlyAllowedTables) {
                     // use the real page id (default language)
-                    $recordId = $this->getDefaultLanguagePageId($id);
-                    $theWrongTables = $this->doesPageHaveUnallowedTables($recordId, $value);
+                    $recordId = $this->getDefaultLanguagePageId((int)$id);
+                    $theWrongTables = $this->doesPageHaveUnallowedTables($recordId, (int)$value);
                     if ($theWrongTables) {
                         if ($this->enableLogging) {
                             $propArr = $this->getRecordProperties($table, $id);
-                            $this->log($table, $id, SystemLogDatabaseAction::CHECK, 0, SystemLogErrorClassification::USER_ERROR, '\'doktype\' of page \'%s\' could not be changed because the page contains records from disallowed tables; %s', 2, [$propArr['header'], $theWrongTables], $propArr['event_pid']);
+                            $this->log($table, (int)$id, SystemLogDatabaseAction::CHECK, 0, SystemLogErrorClassification::USER_ERROR, '\'doktype\' of page \'%s\' could not be changed because the page contains records from disallowed tables; %s', 2, [$propArr['header'], $theWrongTables], $propArr['event_pid']);
                         }
                         return $res;
                     }
@@ -1603,7 +1427,7 @@ class DataHandler implements LoggerAwareInterface
         $curValue = null;
         if ((int)$id !== 0) {
             // Get current value:
-            $curValueRec = $this->recordInfo($table, $id, $field);
+            $curValueRec = $this->recordInfo($table, (int)$id, $field);
             // isset() won't work here, since values can be NULL
             if ($curValueRec !== null && array_key_exists($field, $curValueRec)) {
                 $curValue = $curValueRec[$field];
@@ -1632,9 +1456,7 @@ class DataHandler implements LoggerAwareInterface
                     SystemLogDatabaseAction::UPDATE,
                     0,
                     SystemLogErrorClassification::SECURITY_NOTICE,
-                    'Only system maintainers can change the admin flag and password of other system maintainers. The value has not been updated.',
-                    -1,
-                    [$this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:error.adminCanNotChangeSystemMaintainer')]
+                    'Only system maintainers can change the admin flag and password of other system maintainers. The value has not been updated.'
                 );
             }
         }
@@ -1646,11 +1468,11 @@ class DataHandler implements LoggerAwareInterface
         if ($tcaFieldConf['type'] === 'flex') {
             $recFID = $table . ':' . $id . ':' . $field;
         } else {
-            $recFID = null;
+            $recFID = '';
         }
 
         // Perform processing:
-        $res = $this->checkValue_SW($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $realPid, $recFID, $field, [], $tscPID, ['incomingFieldArray' => $incomingFieldArray]);
+        $res = $this->checkValue_SW($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $realPid, $recFID, $field, $tscPID, ['incomingFieldArray' => $incomingFieldArray]);
         return $res;
     }
 
@@ -1678,6 +1500,7 @@ class DataHandler implements LoggerAwareInterface
     /**
      * Branches out evaluation of a field value based on its type as configured in $GLOBALS['TCA']
      * Can be called for FlexForm pseudo fields as well, BUT must not have $field set if so.
+     * And hey, there's a good thing about the method arguments: 13 is prime :-P
      *
      * @param array $res The result array. The processed value (if any!) is set in the "value" key.
      * @param string $value The value to set.
@@ -1689,13 +1512,12 @@ class DataHandler implements LoggerAwareInterface
      * @param int $realPid The real PID value of the record. For updates, this is just the pid of the record. For new records this is the PID of the page where it is inserted.
      * @param string $recFID Field identifier [table:uid:field] for flexforms
      * @param string $field Field name. Must NOT be set if the call is for a flexform field (since flexforms are not allowed within flexforms).
-     * @param array $uploadedFiles
      * @param int $tscPID TSconfig PID
-     * @param array $additionalData Additional data to be forwarded to sub-processors
+     * @param array|null $additionalData Additional data to be forwarded to sub-processors
      * @return array Returns the evaluated $value as key "value" in this array.
      * @internal should only be used from within DataHandler
      */
-    public function checkValue_SW($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $realPid, $recFID, $field, $uploadedFiles, $tscPID, array $additionalData = null)
+    public function checkValue_SW($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $realPid, $recFID, $field, $tscPID, ?array $additionalData = null)
     {
         // Convert to NULL value if defined in TCA
         if ($value === null && !empty($tcaFieldConf['eval']) && GeneralUtility::inList($tcaFieldConf['eval'], 'null')) {
@@ -1705,7 +1527,7 @@ class DataHandler implements LoggerAwareInterface
 
         switch ($tcaFieldConf['type']) {
             case 'text':
-                $res = $this->checkValueForText($value, $tcaFieldConf, $table, $id, $realPid, $field);
+                $res = $this->checkValueForText($value, $tcaFieldConf, $table, $realPid, $field);
                 break;
             case 'passthrough':
             case 'imageManipulation':
@@ -1718,6 +1540,12 @@ class DataHandler implements LoggerAwareInterface
             case 'slug':
                 $res = $this->checkValueForSlug((string)$value, $tcaFieldConf, $table, $id, (int)$realPid, $field, $additionalData['incomingFieldArray'] ?? []);
                 break;
+            case 'language':
+                $res = $this->checkValueForLanguage((int)$value, $table, $field);
+                break;
+            case 'category':
+                $res = $this->checkValueForCategory($res, (string)$value, $tcaFieldConf, (string)$table, $id, (string)$status, (string)$field);
+                break;
             case 'check':
                 $res = $this->checkValueForCheck($res, $value, $tcaFieldConf, $table, $id, $realPid, $field);
                 break;
@@ -1726,15 +1554,15 @@ class DataHandler implements LoggerAwareInterface
                 break;
             case 'group':
             case 'select':
-                $res = $this->checkValueForGroupSelect($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $recFID, $uploadedFiles, $field);
+                $res = $this->checkValueForGroupSelect($res, $value, $tcaFieldConf, $table, $id, $status, $field);
                 break;
             case 'inline':
-                $res = $this->checkValueForInline($res, $value, $tcaFieldConf, $table, $id, $status, $field, $additionalData);
+                $res = $this->checkValueForInline($res, $value, $tcaFieldConf, $table, $id, $status, $field, $additionalData) ?: [];
                 break;
             case 'flex':
                 // FlexForms are only allowed for real fields.
                 if ($field) {
-                    $res = $this->checkValueForFlex($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $realPid, $recFID, $tscPID, $uploadedFiles, $field);
+                    $res = $this->checkValueForFlex($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $realPid, $recFID, $tscPID, $field);
                 }
                 break;
             default:
@@ -1758,7 +1586,7 @@ class DataHandler implements LoggerAwareInterface
      * @param string $value The value to set.
      * @param array $tcaFieldConf Field configuration from TCA
      * @param string $table Table name
-     * @param int $id UID of record
+     * @param int|string $id UID of record
      * @param string $field The field name
      * @return array The result array. The processed value (if any!) is set in the "value" key.
      */
@@ -1777,7 +1605,7 @@ class DataHandler implements LoggerAwareInterface
             // in case the 'value' index has been unset already
             || !array_key_exists('value', $res)
             // in case it's not a NEW-identifier
-            || strpos($value, 'NEW') === false
+            || !str_contains($value, 'NEW')
         ) {
             return $res;
         }
@@ -1788,7 +1616,7 @@ class DataHandler implements LoggerAwareInterface
         $this->remapStack[] = [
             'args' => [$valueArray, $tcaFieldConf, $id, $table, $field],
             'pos' => ['valueArray' => 0, 'tcaFieldConf' => 1, 'id' => 2, 'table' => 3],
-            'field' => $field
+            'field' => $field,
         ];
         unset($res['value']);
 
@@ -1798,15 +1626,14 @@ class DataHandler implements LoggerAwareInterface
     /**
      * Evaluate "text" type values.
      *
-     * @param string $value The value to set.
+     * @param string|null $value The value to set.
      * @param array $tcaFieldConf Field configuration from TCA
      * @param string $table Table name
-     * @param int $id UID of record
      * @param int $realPid The real PID value of the record. For updates, this is just the pid of the record. For new records this is the PID of the page where it is inserted.
      * @param string $field Field name
      * @return array $res The result array. The processed value (if any!) is set in the "value" key.
      */
-    protected function checkValueForText($value, $tcaFieldConf, $table, $id, $realPid, $field)
+    protected function checkValueForText($value, $tcaFieldConf, $table, $realPid, $field)
     {
         if (isset($tcaFieldConf['eval']) && $tcaFieldConf['eval'] !== '') {
             $cacheId = $this->getFieldEvalCacheIdentifier($tcaFieldConf['eval']);
@@ -1815,7 +1642,7 @@ class DataHandler implements LoggerAwareInterface
                 $evalCodesArray = GeneralUtility::trimExplode(',', $tcaFieldConf['eval'], true);
                 $this->runtimeCache->set($cacheId, $evalCodesArray);
             }
-            $valueArray = $this->checkValue_text_Eval($value, $evalCodesArray, $tcaFieldConf['is_in']);
+            $valueArray = $this->checkValue_text_Eval($value, $evalCodesArray, $tcaFieldConf['is_in'] ?? '');
         } else {
             $valueArray = ['value' => $value];
         }
@@ -1913,7 +1740,7 @@ class DataHandler implements LoggerAwareInterface
         // Skip range validation, if the default value equals 0 and the input value is 0, "0" or an empty string.
         // This is needed for timestamp date fields with ['range']['lower'] set.
         $skipRangeValidation =
-            isset($tcaFieldConf['default'])
+            isset($tcaFieldConf['default'], $res['value'])
             && (int)$tcaFieldConf['default'] === 0
             && ($res['value'] === '' || $res['value'] === '0' || $res['value'] === 0);
 
@@ -1983,6 +1810,90 @@ class DataHandler implements LoggerAwareInterface
     }
 
     /**
+     * Evaluate "language" type value.
+     *
+     * Checks whether the user is allowed to add such a value as language
+     *
+     * @param int $value The value to set.
+     * @param string $table Table name
+     * @param string $field Field name
+     * @return array $res The result array. The processed value (if any!) is set in the "value" key.
+     */
+    protected function checkValueForLanguage(int $value, string $table, string $field): array
+    {
+        // If given table is localizable and the given field is the defined
+        // languageField, check if the selected language is allowed for the user.
+        // Note: Usually this method should never be reached, in case the language value is
+        // not valid, since recordEditAccessInternals checks for proper permission beforehand.
+        if (BackendUtility::isTableLocalizable($table)
+            && ($GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? '') === $field
+            && !$this->BE_USER->checkLanguageAccess($value)
+        ) {
+            return [];
+        }
+
+        // @todo Should we also check if the language is allowed for the current site - if record has site context?
+
+        return ['value' => $value];
+    }
+
+    /**
+     * Evaluate 'category' type values
+     *
+     * @param array $result The result array. The processed value (if any!) is set in the 'value' key.
+     * @param string $value The value to set.
+     * @param array $tcaFieldConf Field configuration from TCA
+     * @param string $table Table name
+     * @param int|string $id uid of record
+     * @param string $status The status - 'update' or 'new' flag
+     * @param string $field Field name
+     * @return array
+     */
+    protected function checkValueForCategory(
+        array $result,
+        string $value,
+        array $tcaFieldConf,
+        string $table,
+        $id,
+        string $status,
+        string $field
+    ): array {
+        // Exploded comma-separated values and remove duplicates
+        $valueArray = array_unique(GeneralUtility::trimExplode(',', $value, true));
+        // If an exclusive key is found, discard all others:
+        if ($tcaFieldConf['exclusiveKeys'] ?? false) {
+            $exclusiveKeys = GeneralUtility::trimExplode(',', $tcaFieldConf['exclusiveKeys']);
+            foreach ($valueArray as $index => $key) {
+                if (in_array($key, $exclusiveKeys, true)) {
+                    $valueArray = [$index => $key];
+                    break;
+                }
+            }
+        }
+        $unsetResult = false;
+        if (str_contains($value, 'NEW')) {
+            $this->remapStackRecords[$table][$id] = ['remapStackIndex' => count($this->remapStack)];
+            $this->addNewValuesToRemapStackChildIds($valueArray);
+            $this->remapStack[] = [
+                'func' => 'checkValue_category_processDBdata',
+                'args' => [$valueArray, $tcaFieldConf, $id, $status, $table, $field],
+                'pos' => ['valueArray' => 0, 'tcaFieldConf' => 1, 'id' => 2, 'table' => 4],
+                'field' => $field,
+            ];
+            $unsetResult = true;
+        } else {
+            $valueArray = $this->checkValue_category_processDBdata($valueArray, $tcaFieldConf, $id, $status, $table, $field);
+        }
+        if ($unsetResult) {
+            unset($result['value']);
+        } else {
+            $newVal = implode(',', $this->checkValue_checkMax($tcaFieldConf, $valueArray));
+            $result['value'] = $newVal !== '' ? $newVal : 0;
+        }
+        return $result;
+    }
+
+    /**
      * Evaluates 'check' type values.
      *
      * @param array $res The result array. The processed value (if any!) is set in the 'value' key.
@@ -1996,9 +1907,8 @@ class DataHandler implements LoggerAwareInterface
      */
     protected function checkValueForCheck($res, $value, $tcaFieldConf, $table, $id, $realPid, $field)
     {
-        $items = $tcaFieldConf['items'];
+        $items = $tcaFieldConf['items'] ?? null;
         if (!empty($tcaFieldConf['itemsProcFunc'])) {
-            /** @var ItemProcessingService $processingService */
             $processingService = GeneralUtility::makeInstance(ItemProcessingService::class);
             $items = $processingService->getProcessingItems(
                 $table,
@@ -2078,7 +1988,7 @@ class DataHandler implements LoggerAwareInterface
         }
 
         // if no value was found and an itemsProcFunc is defined, check that for the value
-        if ($tcaFieldConf['itemsProcFunc'] && empty($res['value'])) {
+        if (!empty($tcaFieldConf['itemsProcFunc']) && empty($res['value'])) {
             $processingService = GeneralUtility::makeInstance(ItemProcessingService::class);
             $processedItems = $processingService->getProcessingItems(
                 $table,
@@ -2108,30 +2018,27 @@ class DataHandler implements LoggerAwareInterface
      * @param array $tcaFieldConf Field configuration from TCA
      * @param string $table Table name
      * @param int $id UID of record
-     * @param mixed $curValue Current value of the field
      * @param string $status 'update' or 'new' flag
-     * @param string $recFID Field identifier [table:uid:field] for flexforms
-     * @param array $uploadedFiles
      * @param string $field Field name
      * @return array Modified $res array
      */
-    protected function checkValueForGroupSelect($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $recFID, $uploadedFiles, $field)
+    protected function checkValueForGroupSelect($res, $value, $tcaFieldConf, $table, $id, $status, $field)
     {
         // Detecting if value sent is an array and if so, implode it around a comma:
         if (is_array($value)) {
             $value = implode(',', $value);
+        } else {
+            $value = (string)$value;
         }
-        // This converts all occurrences of '&#123;' to the byte 123 in the string - this is needed in very rare cases where file names with special characters (e.g. ???, umlaut) gets sent to the server as HTML entities instead of bytes. The error is done only by MSIE, not Mozilla and Opera.
-        // Anyway, this should NOT disturb anything else:
-        $value = $this->convNumEntityToByteValue($value);
+
         // When values are sent as group or select they come as comma-separated values which are exploded by this function:
         $valueArray = $this->checkValue_group_select_explodeSelectGroupValue($value);
         // If multiple is not set, remove duplicates:
-        if (!$tcaFieldConf['multiple']) {
+        if (!($tcaFieldConf['multiple'] ?? false)) {
             $valueArray = array_unique($valueArray);
         }
         // If an exclusive key is found, discard all others:
-        if ($tcaFieldConf['type'] === 'select' && $tcaFieldConf['exclusiveKeys']) {
+        if ($tcaFieldConf['type'] === 'select' && ($tcaFieldConf['exclusiveKeys'] ?? false)) {
             $exclusiveKeys = GeneralUtility::trimExplode(',', $tcaFieldConf['exclusiveKeys']);
             foreach ($valueArray as $index => $key) {
                 if (in_array($key, $exclusiveKeys, true)) {
@@ -2144,7 +2051,7 @@ class DataHandler implements LoggerAwareInterface
         // NOTE!!! Must check max-items of files before the later check because that check would just leave out file names if there are too many!!
         $valueArray = $this->applyFiltersToValues($tcaFieldConf, $valueArray);
         // Checking for select / authMode, removing elements from $valueArray if any of them is not allowed!
-        if ($tcaFieldConf['type'] === 'select' && $tcaFieldConf['authMode']) {
+        if ($tcaFieldConf['type'] === 'select' && ($tcaFieldConf['authMode'] ?? false)) {
             $preCount = count($valueArray);
             foreach ($valueArray as $index => $key) {
                 if (!$this->BE_USER->checkAuthMode($table, $field, $key, $tcaFieldConf['authMode'])) {
@@ -2158,19 +2065,18 @@ class DataHandler implements LoggerAwareInterface
         }
         // For select types which has a foreign table attached:
         $unsetResult = false;
-        if (
-            $tcaFieldConf['type'] === 'group' && $tcaFieldConf['internal_type'] === 'db'
-            || $tcaFieldConf['type'] === 'select' && ($tcaFieldConf['foreign_table'] || isset($tcaFieldConf['special']) && $tcaFieldConf['special'] === 'languages')
+        if (($tcaFieldConf['type'] === 'group' && ($tcaFieldConf['internal_type'] ?? '') !== 'folder')
+            || ($tcaFieldConf['type'] === 'select' && ($tcaFieldConf['foreign_table'] ?? false))
         ) {
             // check, if there is a NEW... id in the value, that should be substituted later
-            if (strpos($value, 'NEW') !== false) {
+            if (str_contains($value, 'NEW')) {
                 $this->remapStackRecords[$table][$id] = ['remapStackIndex' => count($this->remapStack)];
                 $this->addNewValuesToRemapStackChildIds($valueArray);
                 $this->remapStack[] = [
                     'func' => 'checkValue_group_select_processDBdata',
                     'args' => [$valueArray, $tcaFieldConf, $id, $status, $tcaFieldConf['type'], $table, $field],
                     'pos' => ['valueArray' => 0, 'tcaFieldConf' => 1, 'id' => 2, 'table' => 5],
-                    'field' => $field
+                    'field' => $field,
                 ];
                 $unsetResult = true;
             } else {
@@ -2179,7 +2085,7 @@ class DataHandler implements LoggerAwareInterface
         }
         if (!$unsetResult) {
             $newVal = $this->checkValue_checkMax($tcaFieldConf, $valueArray);
-            $res['value'] = $this->castReferenceValue(implode(',', $newVal), $tcaFieldConf);
+            $res['value'] = $this->castReferenceValue(implode(',', $newVal), $tcaFieldConf, str_contains($value, 'NEW'));
         } else {
             unset($res['value']);
         }
@@ -2196,19 +2102,22 @@ class DataHandler implements LoggerAwareInterface
      */
     protected function applyFiltersToValues(array $tcaFieldConfiguration, array $values)
     {
-        if (empty($tcaFieldConfiguration['filter']) || !is_array($tcaFieldConfiguration['filter'])) {
+        if (!is_array($tcaFieldConfiguration['filter'] ?? null)) {
             return $values;
         }
         foreach ($tcaFieldConfiguration['filter'] as $filter) {
             if (empty($filter['userFunc'])) {
                 continue;
             }
-            $parameters = $filter['parameters'] ?: [];
+            $parameters = $filter['parameters'] ?? [];
+            if (!is_array($parameters)) {
+                $parameters = [];
+            }
             $parameters['values'] = $values;
             $parameters['tcaFieldConfig'] = $tcaFieldConfiguration;
             $values = GeneralUtility::callUserFunction($filter['userFunc'], $parameters, $this);
             if (!is_array($values)) {
-                throw new \RuntimeException('Failed calling filter userFunc.', 1336051942);
+                throw new \RuntimeException('Expected userFunc filter "' . $filter['userFunc'] . '" to return an array. Got ' . gettype($values) . '.', 1336051942);
             }
         }
         return $values;
@@ -2227,11 +2136,10 @@ class DataHandler implements LoggerAwareInterface
      * @param int $realPid The real PID value of the record. For updates, this is just the pid of the record. For new records this is the PID of the page where it is inserted.
      * @param string $recFID Field identifier [table:uid:field] for flexforms
      * @param int $tscPID TSconfig PID
-     * @param array $uploadedFiles Uploaded files for the field
      * @param string $field Field name
      * @return array Modified $res array
      */
-    protected function checkValueForFlex($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $realPid, $recFID, $tscPID, $uploadedFiles, $field)
+    protected function checkValueForFlex($res, $value, $tcaFieldConf, $table, $id, $curValue, $status, $realPid, $recFID, $tscPID, $field)
     {
         if (is_array($value)) {
             // This value is necessary for flex form processing to happen on flexform fields in page records when they are copied.
@@ -2268,7 +2176,7 @@ class DataHandler implements LoggerAwareInterface
             }
             // Remove all old meta for languages...
             // Evaluation of input values:
-            $value['data'] = $this->checkValue_flex_procInData($value['data'] ?? [], $currentValueArray['data'] ?? [], $uploadedFiles['data'] ?? [], $dataStructureArray, [$table, $id, $curValue, $status, $realPid, $recFID, $tscPID]);
+            $value['data'] = $this->checkValue_flex_procInData($value['data'] ?? [], $currentValueArray['data'] ?? [], $dataStructureArray, [$table, $id, $curValue, $status, $realPid, $recFID, $tscPID]);
             // Create XML from input value:
             $xmlValue = $this->checkValue_flexArray2Xml($value, true);
 
@@ -2289,9 +2197,32 @@ class DataHandler implements LoggerAwareInterface
             // Action commands (sorting order and removals of elements) for flexform sections,
             // see FormEngine for the use of this GP parameter
             $actionCMDs = GeneralUtility::_GP('_ACTION_FLEX_FORMdata');
-            if (is_array($actionCMDs[$table][$id][$field]['data'] ?? null)) {
+            $relevantId = $id;
+            if ($status === 'update'
+                && BackendUtility::isTableWorkspaceEnabled($table)
+                && (int)($row['t3ver_wsid'] ?? 0) > 0
+                && (int)($row['t3ver_oid'] ?? 0) > 0
+                && !is_array($actionCMDs[$table][$id][$field] ?? false)
+                && is_array($actionCMDs[$table][(int)$row['t3ver_oid']][$field] ?? false)
+            ) {
+                // Scenario: A record with multiple container sections exists in live. The record has no workspace overlay, yet.
+                // It is then edited in workspaces and sections are resorted or deleted, which should create the version overlay
+                // plus the resorting or deleting of sections in the version overlay record.
+                // FormEngine creates this '_ACTION_FLEX_FORMdata' data array with the uid of the live record, since FormEngine
+                // does not know the uid of the overlay record, yet.
+                // DataHandler first creates the new overlay record via copyRecord_raw(), which calls this method. At this point,
+                // we leave the new version record untouched, sorting and deletions of flex sections are not applied.
+                // DataHandler then calls this method a second time to apply modifications to the just created overlay record. The
+                // incoming $row is now the version row, and $row['uid'] und incoming $id are the versione'd record uid.
+                // The '_ACTION_FLEX_FORMdata' POST data however is still the uid of the live record!
+                // Actions are then not applied since the uid lookups don't match.
+                // To solve this situation we check for this scenario in the above if conditions and use the live version
+                // uid (t3ver_oid) to access data from the '_ACTION_FLEX_FORMdata' array.
+                $relevantId = (int)$row['t3ver_oid'];
+            }
+            if (is_array($actionCMDs[$table][$relevantId][$field]['data'] ?? false)) {
                 $arrValue = GeneralUtility::xml2array($xmlValue);
-                $this->_ACTION_FLEX_FORMdata($arrValue['data'], $actionCMDs[$table][$id][$field]['data']);
+                $this->_ACTION_FLEX_FORMdata($arrValue['data'], $actionCMDs[$table][$relevantId][$field]['data']);
                 $xmlValue = $this->checkValue_flexArray2Xml($arrValue, true);
             }
             // Create the value XML:
@@ -2315,7 +2246,6 @@ class DataHandler implements LoggerAwareInterface
      */
     public function checkValue_flexArray2Xml($array, $addPrologue = false)
     {
-        /** @var FlexFormTools $flexObj */
         $flexObj = GeneralUtility::makeInstance(FlexFormTools::class);
         return $flexObj->flexArray2Xml($array, $addPrologue);
     }
@@ -2366,10 +2296,10 @@ class DataHandler implements LoggerAwareInterface
      * @param array $tcaFieldConf Field configuration from TCA
      * @param array $PP Additional parameters in a numeric array: $table,$id,$curValue,$status,$realPid,$recFID
      * @param string $field Field name
-     * @param array $additionalData Additional data to be forwarded to sub-processors
+     * @param array|null $additionalData Additional data to be forwarded to sub-processors
      * @internal should only be used from within DataHandler
      */
-    public function checkValue_inline($res, $value, $tcaFieldConf, $PP, $field, array $additionalData = null)
+    public function checkValue_inline($res, $value, $tcaFieldConf, $PP, $field, ?array $additionalData = null)
     {
         [$table, $id, , $status] = $PP;
         $this->checkValueForInline($res, $value, $tcaFieldConf, $table, $id, $status, $field, $additionalData);
@@ -2386,11 +2316,11 @@ class DataHandler implements LoggerAwareInterface
      * @param int $id UID of record
      * @param string $status 'update' or 'new' flag
      * @param string $field Field name
-     * @param array $additionalData Additional data to be forwarded to sub-processors
-     * @return array|bool Modified $res array
+     * @param array|null $additionalData Additional data to be forwarded to sub-processors
+     * @return array|false Modified $res array
      * @internal should only be used from within DataHandler
      */
-    public function checkValueForInline($res, $value, $tcaFieldConf, $table, $id, $status, $field, array $additionalData = null)
+    public function checkValueForInline($res, $value, $tcaFieldConf, $table, $id, $status, $field, ?array $additionalData = null)
     {
         if (!$tcaFieldConf['foreign_table']) {
             // Fatal error, inline fields should always have a foreign_table defined
@@ -2403,7 +2333,7 @@ class DataHandler implements LoggerAwareInterface
         // Example for received data:
         // $value = 45,NEW4555fdf59d154,12,123
         // We need to decide whether we use the stack or can save the relation directly.
-        if (!empty($value) && (strpos($value, 'NEW') !== false || !MathUtility::canBeInterpretedAsInteger($id))) {
+        if (!empty($value) && (str_contains($value, 'NEW') || !MathUtility::canBeInterpretedAsInteger($id))) {
             $this->remapStackRecords[$table][$id] = ['remapStackIndex' => count($this->remapStack)];
             $this->addNewValuesToRemapStackChildIds($valueArray);
             $this->remapStack[] = [
@@ -2415,7 +2345,7 @@ class DataHandler implements LoggerAwareInterface
             ];
             unset($res['value']);
         } elseif ($value || MathUtility::canBeInterpretedAsInteger($id)) {
-            $res['value'] = $this->checkValue_inline_processDBdata($valueArray, $tcaFieldConf, $id, $status, $table, $field, $additionalData);
+            $res['value'] = $this->checkValue_inline_processDBdata($valueArray, $tcaFieldConf, $id, $status, $table, $field);
         }
         return $res;
     }
@@ -2464,7 +2394,7 @@ class DataHandler implements LoggerAwareInterface
             return $value;
         }
 
-        if ((string)$GLOBALS['TCA'][$table]['columns'][$field]['l10n_mode'] === 'exclude') {
+        if (($GLOBALS['TCA'][$table]['columns'][$field]['l10n_mode'] ?? '') === 'exclude') {
             $transOrigPointerField = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'];
             $l10nParent = (int)$this->checkValue_currentRecord[$transOrigPointerField];
             if ($l10nParent > 0) {
@@ -2476,19 +2406,19 @@ class DataHandler implements LoggerAwareInterface
         $newValue = $originalValue = $value;
         $queryBuilder = $this->getUniqueCountStatement($newValue, $table, $field, (int)$id, (int)$newPid);
         // For as long as records with the test-value existing, try again (with incremented numbers appended)
-        $statement = $queryBuilder->execute();
-        if ($statement->fetchColumn()) {
+        $statement = $queryBuilder->prepare();
+        $result = $statement->executeQuery();
+        if ($result->fetchOne()) {
             for ($counter = 0; $counter <= 100; $counter++) {
+                $result->free();
                 $newValue = $value . $counter;
-                if (class_exists(\Doctrine\DBAL\ForwardCompatibility\Result::class) && $statement instanceof \Doctrine\DBAL\ForwardCompatibility\Result) {
-                    $statement = $statement->getIterator();
-                }
                 $statement->bindValue(1, $newValue);
-                $statement->execute();
-                if (!$statement->fetchColumn()) {
+                $result = $statement->executeQuery();
+                if (!$result->fetchOne()) {
                     break;
                 }
             }
+            $result->free();
         }
 
         if ($originalValue !== $newValue) {
@@ -2522,7 +2452,7 @@ class DataHandler implements LoggerAwareInterface
             ->from($table)
             ->where(
                 $queryBuilder->expr()->eq($field, $queryBuilder->createPositionalParameter($value)),
-                $queryBuilder->expr()->neq('uid', $queryBuilder->createPositionalParameter($uid, \PDO::PARAM_INT))
+                $queryBuilder->expr()->neq('uid', $queryBuilder->createPositionalParameter($uid, Connection::PARAM_INT))
             );
         // ignore translations of current record if field is configured with l10n_mode = "exclude"
         if (($GLOBALS['TCA'][$table]['columns'][$field]['l10n_mode'] ?? '') === 'exclude'
@@ -2531,27 +2461,27 @@ class DataHandler implements LoggerAwareInterface
             $queryBuilder
                 ->andWhere(
                     $queryBuilder->expr()->orX(
-                    // records without l10n_parent must be taken into account (in any language)
+                        // records without l10n_parent must be taken into account (in any language)
                         $queryBuilder->expr()->eq(
                             $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
-                            $queryBuilder->createPositionalParameter(0, \PDO::PARAM_INT)
+                            $queryBuilder->createPositionalParameter(0, Connection::PARAM_INT)
                         ),
                         // translations of other records must be taken into account
                         $queryBuilder->expr()->neq(
                             $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
-                            $queryBuilder->createPositionalParameter($uid, \PDO::PARAM_INT)
+                            $queryBuilder->createPositionalParameter($uid, Connection::PARAM_INT)
                         )
                     )
                 );
         }
         if ($pid !== 0) {
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->eq('pid', $queryBuilder->createPositionalParameter($pid, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('pid', $queryBuilder->createPositionalParameter($pid, Connection::PARAM_INT))
             );
         } else {
             // pid>=0 for versioning
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->gte('pid', $queryBuilder->createPositionalParameter(0, \PDO::PARAM_INT))
+                $queryBuilder->expr()->gte('pid', $queryBuilder->createPositionalParameter(0, Connection::PARAM_INT))
             );
         }
         return $queryBuilder;
@@ -2590,21 +2520,21 @@ class DataHandler implements LoggerAwareInterface
             ->where(
                 $queryBuilder->expr()->eq(
                     $fieldName,
-                    $queryBuilder->createNamedParameter($value, \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($value, Connection::PARAM_STR)
                 ),
                 $queryBuilder->expr()->neq(
                     'uid',
-                    $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                 )
             );
 
         if ($pageId) {
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT))
             );
         }
 
-        $result = $queryBuilder->execute()->fetchAll();
+        $result = $queryBuilder->executeQuery()->fetchAllAssociative();
 
         return $result;
     }
@@ -2623,7 +2553,7 @@ class DataHandler implements LoggerAwareInterface
         foreach ($evalArray as $func) {
             switch ($func) {
                 case 'trim':
-                    $value = trim($value);
+                    $value = trim((string)$value);
                     break;
                 case 'required':
                     if (!$value) {
@@ -2701,9 +2631,9 @@ class DataHandler implements LoggerAwareInterface
                     break;
                 case 'double2':
                     $value = preg_replace('/[^0-9,\\.-]/', '', $value);
-                    $negative = $value[0] === '-';
+                    $negative = substr($value, 0, 1) === '-';
                     $value = strtr($value, [',' => '.', '-' => '']);
-                    if (strpos($value, '.') === false) {
+                    if (!str_contains($value, '.')) {
                         $value .= '.0';
                     }
                     $valueArray = explode('.', $value);
@@ -2712,7 +2642,7 @@ class DataHandler implements LoggerAwareInterface
                     if ($negative) {
                         $value *= -1;
                     }
-                    $value = number_format($value, 2, '.', '');
+                    $value = number_format((float)$value, 2, '.', '');
                     break;
                 case 'md5':
                     if (strlen($value) !== 32) {
@@ -2739,7 +2669,7 @@ class DataHandler implements LoggerAwareInterface
                         $newVal = '';
                         for ($a = 0; $a < $c; $a++) {
                             $char = mb_substr($value, $a, 1);
-                            if (mb_strpos($is_in, $char) !== false) {
+                            if (str_contains($is_in, $char)) {
                                 $newVal .= $char;
                             }
                         }
@@ -2763,7 +2693,7 @@ class DataHandler implements LoggerAwareInterface
                     break;
                 case 'domainname':
                     if (!preg_match('/^[a-z0-9.\\-]*$/i', $value)) {
-                        $value = (string)HttpUtility::idn_to_ascii($value);
+                        $value = (string)idn_to_ascii($value);
                     }
                     break;
                 case 'email':
@@ -2828,10 +2758,57 @@ class DataHandler implements LoggerAwareInterface
             SystemLogDatabaseAction::UPDATE,
             0,
             SystemLogErrorClassification::SECURITY_NOTICE,
-            '"%s" is not a valid e-mail address.',
+            '"' . $value . '" is not a valid e-mail address.',
             -1,
-            [$value, $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:error.invalidEmail')]
+            [$this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:error.invalidEmail'), $value]
         );
+    }
+
+    /**
+     * Returns processed data for category fields
+     *
+     * @param array $valueArray Current value array
+     * @param array $tcaFieldConf TCA field config
+     * @param string|int $id Record id, used for look-up of MM relations (local_uid)
+     * @param string $status Status string ('update' or 'new')
+     * @param string $table Table name, needs to be passed to \TYPO3\CMS\Core\Database\RelationHandler
+     * @param string $field field name, needs to be set for writing to sys_history
+     * @return array Modified value array
+     * @internal should only be used from within DataHandler
+     */
+    public function checkValue_category_processDBdata(
+        array $valueArray,
+        array $tcaFieldConf,
+        $id,
+        string $status,
+        string $table,
+        string $field
+    ): array {
+        $newRelations = implode(',', $valueArray);
+        $relationHandler = $this->createRelationHandlerInstance();
+        $relationHandler->start($newRelations, $tcaFieldConf['foreign_table'], '', 0, $table, $tcaFieldConf);
+        if ($tcaFieldConf['MM'] ?? false) {
+            $relationHandler->convertItemArray();
+            if ($status === 'update') {
+                $relationHandleForOldRelations = $this->createRelationHandlerInstance();
+                $relationHandleForOldRelations->start('', $tcaFieldConf['foreign_table'], $tcaFieldConf['MM'], $id, $table, $tcaFieldConf);
+                $oldRelations = implode(',', $relationHandleForOldRelations->getValueArray());
+                $relationHandler->writeMM($tcaFieldConf['MM'], $id);
+                if ($oldRelations !== $newRelations) {
+                    $this->mmHistoryRecords[$table . ':' . $id]['oldRecord'][$field] = $oldRelations;
+                    $this->mmHistoryRecords[$table . ':' . $id]['newRecord'][$field] = $newRelations;
+                } else {
+                    $this->mmHistoryRecords[$table . ':' . $id]['oldRecord'][$field] = '';
+                    $this->mmHistoryRecords[$table . ':' . $id]['newRecord'][$field] = '';
+                }
+            } else {
+                $this->dbAnalysisStore[] = [$relationHandler, $tcaFieldConf['MM'], $id, '', $table];
+            }
+            $valueArray = $relationHandler->countItems();
+        } else {
+            $valueArray = $relationHandler->getValueArray();
+        }
+        return $valueArray;
     }
 
     /**
@@ -2849,25 +2826,17 @@ class DataHandler implements LoggerAwareInterface
      */
     public function checkValue_group_select_processDBdata($valueArray, $tcaFieldConf, $id, $status, $type, $currentTable, $currentField)
     {
-        if ($type === 'group') {
-            $tables = $tcaFieldConf['allowed'];
-        } elseif (!empty($tcaFieldConf['special']) && $tcaFieldConf['special'] === 'languages') {
-            $tables = 'sys_language';
-        } else {
-            $tables = $tcaFieldConf['foreign_table'];
-        }
-        $prep = $type === 'group' ? $tcaFieldConf['prepend_tname'] : '';
+        $tables = $type === 'group' ? $tcaFieldConf['allowed'] : $tcaFieldConf['foreign_table'];
+        $prep = $type === 'group' ? ($tcaFieldConf['prepend_tname'] ?? '') : '';
         $newRelations = implode(',', $valueArray);
-        /** @var RelationHandler $dbAnalysis */
         $dbAnalysis = $this->createRelationHandlerInstance();
         $dbAnalysis->registerNonTableValues = !empty($tcaFieldConf['allowNonIdValues']);
         $dbAnalysis->start($newRelations, $tables, '', 0, $currentTable, $tcaFieldConf);
-        if ($tcaFieldConf['MM']) {
+        if ($tcaFieldConf['MM'] ?? false) {
             // convert submitted items to use version ids instead of live ids
             // (only required for MM relations in a workspace context)
             $dbAnalysis->convertItemArray();
             if ($status === 'update') {
-                /** @var RelationHandler $oldRelations_dbAnalysis */
                 $oldRelations_dbAnalysis = $this->createRelationHandlerInstance();
                 $oldRelations_dbAnalysis->registerNonTableValues = !empty($tcaFieldConf['allowNonIdValues']);
                 // Db analysis with $id will initialize with the existing relations
@@ -2917,7 +2886,6 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param array $dataPart The 'data' part of the INPUT flexform data
      * @param array $dataPart_current The 'data' part of the CURRENT flexform data
-     * @param array $uploadedFiles The uploaded files for the 'data' part of the INPUT flexform data
      * @param array $dataStructure Data structure for the form (might be sheets or not). Only values in the data array which has a configuration in the data structure will be processed.
      * @param array $pParams A set of parameters to pass through for the calling of the evaluation functions
      * @param string $callBackFunc Optional call back function, see checkValue_flex_procInData_travDS()  DEPRECATED, use \TYPO3\CMS\Core\Configuration\FlexForm\FlexFormTools instead for traversal!
@@ -2926,7 +2894,7 @@ class DataHandler implements LoggerAwareInterface
      * @see checkValue_flex_procInData_travDS()
      * @internal should only be used from within DataHandler
      */
-    public function checkValue_flex_procInData($dataPart, $dataPart_current, $uploadedFiles, $dataStructure, $pParams, $callBackFunc = '', array $workspaceOptions = [])
+    public function checkValue_flex_procInData($dataPart, $dataPart_current, $dataStructure, $pParams, $callBackFunc = '', array $workspaceOptions = [])
     {
         if (is_array($dataPart)) {
             foreach ($dataPart as $sKey => $sheetDef) {
@@ -2934,9 +2902,8 @@ class DataHandler implements LoggerAwareInterface
                     foreach ($sheetDef as $lKey => $lData) {
                         $this->checkValue_flex_procInData_travDS(
                             $dataPart[$sKey][$lKey],
-                            $dataPart_current[$sKey][$lKey],
-                            $uploadedFiles[$sKey][$lKey],
-                            $dataStructure['sheets'][$sKey]['ROOT']['el'],
+                            $dataPart_current[$sKey][$lKey] ?? null,
+                            $dataStructure['sheets'][$sKey]['ROOT']['el'] ?? null,
                             $pParams,
                             $callBackFunc,
                             $sKey . '/' . $lKey . '/',
@@ -2955,7 +2922,6 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param array $dataValues New values (those being processed): Multidimensional Data array for sheet/language, passed by reference!
      * @param array $dataValues_current Current values: Multidimensional Data array. May be empty array() if not needed (for callBackFunctions)
-     * @param array $uploadedFiles Uploaded files array for sheet/language. May be empty array() if not needed (for callBackFunctions)
      * @param array $DSelements Data structure which fits the data array
      * @param array $pParams A set of parameters to pass through for the calling of the evaluation functions / call back function
      * @param string $callBackFunc Call back function, default is checkValue_SW(). If $this->callBackObj is set to an object, the callback function in that object is called instead.
@@ -2964,7 +2930,7 @@ class DataHandler implements LoggerAwareInterface
      * @see checkValue_flex_procInData()
      * @internal should only be used from within DataHandler
      */
-    public function checkValue_flex_procInData_travDS(&$dataValues, $dataValues_current, $uploadedFiles, $DSelements, $pParams, $callBackFunc, $structurePath, array $workspaceOptions = [])
+    public function checkValue_flex_procInData_travDS(&$dataValues, $dataValues_current, $DSelements, $pParams, $callBackFunc, $structurePath, array $workspaceOptions = [])
     {
         if (!is_array($DSelements)) {
             return;
@@ -2973,8 +2939,8 @@ class DataHandler implements LoggerAwareInterface
         // For each DS element:
         foreach ($DSelements as $key => $dsConf) {
             // Array/Section:
-            if ($DSelements[$key]['type'] === 'array') {
-                if (!is_array($dataValues[$key]['el'])) {
+            if (isset($DSelements[$key]['type']) && $DSelements[$key]['type'] === 'array') {
+                if (!is_array($dataValues[$key]['el'] ?? null)) {
                     continue;
                 }
 
@@ -2984,7 +2950,7 @@ class DataHandler implements LoggerAwareInterface
                             continue;
                         }
 
-                        if (!is_array($dataValues_current[$key]['el'])) {
+                        if (!is_array($dataValues_current[$key]['el'] ?? false)) {
                             $dataValues_current[$key]['el'] = [];
                         }
                         $theKey = key($el);
@@ -2992,13 +2958,21 @@ class DataHandler implements LoggerAwareInterface
                             continue;
                         }
 
-                        $this->checkValue_flex_procInData_travDS($dataValues[$key]['el'][$ik][$theKey]['el'], is_array($dataValues_current[$key]['el'][$ik]) ? $dataValues_current[$key]['el'][$ik][$theKey]['el'] : [], $uploadedFiles[$key]['el'][$ik][$theKey]['el'], $DSelements[$key]['el'][$theKey]['el'], $pParams, $callBackFunc, $structurePath . $key . '/el/' . $ik . '/' . $theKey . '/el/', $workspaceOptions);
+                        $this->checkValue_flex_procInData_travDS(
+                            $dataValues[$key]['el'][$ik][$theKey]['el'],
+                            $dataValues_current[$key]['el'][$ik][$theKey]['el'] ?? [],
+                            $DSelements[$key]['el'][$theKey]['el'] ?? [],
+                            $pParams,
+                            $callBackFunc,
+                            $structurePath . $key . '/el/' . $ik . '/' . $theKey . '/el/',
+                            $workspaceOptions
+                        );
                     }
                 } else {
                     if (!isset($dataValues[$key]['el'])) {
                         $dataValues[$key]['el'] = [];
                     }
-                    $this->checkValue_flex_procInData_travDS($dataValues[$key]['el'], $dataValues_current[$key]['el'], $uploadedFiles[$key]['el'], $DSelements[$key]['el'], $pParams, $callBackFunc, $structurePath . $key . '/el/', $workspaceOptions);
+                    $this->checkValue_flex_procInData_travDS($dataValues[$key]['el'], $dataValues_current[$key]['el'], $DSelements[$key]['el'], $pParams, $callBackFunc, $structurePath . $key . '/el/', $workspaceOptions);
                 }
             } else {
                 // When having no specific sheets, it's "TCEforms.config", when having a sheet, it's just "config"
@@ -3017,16 +2991,30 @@ class DataHandler implements LoggerAwareInterface
                         $dataValues[$key]['vDEF'] = $fieldConfiguration['default'];
                     }
                 }
-                if (!is_array($fieldConfiguration) || !is_array($dataValues[$key])) {
+                if (!is_array($fieldConfiguration) || !isset($dataValues[$key]) || !is_array($dataValues[$key])) {
                     continue;
                 }
 
                 foreach ($dataValues[$key] as $vKey => $data) {
                     if ($callBackFunc) {
                         if (is_object($this->callBackObj)) {
-                            $res = $this->callBackObj->{$callBackFunc}($pParams, $fieldConfiguration, $dataValues[$key][$vKey], $dataValues_current[$key][$vKey], $uploadedFiles[$key][$vKey], $structurePath . $key . '/' . $vKey . '/', $workspaceOptions);
+                            $res = $this->callBackObj->{$callBackFunc}(
+                                $pParams,
+                                $fieldConfiguration,
+                                $dataValues[$key][$vKey] ?? null,
+                                $dataValues_current[$key][$vKey] ?? null,
+                                $structurePath . $key . '/' . $vKey . '/',
+                                $workspaceOptions
+                            );
                         } else {
-                            $res = $this->{$callBackFunc}($pParams, $fieldConfiguration, $dataValues[$key][$vKey], $dataValues_current[$key][$vKey], $uploadedFiles[$key][$vKey], $structurePath . $key . '/' . $vKey . '/', $workspaceOptions);
+                            $res = $this->{$callBackFunc}(
+                                $pParams,
+                                $fieldConfiguration,
+                                $dataValues[$key][$vKey] ?? null,
+                                $dataValues_current[$key][$vKey] ?? null,
+                                $structurePath . $key . '/' . $vKey . '/',
+                                $workspaceOptions
+                            );
                         }
                     } else {
                         // Default
@@ -3037,26 +3025,24 @@ class DataHandler implements LoggerAwareInterface
                             'flexFormPath' => trim(rtrim($structurePath, '/') . '/' . $key . '/' . $vKey, '/'),
                         ];
 
-                        $res = $this->checkValue_SW([], $dataValues[$key][$vKey], $fieldConfiguration, $CVtable, $CVid, $dataValues_current[$key][$vKey], $CVstatus, $CVrealPid, $CVrecFID, '', $uploadedFiles[$key][$vKey], $CVtscPID, $additionalData);
+                        $res = $this->checkValue_SW(
+                            [],
+                            $dataValues[$key][$vKey] ?? null,
+                            $fieldConfiguration,
+                            $CVtable,
+                            $CVid,
+                            $dataValues_current[$key][$vKey] ?? null,
+                            $CVstatus,
+                            $CVrealPid,
+                            $CVrecFID,
+                            '',
+                            $CVtscPID,
+                            $additionalData
+                        );
                     }
                     // Adding the value:
                     if (isset($res['value'])) {
                         $dataValues[$key][$vKey] = $res['value'];
-                    }
-                    // Finally, check if new and old values are different (or no .vDEFbase value is found) and if so, we record the vDEF value for diff'ing.
-                    // We do this after $dataValues has been updated since I expect that $dataValues_current holds evaluated values from database (so this must be the right value to compare with).
-                    if (mb_substr($vKey, -9) !== '.vDEFbase') {
-                        if ($GLOBALS['TYPO3_CONF_VARS']['BE']['flexFormXMLincludeDiffBase'] && $vKey !== 'vDEF' && ((string)$dataValues[$key][$vKey] !== (string)$dataValues_current[$key][$vKey] || !isset($dataValues_current[$key][$vKey . '.vDEFbase']))) {
-                            // Now, check if a vDEF value is submitted in the input data, if so we expect this has been processed prior to this operation (normally the case since those fields are higher in the form) and we can use that:
-                            if (isset($dataValues[$key]['vDEF'])) {
-                                $diffValue = $dataValues[$key]['vDEF'];
-                            } else {
-                                // If not found (for translators with no access to the default language) we use the one from the current-value data set:
-                                $diffValue = $dataValues_current[$key]['vDEF'];
-                            }
-                            // Setting the reference value for vDEF for this translation. This will be used for translation tools to make a diff between the vDEF and vDEFbase to see if an update would be fitting.
-                            $dataValues[$key][$vKey . '.vDEFbase'] = $diffValue;
-                        }
                     }
                 }
             }
@@ -3072,23 +3058,19 @@ class DataHandler implements LoggerAwareInterface
      * @param string $status Status string ('update' or 'new')
      * @param string $table Table name, needs to be passed to \TYPO3\CMS\Core\Database\RelationHandler
      * @param string $field The current field the values are modified for
-     * @param array $additionalData Additional data to be forwarded to sub-processors
      * @return string Modified values
      */
-    protected function checkValue_inline_processDBdata($valueArray, $tcaFieldConf, $id, $status, $table, $field, array $additionalData = null)
+    protected function checkValue_inline_processDBdata($valueArray, $tcaFieldConf, $id, $status, $table, $field)
     {
         $foreignTable = $tcaFieldConf['foreign_table'];
         $valueArray = $this->applyFiltersToValues($tcaFieldConf, $valueArray);
         // Fetch the related child records using \TYPO3\CMS\Core\Database\RelationHandler
-        /** @var RelationHandler $dbAnalysis */
         $dbAnalysis = $this->createRelationHandlerInstance();
         $dbAnalysis->start(implode(',', $valueArray), $foreignTable, '', 0, $table, $tcaFieldConf);
         // IRRE with a pointer field (database normalization):
-        if ($tcaFieldConf['foreign_field']) {
-            // if the record was imported, sorting was also imported, so skip this
-            $skipSorting = (bool)$this->callFromImpExp;
+        if ($tcaFieldConf['foreign_field'] ?? false) {
             // update record in intermediate table (sorting & pointer uid to parent record)
-            $dbAnalysis->writeForeignField($tcaFieldConf, $id, 0, $skipSorting);
+            $dbAnalysis->writeForeignField($tcaFieldConf, $id, 0);
             $newValue = $dbAnalysis->countItems(false);
         } elseif ($this->getInlineFieldType($tcaFieldConf) === 'mm') {
             // In order to fully support all the MM stuff, directly call checkValue_group_select_processDBdata instead of repeating the needed code here
@@ -3098,7 +3080,7 @@ class DataHandler implements LoggerAwareInterface
             $valueArray = $dbAnalysis->getValueArray();
             // Checking that the number of items is correct:
             $valueArray = $this->checkValue_checkMax($tcaFieldConf, $valueArray);
-            $newValue = $this->castReferenceValue(implode(',', $valueArray), $tcaFieldConf);
+            $newValue = $this->castReferenceValue(implode(',', $valueArray), $tcaFieldConf, ($status === 'new'));
         }
         return $newValue;
     }
@@ -3117,8 +3099,8 @@ class DataHandler implements LoggerAwareInterface
     public function process_cmdmap()
     {
         // Editing frozen:
-        if ($this->BE_USER->workspace !== 0 && $this->BE_USER->workspaceRec['freeze']) {
-            $this->newlog('All editing in this workspace has been frozen!', SystemLogErrorClassification::USER_ERROR);
+        if ($this->BE_USER->workspace !== 0 && ($this->BE_USER->workspaceRec['freeze'] ?? false)) {
+            $this->log('sys_workspace', $this->BE_USER->workspace, SystemLogDatabaseAction::VERSIONIZE, 0, SystemLogErrorClassification::USER_ERROR, 'All editing in this workspace has been frozen!');
             return false;
         }
         // Hook initialization:
@@ -3186,38 +3168,38 @@ class DataHandler implements LoggerAwareInterface
                         // Branch, based on command
                         switch ($command) {
                             case 'move':
-                                $this->moveRecord($table, $id, $value);
+                                $this->moveRecord($table, (int)$id, $value);
                                 break;
                             case 'copy':
                                 $target = $value['target'] ?? $value;
                                 $ignoreLocalization = (bool)($value['ignoreLocalization'] ?? false);
                                 if ($table === 'pages') {
-                                    $this->copyPages($id, $target);
+                                    $this->copyPages((int)$id, $target);
                                 } else {
-                                    $this->copyRecord($table, $id, $target, true, [], '', 0, $ignoreLocalization);
+                                    $this->copyRecord($table, (int)$id, $target, true, [], '', 0, $ignoreLocalization);
                                 }
-                                $procId = $this->copyMappingArray[$table][$id];
+                                $procId = $this->copyMappingArray[$table][$id] ?? null;
                                 break;
                             case 'localize':
                                 $this->useTransOrigPointerField = true;
-                                $this->localize($table, $id, $value);
+                                $this->localize($table, (int)$id, $value);
                                 break;
                             case 'copyToLanguage':
                                 $this->useTransOrigPointerField = false;
-                                $this->localize($table, $id, $value);
+                                $this->localize($table, (int)$id, $value);
                                 break;
                             case 'inlineLocalizeSynchronize':
-                                $this->inlineLocalizeSynchronize($table, $id, $value);
+                                $this->inlineLocalizeSynchronize($table, (int)$id, $value);
                                 break;
                             case 'delete':
-                                $this->deleteAction($table, $id);
+                                $this->deleteAction($table, (int)$id);
                                 break;
                             case 'undelete':
-                                $this->undeleteRecord($table, $id);
+                                $this->undeleteRecord((string)$table, (int)$id);
                                 break;
                         }
                         $this->useTransOrigPointerField = $backupUseTransOrigPointerField;
-                        if (is_array($pasteUpdate)) {
+                        if (is_array($pasteUpdate) && $procId > 0) {
                             $pasteDatamap[$table][$procId] = $pasteUpdate;
                         }
                     }
@@ -3231,7 +3213,6 @@ class DataHandler implements LoggerAwareInterface
                 }
             }
         }
-        /** @var DataHandler $copyTCE */
         $copyTCE = $this->getLocalTCE();
         $copyTCE->start($pasteDatamap, [], $this->BE_USER);
         $copyTCE->process_datamap();
@@ -3294,7 +3275,7 @@ class DataHandler implements LoggerAwareInterface
         }
 
         // NOT using \TYPO3\CMS\Backend\Utility\BackendUtility::getTSCpid() because we need the real pid - not the ID of a page, if the input is a page...
-        $tscPID = BackendUtility::getTSconfig_pidValue($table, $uid, $destPid);
+        $tscPID = (int)BackendUtility::getTSconfig_pidValue($table, $uid, $destPid);
 
         // Check if table is allowed on destination page
         if (!$this->isTableAllowedForThisPage($tscPID, $table)) {
@@ -3305,21 +3286,21 @@ class DataHandler implements LoggerAwareInterface
         $fullLanguageCheckNeeded = $table !== 'pages';
         // Used to check language and general editing rights
         if (!$ignoreLocalization && ($language <= 0 || !$this->BE_USER->checkLanguageAccess($language)) && !$this->BE_USER->recordEditAccessInternals($table, $uid, false, false, $fullLanguageCheckNeeded)) {
-            $this->log($table, $uid, SystemLogDatabaseAction::INSERT, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to copy record "%s:%s" without having permissions to do so. [' . $this->BE_USER->errorMsg . '].', -1, [$table, $uid]);
+            $this->log($table, $uid, SystemLogDatabaseAction::INSERT, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to copy record "%s:%s" without having permissions to do so. [%s].', -1, [$table, $uid, $this->BE_USER->errorMsg]);
             return null;
         }
 
         $data = [];
-        $nonFields = array_unique(GeneralUtility::trimExplode(',', 'uid,perms_userid,perms_groupid,perms_user,perms_group,perms_everybody,t3ver_oid,t3ver_wsid,t3ver_state,t3ver_count,t3ver_stage,t3ver_tstamp,' . $excludeFields, true));
+        $nonFields = array_unique(GeneralUtility::trimExplode(',', 'uid,perms_userid,perms_groupid,perms_user,perms_group,perms_everybody,t3ver_oid,t3ver_wsid,t3ver_state,t3ver_stage,' . $excludeFields, true));
         BackendUtility::workspaceOL($table, $row, $this->BE_USER->workspace);
         $row = BackendUtility::purgeComputedPropertiesFromRecord($row);
 
         // Initializing:
         $theNewID = StringUtility::getUniqueId('NEW');
-        $enableField = isset($GLOBALS['TCA'][$table]['ctrl']['enablecolumns']) ? $GLOBALS['TCA'][$table]['ctrl']['enablecolumns']['disabled'] : '';
+        $enableField = $GLOBALS['TCA'][$table]['ctrl']['enablecolumns']['disabled'] ?? '';
         $headerField = $GLOBALS['TCA'][$table]['ctrl']['label'];
         // Getting "copy-after" fields if applicable:
-        $copyAfterFields = $destPid < 0 ? $this->fixCopyAfterDuplFields($table, $uid, abs($destPid), 0) : [];
+        $copyAfterFields = $destPid < 0 ? $this->fixCopyAfterDuplFields($table, $uid, abs($destPid), false) : [];
         // Page TSconfig related:
         $TSConfig = BackendUtility::getPagesTSconfig($tscPID)['TCEMAIN.'] ?? [];
         $tE = $this->getTableEntries($table, $TSConfig);
@@ -3327,7 +3308,7 @@ class DataHandler implements LoggerAwareInterface
         foreach ($row as $field => $value) {
             if (!in_array($field, $nonFields, true)) {
                 // Get TCA configuration for the field:
-                $conf = $GLOBALS['TCA'][$table]['columns'][$field]['config'];
+                $conf = $GLOBALS['TCA'][$table]['columns'][$field]['config'] ?? [];
                 // Preparation/Processing of the value:
                 // "pid" is hardcoded of course:
                 // isset() won't work here, since values can be NULL in each of the arrays
@@ -3342,11 +3323,18 @@ class DataHandler implements LoggerAwareInterface
                     $value = $copyAfterFields[$field];
                 } else {
                     // Hide at copy may override:
-                    if ($first && $field == $enableField && $GLOBALS['TCA'][$table]['ctrl']['hideAtCopy'] && !$this->neverHideAtCopy && !$tE['disableHideAtCopy']) {
+                    if ($first && $field == $enableField
+                        && ($GLOBALS['TCA'][$table]['ctrl']['hideAtCopy'] ?? false)
+                        && !$this->neverHideAtCopy
+                        && !($tE['disableHideAtCopy'] ?? false)
+                    ) {
                         $value = 1;
                     }
                     // Prepend label on copy:
-                    if ($first && $field == $headerField && $GLOBALS['TCA'][$table]['ctrl']['prependAtCopy'] && !$tE['disablePrependAtCopy']) {
+                    if ($first && $field == $headerField
+                        && ($GLOBALS['TCA'][$table]['ctrl']['prependAtCopy'] ?? false)
+                        && !($tE['disablePrependAtCopy'] ?? false)
+                    ) {
                         $value = $this->getCopyHeader($table, $this->resolvePid($table, $destPid), $field, $this->clearPrefixFromValue($table, $value), 0);
                     }
                     // Processing based on the TCA config field type (files, references, flexforms...)
@@ -3357,20 +3345,19 @@ class DataHandler implements LoggerAwareInterface
             }
         }
         // Overriding values:
-        if ($GLOBALS['TCA'][$table]['ctrl']['editlock']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['editlock'] ?? false) {
             $data[$table][$theNewID][$GLOBALS['TCA'][$table]['ctrl']['editlock']] = 0;
         }
         // Setting original UID:
-        if ($GLOBALS['TCA'][$table]['ctrl']['origUid']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['origUid'] ?? false) {
             $data[$table][$theNewID][$GLOBALS['TCA'][$table]['ctrl']['origUid']] = $uid;
         }
         // Do the copy by simply submitting the array through DataHandler:
-        /** @var DataHandler $copyTCE */
         $copyTCE = $this->getLocalTCE();
         $copyTCE->start($data, [], $this->BE_USER);
         $copyTCE->process_datamap();
         // Getting the new UID:
-        $theNewSQLID = $copyTCE->substNEWwithIDs[$theNewID];
+        $theNewSQLID = $copyTCE->substNEWwithIDs[$theNewID] ?? null;
         if ($theNewSQLID) {
             $this->copyMappingArray[$table][$origUid] = $theNewSQLID;
             // Keep automatically versionized record information:
@@ -3382,7 +3369,9 @@ class DataHandler implements LoggerAwareInterface
         unset($copyTCE);
         if (!$ignoreLocalization && $language == 0) {
             //repointing the new translation records to the parent record we just created
-            $overrideValues[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] = $theNewSQLID;
+            if (isset($GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'])) {
+                $overrideValues[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] = $theNewSQLID;
+            }
             if (isset($GLOBALS['TCA'][$table]['ctrl']['translationSource'])) {
                 $overrideValues[$GLOBALS['TCA'][$table]['ctrl']['translationSource']] = 0;
             }
@@ -3418,7 +3407,7 @@ class DataHandler implements LoggerAwareInterface
                 $CPtable = $this->int_pageTreeInfo([], $uid, (int)$this->copyTree, $theNewRootID);
                 // Now copying the subpages:
                 foreach ($CPtable as $thePageUid => $thePagePid) {
-                    $newPid = $this->copyMappingArray['pages'][$thePagePid];
+                    $newPid = $this->copyMappingArray['pages'][$thePagePid] ?? null;
                     if (isset($newPid)) {
                         $this->copySpecificPage($thePageUid, $newPid, $copyTablesAlongWithPage);
                     } else {
@@ -3428,7 +3417,7 @@ class DataHandler implements LoggerAwareInterface
                 }
             }
         } else {
-            $this->log('pages', $uid, SystemLogDatabaseAction::CHECK, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to copy page without permission to this table');
+            $this->log('pages', $uid, SystemLogDatabaseAction::CHECK, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to copy page {uid} without permission to this table', -1, ['uid' => $uid]);
         }
     }
 
@@ -3448,7 +3437,7 @@ class DataHandler implements LoggerAwareInterface
         $copyTablesArray = $this->admin ? $this->compileAdminTables() : explode(',', $this->BE_USER->groupData['tables_modify']);
         // If not all tables are allowed then make a list of allowed tables.
         // That is the tables that figure in both allowed tables AND the copyTable-list
-        if (strpos($this->copyWhichTables, '*') === false) {
+        if (!str_contains($this->copyWhichTables, '*')) {
             $definedTablesToCopy = GeneralUtility::trimExplode(',', $this->copyWhichTables, true);
             // Pages are always allowed
             $definedTablesToCopy[] = 'pages';
@@ -3481,7 +3470,7 @@ class DataHandler implements LoggerAwareInterface
         if ($theNewRootID) {
             foreach ($copyTablesArray as $table) {
                 // All records under the page is copied.
-                if ($table && is_array($GLOBALS['TCA'][$table]) && $table !== 'pages') {
+                if ($table && is_array($GLOBALS['TCA'][$table] ?? false) && $table !== 'pages') {
                     $fields = ['uid'];
                     $languageField = null;
                     $transOrigPointerField = null;
@@ -3501,7 +3490,6 @@ class DataHandler implements LoggerAwareInterface
                         $fields[] = 't3ver_oid';
                         $fields[] = 't3ver_state';
                         $fields[] = 't3ver_wsid';
-                        $fields[] = 't3ver_move_id';
                     }
                     $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
                     $this->addDeleteRestriction($queryBuilder->getRestrictions()->removeAll());
@@ -3512,7 +3500,7 @@ class DataHandler implements LoggerAwareInterface
                         ->where(
                             $queryBuilder->expr()->eq(
                                 'pid',
-                                $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                             )
                         );
                     if (!empty($GLOBALS['TCA'][$table]['ctrl']['sortby'])) {
@@ -3520,21 +3508,21 @@ class DataHandler implements LoggerAwareInterface
                     }
                     $queryBuilder->addOrderBy('uid');
                     try {
-                        $result = $queryBuilder->execute();
+                        $result = $queryBuilder->executeQuery();
                         $rows = [];
                         $movedLiveIds = [];
                         $movedLiveRecords = [];
-                        while ($row = $result->fetch()) {
-                            if ($isTableWorkspaceEnabled && (int)$row['t3ver_state'] === VersionState::MOVE_PLACEHOLDER) {
-                                $movedLiveIds[(int)$row['t3ver_move_id']] = (int)$row['uid'];
+                        while ($row = $result->fetchAssociative()) {
+                            if ($isTableWorkspaceEnabled && (int)$row['t3ver_state'] === VersionState::MOVE_POINTER) {
+                                $movedLiveIds[(int)$row['t3ver_oid']] = (int)$row['uid'];
                             }
                             $rows[(int)$row['uid']] = $row;
                         }
                         // Resolve placeholders of workspace versions
                         if (!empty($rows) && $currentWorkspaceId > 0 && $isTableWorkspaceEnabled) {
-                            // If a record was moved within the page, the PlainDataResolver needs the move placeholder
-                            // but not the original live version, otherwise the move placeholder is not considered at all
-                            // For this reason, we find the live ids, where there was also a move placeholder in the SQL
+                            // If a record was moved within the page, the PlainDataResolver needs the moved record
+                            // but not the original live version, otherwise the moved record is not considered at all.
+                            // For this reason, we find the live ids, where there was also a moved record in the SQL
                             // query above in $movedLiveIds and now we removed them before handing them over to PlainDataResolver.
                             // see changeContentSortingAndCopyDraftPage test
                             foreach ($movedLiveIds as $liveId => $movePlaceHolderId) {
@@ -3547,7 +3535,7 @@ class DataHandler implements LoggerAwareInterface
                                 $this->resolveVersionedRecords(
                                     $table,
                                     implode(',', $fields),
-                                    $GLOBALS['TCA'][$table]['ctrl']['sortby'],
+                                    $GLOBALS['TCA'][$table]['ctrl']['sortby'] ?? '',
                                     array_keys($rows)
                                 ),
                                 true
@@ -3563,8 +3551,12 @@ class DataHandler implements LoggerAwareInterface
                             foreach ($rows as $row) {
                                 // Skip localized records that will be processed in
                                 // copyL10nOverlayRecords() on copying the default language record
-                                $transOrigPointer = $row[$transOrigPointerField];
-                                if ($row[$languageField] > 0 && $transOrigPointer > 0 && (isset($rows[$transOrigPointer]) || isset($movedLiveIds[$transOrigPointer]))) {
+                                $transOrigPointer = $row[$transOrigPointerField] ?? 0;
+                                if (!empty($languageField)
+                                    && $row[$languageField] > 0
+                                    && $transOrigPointer > 0
+                                    && (isset($rows[$transOrigPointer]) || isset($movedLiveIds[$transOrigPointer]))
+                                ) {
                                     continue;
                                 }
                                 // Copying each of the underlying records...
@@ -3583,7 +3575,7 @@ class DataHandler implements LoggerAwareInterface
                         }
                     } catch (DBALException $e) {
                         $databaseErrorMessage = $e->getPrevious()->getMessage();
-                        $this->log($table, $uid, SystemLogDatabaseAction::CHECK, 0, SystemLogErrorClassification::USER_ERROR, 'An SQL error occurred: ' . $databaseErrorMessage);
+                        $this->log($table, $uid, SystemLogDatabaseAction::CHECK, 0, SystemLogErrorClassification::USER_ERROR, 'An SQL error occurred: {reason}', -1, ['reason' => $databaseErrorMessage]);
                     }
                 }
             }
@@ -3606,7 +3598,7 @@ class DataHandler implements LoggerAwareInterface
      * @param int $pid Element PID (real PID, not checked)
      * @param array $overrideArray Override array - must NOT contain any fields not in the table!
      * @param array $workspaceOptions Options to be forwarded if actions happen on a workspace currently
-     * @return int Returns the new ID of the record (if applicable)
+     * @return int|null Returns the new ID of the record (if applicable)
      * @internal should only be used from within DataHandler
      */
     public function copyRecord_raw($table, $uid, $pid, $overrideArray = [], array $workspaceOptions = [])
@@ -3630,7 +3622,7 @@ class DataHandler implements LoggerAwareInterface
             $this->log(
                 $table,
                 $uid,
-                SystemLogDatabaseAction::DELETE,
+                SystemLogDatabaseAction::INSERT,
                 0,
                 SystemLogErrorClassification::USER_ERROR,
                 'Attempt to rawcopy/versionize record which either does not exist or you don\'t have permission to read'
@@ -3639,15 +3631,16 @@ class DataHandler implements LoggerAwareInterface
         }
 
         // Set up fields which should not be processed. They are still written - just passed through no-questions-asked!
-        $nonFields = ['uid', 'pid', 't3ver_oid', 't3ver_wsid', 't3ver_state', 't3ver_count', 't3ver_stage', 't3ver_tstamp', 'perms_userid', 'perms_groupid', 'perms_user', 'perms_group', 'perms_everybody'];
+        $nonFields = ['uid', 'pid', 't3ver_oid', 't3ver_wsid', 't3ver_state', 't3ver_stage', 'perms_userid', 'perms_groupid', 'perms_user', 'perms_group', 'perms_everybody'];
 
         // Merge in override array.
         $row = array_merge($row, $overrideArray);
         // Traverse ALL fields of the selected record:
         foreach ($row as $field => $value) {
+            /** @var string $field */
             if (!in_array($field, $nonFields, true)) {
                 // Get TCA configuration for the field:
-                $conf = $GLOBALS['TCA'][$table]['columns'][$field]['config'];
+                $conf = $GLOBALS['TCA'][$table]['columns'][$field]['config'] ?? false;
                 if (is_array($conf)) {
                     // Processing based on the TCA config field type (files, references, flexforms...)
                     $value = $this->copyRecord_procBasedOnFieldType($table, $uid, $field, $value, $row, $conf, $pid, 0, $workspaceOptions);
@@ -3658,7 +3651,7 @@ class DataHandler implements LoggerAwareInterface
         }
         $row['pid'] = $pid;
         // Setting original UID:
-        if ($GLOBALS['TCA'][$table]['ctrl']['origUid']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['origUid'] ?? '') {
             $row[$GLOBALS['TCA'][$table]['ctrl']['origUid']] = $uid;
         }
         // Do the copy by internal function
@@ -3666,7 +3659,7 @@ class DataHandler implements LoggerAwareInterface
 
         // When a record is copied in workspace (eg. to create a delete placeholder record for a live record), records
         // pointing to that record need a reference index update. This is for instance the case in FAL, if a sys_file_reference
-        // for a eg. tt_content record is marked as deleted. The tt_content record then needs a reference index update.
+        // that refers e.g. to a tt_content record is marked as deleted. The tt_content record then needs a reference index update.
         // This scenario seems to currently only show up if in workspaces, so the refindex update is restricted to this for now.
         if (!empty($workspaceOptions)) {
             $this->referenceIndexUpdater->registerUpdateForReferencesToItem($table, (int)$row['uid'], (int)$this->BE_USER->workspace);
@@ -3687,7 +3680,7 @@ class DataHandler implements LoggerAwareInterface
      * @param string $table Table name
      * @param array $fieldArray Field array to insert as a record
      * @param int $realPid The value of PID field.
-     * @return int Returns the new ID of the record (if applicable)
+     * @return int|null Returns the new ID of the record (if applicable)
      * @internal should only be used from within DataHandler
      */
     public function insertNewCopyVersion($table, $fieldArray, $realPid)
@@ -3710,21 +3703,21 @@ class DataHandler implements LoggerAwareInterface
             }
         }
         // System fields being set:
-        if ($GLOBALS['TCA'][$table]['ctrl']['crdate']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['crdate'] ?? false) {
             $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['crdate']] = $GLOBALS['EXEC_TIME'];
         }
-        if ($GLOBALS['TCA'][$table]['ctrl']['cruser_id']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['cruser_id'] ?? false) {
             $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['cruser_id']] = $this->userid;
         }
-        if ($GLOBALS['TCA'][$table]['ctrl']['tstamp']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['tstamp'] ?? false) {
             $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['tstamp']] = $GLOBALS['EXEC_TIME'];
         }
         // Finally, insert record:
-        $this->insertDB($table, $id, $fieldArray, true);
+        $this->insertDB($table, $id, $fieldArray, BackendUtility::isTableWorkspaceEnabled($table));
         // Resets dontProcessTransformations to the previous state.
         $this->dontProcessTransformations = $backupDontProcessTransformations;
         // Return new id:
-        return $this->substNEWwithIDs[$id];
+        return $this->substNEWwithIDs[$id] ?? null;
     }
 
     /**
@@ -3733,13 +3726,13 @@ class DataHandler implements LoggerAwareInterface
      * @param string $table Table name
      * @param int $uid Record uid
      * @param string $field Field name being processed
-     * @param string $value Input value to be processed.
+     * @param string|null $value Input value to be processed.
      * @param array $row Record array
      * @param array $conf TCA field configuration
      * @param int $realDestPid Real page id (pid) the record is copied to
      * @param int $language Language ID (from sys_language table) used in the duplicated record
      * @param array $workspaceOptions Options to be forwarded if actions happen on a workspace currently
-     * @return array|string
+     * @return array|string|null
      * @internal
      * @see copyRecord()
      */
@@ -3754,7 +3747,7 @@ class DataHandler implements LoggerAwareInterface
             $value = $this->copyRecord_processInline($table, $uid, $field, $value, $row, $conf, $realDestPid, $language, $workspaceOptions);
         }
         // For "flex" fieldtypes we need to traverse the structure for two reasons: If there are file references they have to be prepended with absolute paths and if there are database reference they MIGHT need to be remapped (still done in remapListedDBRecords())
-        if ($conf['type'] === 'flex') {
+        if (isset($conf['type']) && $conf['type'] === 'flex') {
             // Get current value array:
             $flexFormTools = GeneralUtility::makeInstance(FlexFormTools::class);
             $dataStructureIdentifier = $flexFormTools->getDataStructureIdentifier(
@@ -3764,12 +3757,12 @@ class DataHandler implements LoggerAwareInterface
                 $row
             );
             $dataStructureArray = $flexFormTools->parseDataStructureByIdentifier($dataStructureIdentifier);
-            $currentValueArray = GeneralUtility::xml2array($value);
+            $currentValue = is_string($value) ? GeneralUtility::xml2array($value) : null;
             // Traversing the XML structure, processing files:
-            if (is_array($currentValueArray)) {
-                $currentValueArray['data'] = $this->checkValue_flex_procInData($currentValueArray['data'], [], [], $dataStructureArray, [$table, $uid, $field, $realDestPid], 'copyRecord_flexFormCallBack', $workspaceOptions);
+            if (is_array($currentValue)) {
+                $currentValue['data'] = $this->checkValue_flex_procInData($currentValue['data'] ?? [], [], $dataStructureArray, [$table, $uid, $field, $realDestPid], 'copyRecord_flexFormCallBack', $workspaceOptions);
                 // Setting value as an array! -> which means the input will be processed according to the 'flex' type when the new copy is created.
-                $value = $currentValueArray;
+                $value = $currentValue;
             }
         }
         return $value;
@@ -3781,41 +3774,53 @@ class DataHandler implements LoggerAwareInterface
      * @param string $table
      * @param int $uid
      * @param string $field
-     * @param mixed $value
+     * @param string $value
      * @param array $conf
-     * @param string $language
-     * @return mixed
+     * @param int $language
+     * @return string
      */
     protected function copyRecord_processManyToMany($table, $uid, $field, $value, $conf, $language)
     {
         $allowedTables = $conf['type'] === 'group' ? $conf['allowed'] : $conf['foreign_table'];
-        $prependName = $conf['type'] === 'group' ? $conf['prepend_tname'] : '';
-        $mmTable = isset($conf['MM']) && $conf['MM'] ? $conf['MM'] : '';
-        $localizeForeignTable = isset($conf['foreign_table']) && BackendUtility::isTableLocalizable($conf['foreign_table']);
-        // Localize referenced records of select fields:
-        $localizingNonManyToManyFieldReferences = empty($mmTable) && $localizeForeignTable && isset($conf['localizeReferencesAtParentLocalization']) && $conf['localizeReferencesAtParentLocalization'];
-        /** @var RelationHandler $dbAnalysis */
+        $allowedTablesArray = GeneralUtility::trimExplode(',', $allowedTables, true);
+        $prependName = $conf['type'] === 'group' ? ($conf['prepend_tname'] ?? '') : '';
+        $mmTable = !empty($conf['MM']) ? $conf['MM'] : '';
+
         $dbAnalysis = $this->createRelationHandlerInstance();
         $dbAnalysis->start($value, $allowedTables, $mmTable, $uid, $table, $conf);
         $purgeItems = false;
-        if ($language > 0 && $localizingNonManyToManyFieldReferences) {
+
+        // Check if referenced records of select or group fields should also be localized in general.
+        // A further check is done in the loop below for each table name.
+        if ($language > 0 && $mmTable === '' && !empty($conf['localizeReferencesAtParentLocalization'])) {
+            // Check whether allowed tables can be localized.
+            $localizeTables = [];
+            foreach ($allowedTablesArray as $allowedTable) {
+                $localizeTables[$allowedTable] = BackendUtility::isTableLocalizable($allowedTable);
+            }
+
             foreach ($dbAnalysis->itemArray as $index => $item) {
-                // Since select fields can reference many records, check whether there's already a localization:
+                // No action required, if referenced tables cannot be localized (current value will be used).
+                if (empty($localizeTables[$item['table']])) {
+                    continue;
+                }
+
+                // Since select or group fields can reference many records, check whether there's already a localization.
                 $recordLocalization = BackendUtility::getRecordLocalization($item['table'], $item['id'], $language);
                 if ($recordLocalization) {
                     $dbAnalysis->itemArray[$index]['id'] = $recordLocalization[0]['uid'];
-                } elseif ($this->isNestedElementCallRegistered($item['table'], $item['id'], 'localize-' . (string)$language) === false) {
+                } elseif ($this->isNestedElementCallRegistered($item['table'], $item['id'], 'localize-' . $language) === false) {
                     $dbAnalysis->itemArray[$index]['id'] = $this->localize($item['table'], $item['id'], $language);
                 }
             }
             $purgeItems = true;
         }
 
-        if ($purgeItems || $mmTable) {
+        if ($purgeItems || $mmTable !== '') {
             $dbAnalysis->purgeItemArray();
             $value = implode(',', $dbAnalysis->getValueArray($prependName));
         }
-        // Setting the value in this array will notify the remapListedDBRecords() function that this field MAY need references to be corrected
+        // Setting the value in this array will notify the remapListedDBRecords() function that this field MAY need references to be corrected.
         if ($value) {
             $this->registerDBList[$table][$uid][$field] = $value;
         }
@@ -3829,11 +3834,11 @@ class DataHandler implements LoggerAwareInterface
      * @param string $table
      * @param int $uid
      * @param string $field
-     * @param mixed $value
+     * @param string $value
      * @param array $row
      * @param array $conf
      * @param int $realDestPid
-     * @param string $language
+     * @param int $language
      * @param array $workspaceOptions
      * @return string
      */
@@ -3849,7 +3854,6 @@ class DataHandler implements LoggerAwareInterface
         array $workspaceOptions
     ) {
         // Fetch the related child records using \TYPO3\CMS\Core\Database\RelationHandler
-        /** @var RelationHandler $dbAnalysis */
         $dbAnalysis = $this->createRelationHandlerInstance();
         $dbAnalysis->start($value, $conf['foreign_table'], '', $uid, $table, $conf);
         // Walk through the items, copy them and remember the new id:
@@ -3861,8 +3865,8 @@ class DataHandler implements LoggerAwareInterface
                 $newId = $this->localize($v['table'], $v['id'], $language);
             } else {
                 if (!MathUtility::canBeInterpretedAsInteger($realDestPid)) {
-                    $newId = $this->copyRecord($v['table'], $v['id'], -$v['id']);
-                // If the destination page id is a NEW string, keep it on the same page
+                    $newId = $this->copyRecord($v['table'], $v['id'], -(int)($v['id']));
+                    // If the destination page id is a NEW string, keep it on the same page
                 } elseif ($this->BE_USER->workspace > 0 && BackendUtility::isTableWorkspaceEnabled($v['table'])) {
                     // A filled $workspaceOptions indicated that this call
                     // has it's origin in previous versionizeRecord() processing
@@ -3876,7 +3880,7 @@ class DataHandler implements LoggerAwareInterface
                             $workspaceOptions['label'] ?? 'Auto-created for WS #' . $this->BE_USER->workspace,
                             $workspaceOptions['delete'] ?? false
                         );
-                    // Otherwise just use plain copyRecord() to create placeholders etc.
+                        // Otherwise just use plain copyRecord() to create placeholders etc.
                     } else {
                         // If a record has been copied already during this request,
                         // prevent superfluous duplication and use the existing copy
@@ -3923,14 +3927,13 @@ class DataHandler implements LoggerAwareInterface
      * @param string $dataValue The value of the flexForm field
      * @param string $_1 Not used.
      * @param string $_2 Not used.
-     * @param string $_3 Not used.
      * @param array $workspaceOptions
      * @return array Result array with key "value" containing the value of the processing.
      * @see copyRecord()
      * @see checkValue_flex_procInData_travDS()
      * @internal should only be used from within DataHandler
      */
-    public function copyRecord_flexFormCallBack($pParams, $dsConf, $dataValue, $_1, $_2, $_3, $workspaceOptions)
+    public function copyRecord_flexFormCallBack($pParams, $dsConf, $dataValue, $_1, $_2, $workspaceOptions)
     {
         // Extract parameters:
         [$table, $uid, $field, $realDestPid] = $pParams;
@@ -3947,8 +3950,8 @@ class DataHandler implements LoggerAwareInterface
      * Find l10n-overlay records and perform the requested copy action for these records.
      *
      * @param string $table Record Table
-     * @param string $uid UID of the record in the default language
-     * @param string $destPid Position to copy to
+     * @param int $uid UID of the record in the default language
+     * @param int $destPid Position to copy to
      * @param bool $first
      * @param array $overrideValues
      * @param string $excludeFields
@@ -3961,6 +3964,9 @@ class DataHandler implements LoggerAwareInterface
             return;
         }
 
+        $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? null;
+        $transOrigPointerField = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? null;
+
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
         $queryBuilder->getRestrictions()
             ->removeAll()
@@ -3971,46 +3977,46 @@ class DataHandler implements LoggerAwareInterface
             ->from($table)
             ->where(
                 $queryBuilder->expr()->eq(
-                    $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
-                    $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT, ':pointer')
+                    $transOrigPointerField,
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT, ':pointer')
                 )
             );
 
-        // Never copy the actual move placeholders around, as the newly copied records are
-        // Always created as new record / new placeholder pairs
+        // Never copy the actual placeholders around, as the newly copied records are
+        // always created as new record / new placeholder pairs
         if (BackendUtility::isTableWorkspaceEnabled($table)) {
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->notIn(
+                $queryBuilder->expr()->neq(
                     't3ver_state',
-                    [VersionState::MOVE_PLACEHOLDER, VersionState::DELETE_PLACEHOLDER]
+                    VersionState::DELETE_PLACEHOLDER
                 )
             );
         }
 
         // If $destPid is < 0, get the pid of the record with uid equal to abs($destPid)
-        $tscPID = BackendUtility::getTSconfig_pidValue($table, $uid, $destPid);
+        $tscPID = BackendUtility::getTSconfig_pidValue($table, $uid, $destPid) ?? 0;
         // Get the localized records to be copied
-        $l10nRecords = $queryBuilder->execute()->fetchAll();
+        $l10nRecords = $queryBuilder->executeQuery()->fetchAllAssociative();
         if (is_array($l10nRecords)) {
             $localizedDestPids = [];
             // If $destPid < 0, then it is the uid of the original language record we are inserting after
             if ($destPid < 0) {
                 // Get the localized records of the record we are inserting after
-                $queryBuilder->setParameter('pointer', abs($destPid), \PDO::PARAM_INT);
-                $destL10nRecords = $queryBuilder->execute()->fetchAll();
+                $queryBuilder->setParameter('pointer', abs($destPid), Connection::PARAM_INT);
+                $destL10nRecords = $queryBuilder->executeQuery()->fetchAllAssociative();
                 // Index the localized record uids by language
                 if (is_array($destL10nRecords)) {
                     foreach ($destL10nRecords as $record) {
-                        $localizedDestPids[$record[$GLOBALS['TCA'][$table]['ctrl']['languageField']]] = -$record['uid'];
+                        $localizedDestPids[$record[$languageField]] = -$record['uid'];
                     }
                 }
             }
             $languageSourceMap = [
-                $uid => $overrideValues[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']]
+                $uid => $overrideValues[$transOrigPointerField],
             ];
             // Copy the localized records after the corresponding localizations of the destination record
             foreach ($l10nRecords as $record) {
-                $localizedDestPid = (int)$localizedDestPids[$record[$GLOBALS['TCA'][$table]['ctrl']['languageField']]];
+                $localizedDestPid = (int)($localizedDestPids[$record[$languageField]] ?? 0);
                 if ($localizedDestPid < 0) {
                     $newUid = $this->copyRecord($table, $record['uid'], $localizedDestPid, $first, $overrideValues, $excludeFields, $record[$GLOBALS['TCA'][$table]['ctrl']['languageField']]);
                 } else {
@@ -4052,15 +4058,17 @@ class DataHandler implements LoggerAwareInterface
                 }
                 $newFieldValue = $languageSourceMap[$oldSourceUid];
                 $updateFields = [
-                    $translationSourceFieldName => $newFieldValue
+                    $translationSourceFieldName => $newFieldValue,
                 ];
-                GeneralUtility::makeInstance(ConnectionPool::class)
-                    ->getConnectionForTable($table)
-                    ->update($table, $updateFields, ['uid' => (int)$languageSourceMap[$record['uid']]]);
-                if ($this->BE_USER->workspace > 0) {
+                if (isset($languageSourceMap[$record['uid']])) {
                     GeneralUtility::makeInstance(ConnectionPool::class)
                         ->getConnectionForTable($table)
-                        ->update($table, $updateFields, ['t3ver_oid' => (int)$languageSourceMap[$record['uid']], 't3ver_wsid' => $this->BE_USER->workspace]);
+                        ->update($table, $updateFields, ['uid' => (int)$languageSourceMap[$record['uid']]]);
+                    if ($this->BE_USER->workspace > 0) {
+                        GeneralUtility::makeInstance(ConnectionPool::class)
+                            ->getConnectionForTable($table)
+                            ->update($table, $updateFields, ['t3ver_oid' => (int)$languageSourceMap[$record['uid']], 't3ver_wsid' => $this->BE_USER->workspace]);
+                    }
                 }
             }
         }
@@ -4119,7 +4127,7 @@ class DataHandler implements LoggerAwareInterface
         $mayEditAccess = $this->BE_USER->recordEditAccessInternals($table, $uid, false, false, $fullLanguageCheckNeeded);
         // If moving is allowed, begin the processing:
         if (!$mayEditAccess) {
-            $this->log($table, $uid, SystemLogDatabaseAction::MOVE, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to move record "%s" (%s) without having permissions to do so. [' . $this->BE_USER->errorMsg . ']', 14, [$propArr['header'], $table . ':' . $uid], $propArr['event_pid']);
+            $this->log($table, $uid, SystemLogDatabaseAction::MOVE, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to move record "%s" (%s) without having permissions to do so. [%s]', 14, [$propArr['header'], $table . ':' . $uid, $this->BE_USER->errorMsg], $propArr['event_pid']);
             return;
         }
 
@@ -4179,7 +4187,7 @@ class DataHandler implements LoggerAwareInterface
         }
         // Timestamp field:
         $updateFields = [];
-        if ($GLOBALS['TCA'][$table]['ctrl']['tstamp']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['tstamp'] ?? false) {
             $updateFields[$GLOBALS['TCA'][$table]['ctrl']['tstamp']] = $GLOBALS['EXEC_TIME'];
         }
 
@@ -4264,10 +4272,10 @@ class DataHandler implements LoggerAwareInterface
             // Save the position to which the original record is requested to be moved
             $originalRecordDestinationPid = $destPid;
             $sortInfo = $this->getSortNumber($table, $uid, $destPid);
-            // Setting the destPid to the new pid of the record.
-            $destPid = $sortInfo['pid'];
             // If not an array, there was an error (which is already logged)
             if (is_array($sortInfo)) {
+                // Setting the destPid to the new pid of the record.
+                $destPid = $sortInfo['pid'];
                 if ($table !== 'pages' || $this->destNotInsideSelf($destPid, $uid)) {
                     // clear cache before moving
                     $this->registerRecordIdForPageCacheClearing($table, $uid);
@@ -4338,7 +4346,7 @@ class DataHandler implements LoggerAwareInterface
         if (is_array($row) && (int)$destPid !== (int)$row['pid']) {
             $conf = $GLOBALS['TCA'][$table]['columns'];
             foreach ($row as $field => $value) {
-                $this->moveRecord_procBasedOnFieldType($table, $uid, $destPid, $field, $value, $conf[$field]['config']);
+                $this->moveRecord_procBasedOnFieldType($table, $uid, $destPid, $value, $conf[$field]['config'] ?? []);
             }
         }
     }
@@ -4347,17 +4355,16 @@ class DataHandler implements LoggerAwareInterface
      * Move child records depending on the field type of the parent record.
      *
      * @param string $table Record Table
-     * @param string $uid Record UID
-     * @param string $destPid Position to move to
-     * @param string $field Record field
+     * @param int $uid Record UID
+     * @param int $destPid Position to move to
      * @param string $value Record field value
      * @param array $conf TCA configuration of current field
      * @internal should only be used from within DataHandler
      */
-    public function moveRecord_procBasedOnFieldType($table, $uid, $destPid, $field, $value, $conf)
+    public function moveRecord_procBasedOnFieldType($table, $uid, $destPid, $value, $conf)
     {
         $dbAnalysis = null;
-        if ($conf['type'] === 'inline') {
+        if (!empty($conf['type']) && $conf['type'] === 'inline') {
             $foreign_table = $conf['foreign_table'];
             $moveChildrenWithParent = !isset($conf['behaviour']['disableMovingChildrenWithParent']) || !$conf['behaviour']['disableMovingChildrenWithParent'];
             if ($foreign_table && $moveChildrenWithParent) {
@@ -4387,9 +4394,9 @@ class DataHandler implements LoggerAwareInterface
      * Find l10n-overlay records and perform the requested move action for these records.
      *
      * @param string $table Record Table
-     * @param string $uid Record UID
-     * @param string $destPid Position to move to
-     * @param string $originalRecordDestinationPid Position to move the original record to
+     * @param int $uid Record UID
+     * @param int $destPid Position to move to
+     * @param int $originalRecordDestinationPid Position to move the original record to
      * @internal should only be used from within DataHandler
      */
     public function moveL10nOverlayRecords($table, $uid, $destPid, $originalRecordDestinationPid)
@@ -4405,34 +4412,36 @@ class DataHandler implements LoggerAwareInterface
             ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
             ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->BE_USER->workspace));
 
+        $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'];
+        $transOrigPointerField = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? null;
         $l10nRecords = $queryBuilder->select('*')
             ->from($table)
             ->where(
                 $queryBuilder->expr()->eq(
-                    $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
-                    $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT, ':pointer')
+                    $transOrigPointerField,
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT, ':pointer')
                 )
             )
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         if (is_array($l10nRecords)) {
             $localizedDestPids = [];
             // If $$originalRecordDestinationPid < 0, then it is the uid of the original language record we are inserting after
             if ($originalRecordDestinationPid < 0) {
                 // Get the localized records of the record we are inserting after
-                $queryBuilder->setParameter('pointer', abs($originalRecordDestinationPid), \PDO::PARAM_INT);
-                $destL10nRecords = $queryBuilder->execute()->fetchAll();
+                $queryBuilder->setParameter('pointer', abs($originalRecordDestinationPid), Connection::PARAM_INT);
+                $destL10nRecords = $queryBuilder->executeQuery()->fetchAllAssociative();
                 // Index the localized record uids by language
                 if (is_array($destL10nRecords)) {
                     foreach ($destL10nRecords as $record) {
-                        $localizedDestPids[$record[$GLOBALS['TCA'][$table]['ctrl']['languageField']]] = -$record['uid'];
+                        $localizedDestPids[$record[$languageField]] = -$record['uid'];
                     }
                 }
             }
             // Move the localized records after the corresponding localizations of the destination record
             foreach ($l10nRecords as $record) {
-                $localizedDestPid = (int)$localizedDestPids[$record[$GLOBALS['TCA'][$table]['ctrl']['languageField']]];
+                $localizedDestPid = (int)($localizedDestPids[$record[$languageField]] ?? 0);
                 if ($localizedDestPid < 0) {
                     $this->moveRecord($table, $record['uid'], $localizedDestPid);
                 } else {
@@ -4460,25 +4469,28 @@ class DataHandler implements LoggerAwareInterface
         }
 
         $this->registerNestedElementCall($table, $uid, 'localize-' . (string)$language);
-        if (!$GLOBALS['TCA'][$table]['ctrl']['languageField'] || !$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']) {
-            $this->newlog('Localization failed; "languageField" and "transOrigPointerField" must be defined for the table ' . $table, SystemLogErrorClassification::USER_ERROR);
-            return false;
-        }
-        $langRec = BackendUtility::getRecord('sys_language', (int)$language, 'uid,title');
-        if (!$langRec) {
-            $this->newlog('Sys language UID "' . $language . '" not found valid!', SystemLogErrorClassification::USER_ERROR);
+        if (empty($GLOBALS['TCA'][$table]['ctrl']['languageField']) || empty($GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'])) {
+            $this->log($table, $uid, SystemLogDatabaseAction::LOCALIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Localization failed; "languageField" and "transOrigPointerField" must be defined for the table {table}', -1, ['table' => $table]);
             return false;
         }
 
         if (!$this->doesRecordExist($table, $uid, Permission::PAGE_SHOW)) {
-            $this->newlog('Attempt to localize record ' . $table . ':' . $uid . ' without permission.', SystemLogErrorClassification::USER_ERROR);
+            $this->log($table, $uid, SystemLogDatabaseAction::LOCALIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to localize record {table}:{uid} without permission.', -1, ['table' => $table, 'uid' => (int)$uid]);
             return false;
         }
 
         // Getting workspace overlay if possible - this will localize versions in workspace if any
         $row = BackendUtility::getRecordWSOL($table, $uid);
         if (!is_array($row)) {
-            $this->newlog('Attempt to localize record ' . $table . ':' . $uid . ' that did not exist!', SystemLogErrorClassification::USER_ERROR);
+            $this->log($table, $uid, SystemLogDatabaseAction::LOCALIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to localize record {table}:{uid} that did not exist!', -1, ['table' => $table, 'uid' => (int)$uid]);
+            return false;
+        }
+
+        [$pageId] = BackendUtility::getTSCpid($table, $uid, '');
+        // Try to fetch the site language from the pages' associated site
+        $siteLanguage = $this->getSiteLanguageForPage((int)$pageId, (int)$language);
+        if ($siteLanguage === null) {
+            $this->log($table, $uid, SystemLogDatabaseAction::LOCALIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Language ID "{languageId}" not found for page {pageId}!', -1, ['languageId' => (int)$language, 'pageId' => (int)$pageId]);
             return false;
         }
 
@@ -4491,7 +4503,7 @@ class DataHandler implements LoggerAwareInterface
                 $row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']]
             );
             if ((int)$localizationParentRecord[$GLOBALS['TCA'][$table]['ctrl']['languageField']] !== 0) {
-                $this->newlog('Localization failed; Source record ' . $table . ':' . $localizationParentRecord['uid'] . ' contained a reference to an original record that is not a default record (which is strange)!', SystemLogErrorClassification::USER_ERROR);
+                $this->log($table, $localizationParentRecord['uid'], SystemLogDatabaseAction::LOCALIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Localization failed; Source record {table}:{originalRecordId} contained a reference to an original record that is not a default record (which is strange)!', -1, ['table' => $table, 'originalRecordId' => $localizationParentRecord['uid']]);
                 return false;
             }
         }
@@ -4499,27 +4511,35 @@ class DataHandler implements LoggerAwareInterface
         // Default language records must never have a localization parent as they are the origin of any translation.
         if ((int)$row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] !== 0
             && (int)$row[$GLOBALS['TCA'][$table]['ctrl']['languageField']] === 0) {
-            $this->newlog('Localization failed; Source record ' . $table . ':' . $row['uid'] . ' contained a reference to an original default record but is a default record itself (which is strange)!', SystemLogErrorClassification::USER_ERROR);
+            $this->log($table, $row['uid'], SystemLogDatabaseAction::LOCALIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Localization failed; Source record {table}:{uid} contained a reference to an original default record but is a default record itself (which is strange)!', -1, ['table' => $table, 'uid' => (int)$row['uid']]);
             return false;
         }
 
         $recordLocalizations = BackendUtility::getRecordLocalization($table, $uid, $language, 'AND pid=' . (int)$row['pid']);
 
         if (!empty($recordLocalizations)) {
-            $this->newlog(sprintf(
-                'Localization failed: there already are localizations (%s) for language %d of the "%s" record %d!',
-                implode(', ', array_column($recordLocalizations, 'uid')),
-                $language,
+            $this->log(
                 $table,
-                $uid
-            ), 1);
+                $uid,
+                SystemLogDatabaseAction::LOCALIZE,
+                0,
+                SystemLogErrorClassification::USER_ERROR,
+                'Localization failed: there already are localizations (%s) for language %d of the "%s" record %d!',
+                -1,
+                [
+                    implode(', ', array_column($recordLocalizations, 'uid')),
+                    $language,
+                    $table,
+                    $uid,
+                ]
+            );
             return false;
         }
 
         // Initialize:
         $overrideValues = [];
         // Set override values:
-        $overrideValues[$GLOBALS['TCA'][$table]['ctrl']['languageField']] = $langRec['uid'];
+        $overrideValues[$GLOBALS['TCA'][$table]['ctrl']['languageField']] = (int)$language;
         // If the translated record is a default language record, set it's uid as localization parent of the new record.
         // If translating from any other language, no override is needed; we just can copy the localization parent of
         // the original record (which is pointing to the correspondent default language record) to the new record.
@@ -4535,26 +4555,32 @@ class DataHandler implements LoggerAwareInterface
         }
         // Copy the type (if defined in both tables) from the original record so that translation has same type as original record
         if (isset($GLOBALS['TCA'][$table]['ctrl']['type'])) {
-            $overrideValues[$GLOBALS['TCA'][$table]['ctrl']['type']] = $row[$GLOBALS['TCA'][$table]['ctrl']['type']];
+            // @todo: Possible bug here? type can be something like 'table:field', which is then null in $row, writing null to $overrideValues
+            $overrideValues[$GLOBALS['TCA'][$table]['ctrl']['type']] = $row[$GLOBALS['TCA'][$table]['ctrl']['type']] ?? null;
         }
         // Set exclude Fields:
         foreach ($GLOBALS['TCA'][$table]['columns'] as $fN => $fCfg) {
             $translateToMsg = '';
             // Check if we are just prefixing:
-            if ($fCfg['l10n_mode'] === 'prefixLangTitle') {
+            if (isset($fCfg['l10n_mode']) && $fCfg['l10n_mode'] === 'prefixLangTitle') {
                 if (($fCfg['config']['type'] === 'text' || $fCfg['config']['type'] === 'input') && (string)$row[$fN] !== '') {
-                    [$tscPID] = BackendUtility::getTSCpid($table, $uid, '');
-                    $TSConfig = BackendUtility::getPagesTSconfig($tscPID)['TCEMAIN.'] ?? [];
-                    $tE = $this->getTableEntries($table, $TSConfig);
-                    if (!empty($TSConfig['translateToMessage']) && !$tE['disablePrependAtCopy']) {
+                    $TSConfig = BackendUtility::getPagesTSconfig($pageId)['TCEMAIN.'] ?? [];
+                    $tableEntries = $this->getTableEntries($table, $TSConfig);
+                    if (!empty($TSConfig['translateToMessage']) && !($tableEntries['disablePrependAtCopy'] ?? false)) {
                         $translateToMsg = $this->getLanguageService()->sL($TSConfig['translateToMessage']);
-                        $translateToMsg = @sprintf($translateToMsg, $langRec['title']);
+                        $translateToMsg = @sprintf($translateToMsg, $siteLanguage->getTitle());
                     }
 
                     foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_tcemain.php']['processTranslateToClass'] ?? [] as $className) {
                         $hookObj = GeneralUtility::makeInstance($className);
                         if (method_exists($hookObj, 'processTranslateTo_copyAction')) {
-                            $hookObj->processTranslateTo_copyAction($row[$fN], $langRec, $this, $fN);
+                            // @todo Deprecate passing an array and pass the full SiteLanguage object instead
+                            $hookObj->processTranslateTo_copyAction(
+                                $row[$fN],
+                                ['uid' => $siteLanguage->getLanguageId(), 'title' => $siteLanguage->getTitle()],
+                                $this,
+                                $fN
+                            );
                         }
                     }
                     if (!empty($translateToMsg)) {
@@ -4564,6 +4590,12 @@ class DataHandler implements LoggerAwareInterface
                     }
                 }
             }
+            if (($fCfg['config']['MM'] ?? false) && !empty($fCfg['config']['MM_oppositeUsage'])) {
+                // We are localizing the 'local' side of an MM relation. (eg. localizing a category).
+                // In this case, MM relations connected to the default lang record should not be copied,
+                // so we set an override here to not trigger mm handling of 'items' field for this.
+                $overrideValues[$fN] = 0;
+            }
         }
 
         if ($table !== 'pages') {
@@ -4571,10 +4603,6 @@ class DataHandler implements LoggerAwareInterface
             $previousUid = $this->getPreviousLocalizedRecordUid($table, $uid, $row['pid'], $language);
             // Execute the copy:
             $newId = $this->copyRecord($table, $uid, -$previousUid, true, $overrideValues, '', $language);
-            $autoVersionNewId = $this->getAutoVersionId($table, $newId);
-            if ($autoVersionNewId !== null) {
-                $this->triggerRemapAction($table, $newId, [$this, 'placeholderShadowing'], [$table, $autoVersionNewId], true);
-            }
         } else {
             // Create new page which needs to contain the same pid as the original page
             $overrideValues['pid'] = $row['pid'];
@@ -4583,6 +4611,19 @@ class DataHandler implements LoggerAwareInterface
             if (!empty($GLOBALS['TCA'][$table]['ctrl']['enablecolumns']['disabled'])) {
                 $hiddenFieldName = $GLOBALS['TCA'][$table]['ctrl']['enablecolumns']['disabled'];
                 $overrideValues[$hiddenFieldName] = $row[$hiddenFieldName] ?? $GLOBALS['TCA'][$table]['columns'][$hiddenFieldName]['config']['default'];
+                // Override by TCA "hideAtCopy" or pageTS "disableHideAtCopy"
+                // Only for visible pages to get the same behaviour as for copy
+                if (!$overrideValues[$hiddenFieldName]) {
+                    $TSConfig = BackendUtility::getPagesTSconfig($uid)['TCEMAIN.'] ?? [];
+                    $tableEntries = $this->getTableEntries($table, $TSConfig);
+                    if (
+                        ($GLOBALS['TCA'][$table]['ctrl']['hideAtCopy'] ?? false)
+                        && !$this->neverHideAtCopy
+                        && !($tableEntries['disableHideAtCopy'] ?? false)
+                    ) {
+                        $overrideValues[$hiddenFieldName] = 1;
+                    }
+                }
             }
             $temporaryId = StringUtility::getUniqueId('NEW');
             $copyTCE = $this->getLocalTCE();
@@ -4621,12 +4662,14 @@ class DataHandler implements LoggerAwareInterface
 
         // Backward-compatibility handling
         if (!is_array($command)) {
+            // @deprecated, will be removed in TYPO3 v12.0.
+            trigger_error('DataHandler command InlineLocalizeSynchronize needs to use an array as command input, which is available since TYPO3 v7.6. This fallback mechanism will be removed in TYPO3 v12.0.', E_USER_DEPRECATED);
             // <field>, (localize | synchronize | <uid>):
             $parts = GeneralUtility::trimExplode(',', $command);
             $command = [
                 'field' => $parts[0],
                 // The previous process expected $id to point to the localized record already
-                'language' => (int)$parentRecord[$GLOBALS['TCA'][$table]['ctrl']['languageField']]
+                'language' => (int)$parentRecord[$GLOBALS['TCA'][$table]['ctrl']['languageField']],
             ];
             if (!MathUtility::canBeInterpretedAsInteger($parts[1])) {
                 $command['action'] = $parts[1];
@@ -4642,9 +4685,7 @@ class DataHandler implements LoggerAwareInterface
             // based on $GLOBALS[BE_USER], which could differ from the $this->BE_USER->workspace value
             $parentRecordLocalization = BackendUtility::getRecordLocalization($table, $id, $command['language'], 'AND t3ver_oid=0');
             if (empty($parentRecordLocalization)) {
-                if ($this->enableLogging) {
-                    $this->log($table, $id, SystemLogGenericAction::UNDEFINED, 0, SystemLogErrorClassification::MESSAGE, 'Localization for parent record ' . $table . ':' . $id . '" cannot be fetched', -1, [], $this->eventPid($table, $id, $parentRecord['pid']));
-                }
+                $this->log($table, $id, SystemLogDatabaseAction::LOCALIZE, 0, SystemLogErrorClassification::MESSAGE, 'Localization for parent record {table}:{uid} cannot be fetched', -1, ['table' => $table, 'uid' => (int)$id], $this->eventPid($table, $id, $parentRecord['pid']));
                 return;
             }
             $parentRecord = $parentRecordLocalization[0];
@@ -4653,9 +4694,9 @@ class DataHandler implements LoggerAwareInterface
             BackendUtility::workspaceOL($table, $parentRecord);
         }
 
-        $field = $command['field'];
-        $language = $command['language'];
-        $action = $command['action'];
+        $field = $command['field'] ?? '';
+        $language = $command['language'] ?? 0;
+        $action = $command['action'] ?? '';
         $ids = $command['ids'] ?? [];
 
         if (!$field || !($action === 'localize' || $action === 'synchronize') && empty($ids) || !isset($GLOBALS['TCA'][$table]['columns'][$field]['config'])) {
@@ -4682,7 +4723,6 @@ class DataHandler implements LoggerAwareInterface
         $removeArray = [];
         $mmTable = $inlineSubType === 'mm' && isset($config['MM']) && $config['MM'] ? $config['MM'] : '';
         // Fetch children from original language parent:
-        /** @var RelationHandler $dbAnalysisOriginal */
         $dbAnalysisOriginal = $this->createRelationHandlerInstance();
         $dbAnalysisOriginal->start($transOrigRecord[$field], $foreignTable, $mmTable, $transOrigRecord['uid'], $table, $config);
         $elementsOriginal = [];
@@ -4691,7 +4731,6 @@ class DataHandler implements LoggerAwareInterface
         }
         unset($dbAnalysisOriginal);
         // Fetch children from current localized parent:
-        /** @var RelationHandler $dbAnalysisCurrent */
         $dbAnalysisCurrent = $this->createRelationHandlerInstance();
         $dbAnalysisCurrent->start($parentRecord[$field], $foreignTable, $mmTable, $id, $table, $config);
         // Perform synchronization: Possibly removal of already localized records:
@@ -4715,7 +4754,10 @@ class DataHandler implements LoggerAwareInterface
                     continue;
                 }
                 $item['id'] = $this->localize($item['table'], $item['id'], $language);
-                $item['id'] = $this->overlayAutoVersionId($item['table'], $item['id']);
+
+                if (is_int($item['id'])) {
+                    $item['id'] = $this->overlayAutoVersionId($item['table'], $item['id']);
+                }
                 $dbAnalysisCurrent->itemArray[] = $item;
             }
         } elseif (!empty($ids)) {
@@ -4728,7 +4770,9 @@ class DataHandler implements LoggerAwareInterface
                     continue;
                 }
                 $item['id'] = $this->localize($item['table'], $item['id'], $language);
-                $item['id'] = $this->overlayAutoVersionId($item['table'], $item['id']);
+                if (is_int($item['id'])) {
+                    $item['id'] = $this->overlayAutoVersionId($item['table'], $item['id']);
+                }
                 $dbAnalysisCurrent->itemArray[] = $item;
             }
         }
@@ -4737,8 +4781,7 @@ class DataHandler implements LoggerAwareInterface
         $this->registerDBList[$table][$id][$field] = $value;
         // Remove child records (if synchronization requested it):
         if (is_array($removeArray) && !empty($removeArray)) {
-            /** @var DataHandler $tce */
-            $tce = GeneralUtility::makeInstance(__CLASS__, $this->referenceIndexUpdater);
+            $tce = GeneralUtility::makeInstance(self::class, $this->referenceIndexUpdater);
             $tce->enableLogging = $this->enableLogging;
             $tce->start([], $removeArray, $this->BE_USER);
             $tce->process_cmdmap();
@@ -4778,7 +4821,7 @@ class DataHandler implements LoggerAwareInterface
 
     /*********************************************
      *
-     * Cmd: Deleting
+     * Cmd: delete
      *
      ********************************************/
     /**
@@ -4791,6 +4834,13 @@ class DataHandler implements LoggerAwareInterface
     public function deleteAction($table, $id)
     {
         $recordToDelete = BackendUtility::getRecord($table, $id);
+
+        if (is_array($recordToDelete) && isset($recordToDelete['t3ver_wsid']) && (int)$recordToDelete['t3ver_wsid'] !== 0) {
+            // When dealing with a workspace record, use discard.
+            $this->discard($table, null, $recordToDelete);
+            return;
+        }
+
         // Record asked to be deleted was found:
         if (is_array($recordToDelete)) {
             $recordWasDeleted = false;
@@ -4822,71 +4872,91 @@ class DataHandler implements LoggerAwareInterface
         if ($table === 'pages') {
             $this->deletePages($uid, $noRecordCheck, $forceHardDelete, $deleteRecordsOnPage);
         } else {
-            $this->deleteVersionsForRecord($table, $uid, $forceHardDelete);
+            $this->discardLocalizedWorkspaceVersionsOfRecord((string)$table, (int)$uid);
+            $this->discardWorkspaceVersionsOfRecord($table, $uid);
             $this->deleteRecord($table, $uid, $noRecordCheck, $forceHardDelete);
         }
     }
 
     /**
-     * Delete versions for element from any table
+     * When deleting a live element with sys_language_uid = 0, there may be translated records that
+     * have been created in workspaces only (t3ver_state=1). Those have to be discarded explicitly
+     * since the other 'delete' related code does not consider this case, otherwise the 'new' workspace
+     * translation would be dangling when the live record is gone.
+     */
+    protected function discardLocalizedWorkspaceVersionsOfRecord(string $table, int $uid): void
+    {
+        if (!BackendUtility::isTableLocalizable($table)
+            || !BackendUtility::isTableWorkspaceEnabled($table)
+            || !$this->BE_USER->recordEditAccessInternals($table, $uid)
+        ) {
+            return;
+        }
+        $liveRecord = BackendUtility::getRecord($table, $uid);
+        if ((int)($liveRecord['sys_language_uid'] ?? 0) !== 0 || (int)($liveRecord['t3ver_wsid'] ?? 0) !== 0) {
+            // Don't do anything if we're not deleting a live record in default language
+            return;
+        }
+        $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'];
+        $localizationParentFieldName = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'];
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
+        $queryBuilder->getRestrictions()->removeAll();
+        $queryBuilder = $queryBuilder->select('*')->from($table)
+            ->where(
+                // workspace elements
+                $queryBuilder->expr()->gt('t3ver_wsid', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)),
+                // with sys_language_uid > 0
+                $queryBuilder->expr()->gt($languageField, $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)),
+                // in state 'new'
+                $queryBuilder->expr()->eq('t3ver_state', $queryBuilder->createNamedParameter(VersionState::NEW_PLACEHOLDER, Connection::PARAM_INT)),
+                // with "l10n_parent" set to uid of live record
+                $queryBuilder->expr()->eq($localizationParentFieldName, $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT))
+            );
+        $result = $queryBuilder->executeQuery();
+        while ($row = $result->fetchAssociative()) {
+            // BE user must be put into this workspace temporarily so stuff like refindex updating
+            // is properly registered for this workspace when discarding records in there.
+            $currentUserWorkspace = $this->BE_USER->workspace;
+            $this->BE_USER->workspace = (int)$row['t3ver_wsid'];
+            $this->discard($table, null, $row);
+            // Switch user back to original workspace
+            $this->BE_USER->workspace = $currentUserWorkspace;
+        }
+    }
+
+    /**
+     * Discard workspace overlays of a live record: When a live row
+     * is deleted, all existing workspace overlays are discarded.
      *
      * @param string $table Table name
      * @param int $uid Record UID
-     * @param bool $forceHardDelete If TRUE, the "deleted" flag is ignored if applicable for record and the record is deleted COMPLETELY!
      * @internal should only be used from within DataHandler
      */
-    public function deleteVersionsForRecord($table, $uid, $forceHardDelete)
+    protected function discardWorkspaceVersionsOfRecord($table, $uid): void
     {
-        $versions = BackendUtility::selectVersionsOfRecord($table, $uid, 'uid,pid,t3ver_wsid,t3ver_state', $this->BE_USER->workspace ?: null);
-        if (is_array($versions)) {
-            foreach ($versions as $verRec) {
-                if (!$verRec['_CURRENT_VERSION']) {
-                    $currentUserWorkspace = null;
-                    if ((int)$verRec['t3ver_wsid'] !== (int)$this->BE_USER->workspace) {
-                        // If deleting records from 'foreign' / 'other' workspaces, the be user must be put into
-                        // this workspace temporarily so stuff like refindex updating is registered for this workspace
-                        // when deleting records in there.
-                        $currentUserWorkspace = $this->BE_USER->workspace;
-                        $this->BE_USER->workspace = (int)$verRec['t3ver_wsid'];
-                    }
-                    if ($table === 'pages') {
-                        $this->deletePages($verRec['uid'], true, $forceHardDelete);
-                    } else {
-                        $this->deleteRecord($table, $verRec['uid'], true, $forceHardDelete);
-                    }
-                    if ($currentUserWorkspace !== null) {
-                        // Switch back workspace
-                        $this->BE_USER->workspace = $currentUserWorkspace;
-                    }
-                    // Delete move-placeholder
-                    $versionState = VersionState::cast($verRec['t3ver_state']);
-                    if ($versionState->equals(VersionState::MOVE_POINTER)) {
-                        $versionMovePlaceholder = BackendUtility::getMovePlaceholder($table, $uid, 'uid', $verRec['t3ver_wsid']);
-                        if (!empty($versionMovePlaceholder)) {
-                            $this->deleteEl($table, $versionMovePlaceholder['uid'], true, $forceHardDelete);
-                        }
-                    }
-                }
+        $versions = BackendUtility::selectVersionsOfRecord($table, $uid, '*', null);
+        if ($versions === null) {
+            // Null is returned by selectVersionsOfRecord() when table is not workspace aware.
+            return;
+        }
+        foreach ($versions as $record) {
+            if ($record['_CURRENT_VERSION'] ?? false) {
+                // The live record is included in the result from selectVersionsOfRecord()
+                // and marked as '_CURRENT_VERSION'. Skip this one.
+                continue;
             }
+            // BE user must be put into this workspace temporarily so stuff like refindex updating
+            // is properly registered for this workspace when discarding records in there.
+            $currentUserWorkspace = $this->BE_USER->workspace;
+            $this->BE_USER->workspace = (int)$record['t3ver_wsid'];
+            $this->discard($table, null, $record);
+            // Switch user back to original workspace
+            $this->BE_USER->workspace = $currentUserWorkspace;
         }
     }
 
     /**
-     * Undelete a single record
-     *
-     * @param string $table Table name
-     * @param int $uid Record UID
-     * @internal should only be used from within DataHandler
-     */
-    public function undeleteRecord($table, $uid)
-    {
-        if ($this->isRecordUndeletable($table, $uid)) {
-            $this->deleteRecord($table, $uid, true, false, true);
-        }
-    }
-
-    /**
-     * Deleting/Undeleting a record
+     * Deleting a record
      * This function may not be used to delete pages-records unless the underlying records are already deleted
      * Deletes a record regardless of versioning state (live or offline, doesn't matter, the uid decides)
      * If both $noRecordCheck and $forceHardDelete are set it could even delete a "deleted"-flagged record!
@@ -4895,24 +4965,22 @@ class DataHandler implements LoggerAwareInterface
      * @param int $uid Record UID
      * @param bool $noRecordCheck Flag: If $noRecordCheck is set, then the function does not check permission to delete record
      * @param bool $forceHardDelete If TRUE, the "deleted" flag is ignored if applicable for record and the record is deleted COMPLETELY!
-     * @param bool $undeleteRecord If TRUE, the "deleted" flag is set to 0 again and thus, the item is undeleted.
      * @internal should only be used from within DataHandler
      */
-    public function deleteRecord($table, $uid, $noRecordCheck = false, $forceHardDelete = false, $undeleteRecord = false)
+    public function deleteRecord($table, $uid, $noRecordCheck = false, $forceHardDelete = false)
     {
         $currentUserWorkspace = (int)$this->BE_USER->workspace;
         $uid = (int)$uid;
         if (!$GLOBALS['TCA'][$table] || !$uid) {
-            $this->log($table, $uid, SystemLogDatabaseAction::DELETE, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to delete record without delete-permissions. [' . $this->BE_USER->errorMsg . ']');
+            $this->log($table, $uid, SystemLogDatabaseAction::DELETE, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to delete record without delete-permissions. [{reason}]', -1, ['reason' => $this->BE_USER->errorMsg]);
             return;
         }
         // Skip processing already deleted records
-        if (!$forceHardDelete && !$undeleteRecord && $this->hasDeletedRecord($table, $uid)) {
+        if (!$forceHardDelete && $this->hasDeletedRecord($table, $uid)) {
             return;
         }
 
         // Checking if there is anything else disallowing deleting the record by checking if editing is allowed
-        $deletedRecord = $forceHardDelete || $undeleteRecord;
         $fullLanguageAccessCheck = true;
         if ($table === 'pages') {
             // If this is a page translation, the full language access check should not be done
@@ -4921,7 +4989,7 @@ class DataHandler implements LoggerAwareInterface
                 $fullLanguageAccessCheck = false;
             }
         }
-        $hasEditAccess = $this->BE_USER->recordEditAccessInternals($table, $uid, false, $deletedRecord, $fullLanguageAccessCheck);
+        $hasEditAccess = $this->BE_USER->recordEditAccessInternals($table, $uid, false, $forceHardDelete, $fullLanguageAccessCheck);
         if (!$hasEditAccess) {
             $this->log($table, $uid, SystemLogDatabaseAction::DELETE, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to delete record without delete-permissions');
             return;
@@ -4938,26 +5006,37 @@ class DataHandler implements LoggerAwareInterface
             return;
         }
 
+        $recordToDelete = [];
+        $recordWorkspaceId = 0;
+        if (BackendUtility::isTableWorkspaceEnabled($table)) {
+            $recordToDelete = BackendUtility::getRecord($table, $uid);
+            $recordWorkspaceId = (int)($recordToDelete['t3ver_wsid'] ?? 0);
+        }
+
         // Clear cache before deleting the record, else the correct page cannot be identified by clear_cache
         [$parentUid] = BackendUtility::getTSCpid($table, $uid, '');
         $this->registerRecordIdForPageCacheClearing($table, $uid, $parentUid);
-        $deleteField = $GLOBALS['TCA'][$table]['ctrl']['delete'];
+        $deleteField = $GLOBALS['TCA'][$table]['ctrl']['delete'] ?? false;
         $databaseErrorMessage = '';
-        if ($deleteField && !$forceHardDelete) {
+        if ($recordWorkspaceId > 0) {
+            // If this is a workspace record, use discard
+            $this->BE_USER->workspace = $recordWorkspaceId;
+            $this->discard($table, null, $recordToDelete);
+            // Switch user back to original workspace
+            $this->BE_USER->workspace = $currentUserWorkspace;
+        } elseif ($deleteField && !$forceHardDelete) {
             $updateFields = [
-                $deleteField => $undeleteRecord ? 0 : 1
+                $deleteField => 1,
             ];
-            if ($GLOBALS['TCA'][$table]['ctrl']['tstamp']) {
+            if ($GLOBALS['TCA'][$table]['ctrl']['tstamp'] ?? false) {
                 $updateFields[$GLOBALS['TCA'][$table]['ctrl']['tstamp']] = $GLOBALS['EXEC_TIME'];
             }
-            // before (un-)deleting this record, check for child records or references
-            $this->deleteRecord_procFields($table, $uid, $undeleteRecord);
+            // before deleting this record, check for child records or references
+            $this->deleteRecord_procFields($table, $uid);
             try {
-                // Delete all l10n records as well, impossible during undelete because it might bring too many records back to life
-                if (!$undeleteRecord) {
-                    $this->deletedRecords[$table][] = (int)$uid;
-                    $this->deleteL10nOverlayRecords($table, $uid);
-                }
+                // Delete all l10n records as well
+                $this->deletedRecords[$table][] = (int)$uid;
+                $this->deleteL10nOverlayRecords($table, $uid);
                 GeneralUtility::makeInstance(ConnectionPool::class)
                     ->getConnectionForTable($table)
                     ->update($table, $updateFields, ['uid' => (int)$uid]);
@@ -4975,12 +5054,12 @@ class DataHandler implements LoggerAwareInterface
             }
         }
         if ($this->enableLogging) {
-            $state = $undeleteRecord ? SystemLogDatabaseAction::INSERT : SystemLogDatabaseAction::DELETE;
+            $state = SystemLogDatabaseAction::DELETE;
             if ($databaseErrorMessage === '') {
                 if ($forceHardDelete) {
                     $message = 'Record \'%s\' (%s) was deleted unrecoverable from page \'%s\' (%s)';
                 } else {
-                    $message = $state === 1 ? 'Record \'%s\' (%s) was restored on page \'%s\' (%s)' : 'Record \'%s\' (%s) was deleted from page \'%s\' (%s)';
+                    $message = 'Record \'%s\' (%s) was deleted from page \'%s\' (%s)';
                 }
                 $propArr = $this->getRecordProperties($table, $uid);
                 $pagePropArr = $this->getRecordProperties('pages', $propArr['pid']);
@@ -4989,23 +5068,19 @@ class DataHandler implements LoggerAwareInterface
                     $propArr['header'],
                     $table . ':' . $uid,
                     $pagePropArr['header'],
-                    $propArr['pid']
+                    $propArr['pid'],
                 ], $propArr['event_pid']);
             } else {
-                $this->log($table, $uid, $state, 0, SystemLogErrorClassification::TODAYS_SPECIAL, $databaseErrorMessage);
+                $this->log($table, $uid, $state, 0, SystemLogErrorClassification::SYSTEM_ERROR, $databaseErrorMessage);
             }
         }
 
         // Add history entry
-        if ($undeleteRecord) {
-            $this->getRecordHistoryStore()->undeleteRecord($table, $uid, $this->correlationId);
-        } else {
-            $this->getRecordHistoryStore()->deleteRecord($table, $uid, $this->correlationId);
-        }
+        $this->getRecordHistoryStore()->deleteRecord($table, $uid, $this->correlationId);
 
         // Update reference index with table/uid on left side (recuid)
         $this->updateRefIndex($table, $uid);
-        // Update reference index with table/uid on right side (ref_uid). Important if children of a relation are deleted / undeleted.
+        // Update reference index with table/uid on right side (ref_uid). Important if children of a relation are deleted.
         $this->referenceIndexUpdater->registerUpdateForReferencesToItem($table, $uid, $currentUserWorkspace);
     }
 
@@ -5022,9 +5097,7 @@ class DataHandler implements LoggerAwareInterface
     {
         $uid = (int)$uid;
         if ($uid === 0) {
-            if ($this->enableLogging) {
-                $this->log('pages', $uid, SystemLogGenericAction::UNDEFINED, 0, SystemLogErrorClassification::SYSTEM_ERROR, 'Deleting all pages starting from the root-page is disabled.', -1, [], 0);
-            }
+            $this->log('pages', $uid, SystemLogDatabaseAction::DELETE, 0, SystemLogErrorClassification::SYSTEM_ERROR, 'Deleting all pages starting from the root-page is disabled.', -1, [], 0);
             return;
         }
         // Getting list of pages to delete:
@@ -5044,12 +5117,12 @@ class DataHandler implements LoggerAwareInterface
             $this->log(
                 'pages',
                 $uid,
-                SystemLogGenericAction::UNDEFINED,
+                SystemLogDatabaseAction::DELETE,
                 0,
                 SystemLogErrorClassification::SYSTEM_ERROR,
                 $res,
                 -1,
-                [$res]
+                [$res],
             );
         }
     }
@@ -5100,18 +5173,23 @@ class DataHandler implements LoggerAwareInterface
                 $this->addDeleteRestriction($queryBuilder->getRestrictions()->removeAll());
                 $queryBuilder
                     ->select('uid')
-                    ->from($table);
+                    ->from($table)
+                    // order by uid is needed here to process possible live records first - overlays always
+                    // have a higher uid. Otherwise dbms like postgres may return rows in arbitrary order,
+                    // leading to hard to debug issues. This is especially relevant for the
+                    // discardWorkspaceVersionsOfRecord() call below.
+                    ->addOrderBy('uid');
 
                 if ($isPageTranslation) {
                     // Only delete records in the specified language
                     $queryBuilder->where(
                         $queryBuilder->expr()->eq(
                             'pid',
-                            $queryBuilder->createNamedParameter($pageIdInDefaultLanguage, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($pageIdInDefaultLanguage, Connection::PARAM_INT)
                         ),
                         $queryBuilder->expr()->eq(
                             $GLOBALS['TCA'][$table]['ctrl']['languageField'],
-                            $queryBuilder->createNamedParameter($pageLanguageId, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($pageLanguageId, Connection::PARAM_INT)
                         )
                     );
                 } else {
@@ -5119,7 +5197,7 @@ class DataHandler implements LoggerAwareInterface
                     $queryBuilder->where(
                         $queryBuilder->expr()->eq(
                             'pid',
-                            $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                         )
                     );
                 }
@@ -5130,72 +5208,24 @@ class DataHandler implements LoggerAwareInterface
                     $queryBuilder->andWhere(
                         $queryBuilder->expr()->eq(
                             't3ver_wsid',
-                            $queryBuilder->createNamedParameter($currentUserWorkspace, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($currentUserWorkspace, Connection::PARAM_INT)
                         )
                     );
                 }
 
-                $statement = $queryBuilder->execute();
+                $statement = $queryBuilder->executeQuery();
 
-                while ($row = $statement->fetch()) {
-                    // Handle a detail related to workspace placeholder records, delete any
-                    // further workspace overlays for the record in question, then delete the record.
-                    $this->copyMovedRecordToNewLocation($table, $row['uid']);
-                    $this->deleteVersionsForRecord($table, $row['uid'], $forceHardDelete);
+                while ($row = $statement->fetchAssociative()) {
+                    // Delete any further workspace overlays of the record in question, then delete the record.
+                    $this->discardWorkspaceVersionsOfRecord($table, $row['uid']);
                     $this->deleteRecord($table, $row['uid'], true, $forceHardDelete);
                 }
             }
         }
 
-        // Handle a detail related to workspace placeholder records, delete any
-        // further workspace overlays for the page in question, then delete the page.
-        $this->copyMovedRecordToNewLocation('pages', $uid);
-        $this->deleteVersionsForRecord('pages', $uid, $forceHardDelete);
+        // Delete any further workspace overlays of the record in question, then delete the record.
+        $this->discardWorkspaceVersionsOfRecord('pages', $uid);
         $this->deleteRecord('pages', $uid, true, $forceHardDelete);
-    }
-
-    /**
-     * Copies the move placeholder of a record to its new location (pid).
-     * This will create a "new" placeholder at the new location and
-     * a version for this new placeholder. The original move placeholder
-     * is then deleted because it is not needed anymore.
-     *
-     * This method is used to assure that moved records are not deleted
-     * when the origin page is deleted.
-     *
-     * @param string $table Record table
-     * @param int $uid Record uid
-     */
-    protected function copyMovedRecordToNewLocation($table, $uid)
-    {
-        if ($this->BE_USER->workspace > 0) {
-            $originalRecord = BackendUtility::getRecord($table, $uid);
-            $movePlaceholder = BackendUtility::getMovePlaceholder($table, $uid);
-            // Check whether target page to copied to is different to current page
-            // Cloning on the same page is superfluous and does not help at all
-            if (!empty($originalRecord) && !empty($movePlaceholder) && (int)$originalRecord['pid'] !== (int)$movePlaceholder['pid']) {
-                // If move placeholder exists, copy to new location
-                // This will create a New placeholder on the new location
-                // and a version for this new placeholder
-                $command = [
-                    $table => [
-                        $uid => [
-                            'copy' => '-' . $movePlaceholder['uid']
-                        ]
-                    ]
-                ];
-                /** @var DataHandler $dataHandler */
-                $dataHandler = GeneralUtility::makeInstance(__CLASS__, $this->referenceIndexUpdater);
-                $dataHandler->enableLogging = $this->enableLogging;
-                $dataHandler->neverHideAtCopy = true;
-                $dataHandler->start([], $command, $this->BE_USER);
-                $dataHandler->process_cmdmap();
-                unset($dataHandler);
-
-                // Delete move placeholder
-                $this->deleteRecord($table, $movePlaceholder['uid'], true, true);
-            }
-        }
     }
 
     /**
@@ -5226,22 +5256,11 @@ class DataHandler implements LoggerAwareInterface
 
         $pageIdsInBranch = $this->doesBranchExist('', $uid, Permission::PAGE_DELETE, true);
 
-        if ($this->deleteTree) {
-            if ($pageIdsInBranch === -1) {
-                return 'Attempt to delete pages in branch without permissions';
-            }
-
-            $pagesInBranch = GeneralUtility::intExplode(',', $pageIdsInBranch . $uid, true);
-        } else {
-            if ($pageIdsInBranch === -1) {
-                return 'Attempt to delete page without permissions';
-            }
-            if ($pageIdsInBranch !== '') {
-                return 'Attempt to delete page which has subpages';
-            }
-
-            $pagesInBranch = [$uid];
+        if ($pageIdsInBranch === -1) {
+            return 'Attempt to delete pages in branch without permissions';
         }
+
+        $pagesInBranch = GeneralUtility::intExplode(',', $pageIdsInBranch . $uid, true);
 
         if ($disallowedTables = $this->checkForRecordsFromDisallowedTables($pagesInBranch)) {
             return 'Attempt to delete records from disallowed tables (' . implode(', ', $disallowedTables) . ')';
@@ -5279,43 +5298,15 @@ class DataHandler implements LoggerAwareInterface
     }
 
     /**
-     * Determines whether a record can be undeleted.
-     *
-     * @param string $table Table name of the record
-     * @param int $uid uid of the record
-     * @return bool Whether the record can be undeleted
-     * @internal should only be used from within DataHandler
-     */
-    public function isRecordUndeletable($table, $uid)
-    {
-        $result = false;
-        $record = BackendUtility::getRecord($table, $uid, 'pid', '', false);
-        if ($record['pid']) {
-            $page = BackendUtility::getRecord('pages', $record['pid'], 'deleted, title, uid', '', false);
-            // The page containing the record is not deleted, thus the record can be undeleted:
-            if (!$page['deleted']) {
-                $result = true;
-            } else {
-                $this->log($table, $uid, SystemLogDatabaseAction::DELETE, '', SystemLogErrorClassification::USER_ERROR, 'Record cannot be undeleted since the page containing it is deleted! Undelete page "' . $page['title'] . ' (UID: ' . $page['uid'] . ')" first');
-            }
-        } else {
-            // The page containing the record is on rootlevel, so there is no parent record to check, and the record can be undeleted:
-            $result = true;
-        }
-        return $result;
-    }
-
-    /**
      * Before a record is deleted, check if it has references such as inline type or MM references.
      * If so, set these child records also to be deleted.
      *
      * @param string $table Record Table
-     * @param string $uid Record UID
-     * @param bool $undeleteRecord If a record should be undeleted (e.g. from history/undo)
+     * @param int $uid Record UID
      * @see deleteRecord()
      * @internal should only be used from within DataHandler
      */
-    public function deleteRecord_procFields($table, $uid, $undeleteRecord = false)
+    public function deleteRecord_procFields($table, $uid)
     {
         $conf = $GLOBALS['TCA'][$table]['columns'];
         $row = BackendUtility::getRecord($table, $uid, '*', '', false);
@@ -5323,7 +5314,7 @@ class DataHandler implements LoggerAwareInterface
             return;
         }
         foreach ($row as $field => $value) {
-            $this->deleteRecord_procBasedOnFieldType($table, $uid, $field, $value, $conf[$field]['config'], $undeleteRecord);
+            $this->deleteRecord_procBasedOnFieldType($table, $uid, $value, $conf[$field]['config'] ?? []);
         }
     }
 
@@ -5332,22 +5323,22 @@ class DataHandler implements LoggerAwareInterface
      * inline type, MM records, etc.
      *
      * @param string $table Record Table
-     * @param string $uid Record UID
-     * @param string $field Record field
+     * @param int $uid Record UID
      * @param string $value Record field value
      * @param array $conf TCA configuration of current field
-     * @param bool $undeleteRecord If a record should be undeleted (e.g. from history/undo)
      * @see deleteRecord()
      * @internal should only be used from within DataHandler
      */
-    public function deleteRecord_procBasedOnFieldType($table, $uid, $field, $value, $conf, $undeleteRecord = false)
+    public function deleteRecord_procBasedOnFieldType($table, $uid, $value, $conf): void
     {
+        if (!isset($conf['type'])) {
+            return;
+        }
         if ($conf['type'] === 'inline') {
             $foreign_table = $conf['foreign_table'];
             if ($foreign_table) {
                 $inlineType = $this->getInlineFieldType($conf);
                 if ($inlineType === 'list' || $inlineType === 'field') {
-                    /** @var RelationHandler $dbAnalysis */
                     $dbAnalysis = $this->createRelationHandlerInstance();
                     $dbAnalysis->start($value, $conf['foreign_table'], '', $uid, $table, $conf);
                     $dbAnalysis->undeleteRecord = true;
@@ -5360,12 +5351,8 @@ class DataHandler implements LoggerAwareInterface
 
                     // Walk through the items and remove them
                     foreach ($dbAnalysis->itemArray as $v) {
-                        if (!$undeleteRecord) {
-                            if ($enableCascadingDelete) {
-                                $this->deleteAction($v['table'], $v['id']);
-                            }
-                        } else {
-                            $this->undeleteRecord($v['table'], $v['id']);
+                        if ($enableCascadingDelete) {
+                            $this->deleteAction($v['table'], $v['id']);
                         }
                     }
                 }
@@ -5373,7 +5360,7 @@ class DataHandler implements LoggerAwareInterface
         } elseif ($this->isReferenceField($conf)) {
             $allowedTables = $conf['type'] === 'group' ? $conf['allowed'] : $conf['foreign_table'];
             $dbAnalysis = $this->createRelationHandlerInstance();
-            $dbAnalysis->start($value, $allowedTables, $conf['MM'], $uid, $table, $conf);
+            $dbAnalysis->start($value, $allowedTables, $conf['MM'] ?? '', $uid, $table, $conf);
             foreach ($dbAnalysis->itemArray as $v) {
                 $this->updateRefIndex($v['table'], $v['id']);
             }
@@ -5384,7 +5371,7 @@ class DataHandler implements LoggerAwareInterface
      * Find l10n-overlay records and perform the requested delete action for these records.
      *
      * @param string $table Record Table
-     * @param string $uid Record UID
+     * @param int $uid Record UID
      * @internal should only be used from within DataHandler
      */
     public function deleteL10nOverlayRecords($table, $uid)
@@ -5405,12 +5392,12 @@ class DataHandler implements LoggerAwareInterface
             ->where(
                 $queryBuilder->expr()->eq(
                     $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
-                    $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                 )
             );
 
-        $result = $queryBuilder->execute();
-        while ($record = $result->fetch()) {
+        $result = $queryBuilder->executeQuery();
+        while ($record = $result->fetchAssociative()) {
             // Ignore workspace delete placeholders. Those records have been marked for
             // deletion before - deleting them again in a workspace would revert that state.
             if ((int)$this->BE_USER->workspace > 0 && BackendUtility::isTableWorkspaceEnabled($table)) {
@@ -5419,7 +5406,168 @@ class DataHandler implements LoggerAwareInterface
                     continue;
                 }
             }
-            $this->deleteAction($table, (int)$record['t3ver_oid'] > 0 ? (int)$record['t3ver_oid'] : (int)$record['uid']);
+            $this->deleteAction($table, (int)($record['t3ver_oid'] ?? 0) > 0 ? (int)$record['t3ver_oid'] : (int)$record['uid']);
+        }
+    }
+
+    /*********************************************
+     *
+     * Cmd: undelete / restore
+     *
+     ********************************************/
+
+    /**
+     * Restore live records by setting soft-delete flag to 0.
+     *
+     * Usually only used by ext:recycler.
+     * Connected relations (eg. inline) are restored, too.
+     * Additional existing localizations are not restored.
+     *
+     * @param string $table Record table name
+     * @param int $uid Record uid
+     */
+    protected function undeleteRecord(string $table, int $uid): void
+    {
+        $record = BackendUtility::getRecord($table, $uid, '*', '', false);
+        $deleteField = (string)($GLOBALS['TCA'][$table]['ctrl']['delete'] ?? '');
+        $timestampField = (string)($GLOBALS['TCA'][$table]['ctrl']['tstamp'] ?? '');
+
+        if ($record === null
+            || $deleteField === ''
+            || !isset($record[$deleteField])
+            || (bool)$record[$deleteField] === false
+            || ($timestampField !== '' && !isset($record[$timestampField]))
+            || (int)$this->BE_USER->workspace > 0
+            || (BackendUtility::isTableWorkspaceEnabled($table) && (int)($record['t3ver_wsid'] ?? 0) > 0)
+        ) {
+            // Return early and silently, if:
+            // * Record not found
+            // * Table is not soft-delete aware
+            // * Record does not have deleted field - db analyzer not up-to-date?
+            // * Record is not deleted - may eventually happen via recursion with self referencing records?
+            // * Table is tstamp aware, but field does not exist - db analyzer not up-to-date?
+            // * User is in a workspace - does not make sense
+            // * Record is in a workspace - workspace records are not soft-delete aware
+            return;
+        }
+
+        $recordPid = (int)($record['pid'] ?? 0);
+        if ($recordPid > 0) {
+            // Record is not on root level. Parent page record must exist and must not be deleted itself.
+            $page = BackendUtility::getRecord('pages', $recordPid, 'deleted', '', false);
+            if ($page === null || !isset($page['deleted']) || (bool)$page['deleted'] === true) {
+                $this->log(
+                    $table,
+                    $uid,
+                    SystemLogDatabaseAction::DELETE,
+                    0,
+                    SystemLogErrorClassification::USER_ERROR,
+                    sprintf('Record "%s:%s" can\'t be restored: The page:%s containing it does not exist or is soft-deleted.', $table, $uid, $recordPid),
+                    0,
+                    [],
+                    $recordPid
+                );
+                return;
+            }
+        }
+
+        // @todo: When restoring a not-default language record, it should be verified the default language
+        // @todo: record is *not* set to deleted. Maybe even verify a possible l10n_source chain is not deleted?
+
+        if (!$this->BE_USER->recordEditAccessInternals($table, $record, false, true)) {
+            // User misses access permissions to record
+            $this->log(
+                $table,
+                $uid,
+                SystemLogDatabaseAction::DELETE,
+                0,
+                SystemLogErrorClassification::USER_ERROR,
+                sprintf('Record "%s:%s" can\'t be restored: Insufficient user permissions.', $table, $uid),
+                0,
+                [],
+                $recordPid
+            );
+            return;
+        }
+
+        // Restore referenced child records
+        $this->undeleteRecordRelations($table, $uid, $record);
+
+        // Restore record
+        $updateFields[$deleteField] = 0;
+        if ($timestampField !== '') {
+            $updateFields[$timestampField] = $GLOBALS['EXEC_TIME'];
+        }
+        GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($table)
+            ->update(
+                $table,
+                $updateFields,
+                ['uid' => $uid]
+            );
+
+        if ($this->enableLogging) {
+            $this->log(
+                $table,
+                $uid,
+                SystemLogDatabaseAction::INSERT,
+                0,
+                SystemLogErrorClassification::MESSAGE,
+                sprintf('Record "%s:%s" was restored on page:%s', $table, $uid, $recordPid),
+                0,
+                [],
+                $recordPid
+            );
+        }
+
+        // Register cache clearing of page, or parent page if a page is restored.
+        $this->registerRecordIdForPageCacheClearing($table, $uid, $recordPid);
+        // Add history entry
+        $this->getRecordHistoryStore()->undeleteRecord($table, $uid, $this->correlationId);
+        // Update reference index with table/uid on left side (recuid)
+        $this->updateRefIndex($table, $uid);
+        // Update reference index with table/uid on right side (ref_uid). Important if children of a relation were restored.
+        $this->referenceIndexUpdater->registerUpdateForReferencesToItem($table, $uid, 0);
+    }
+
+    /**
+     * Check if a to-restore record has inline references and restore them.
+     *
+     * @param string $table Record table name
+     * @param int $uid Record uid
+     * @param array $record Record row
+     * @todo: Add functional test undelete coverage to verify details, some details seem to be missing.
+     */
+    protected function undeleteRecordRelations(string $table, int $uid, array $record): void
+    {
+        foreach ($record as $fieldName => $value) {
+            $fieldConfig = $GLOBALS['TCA'][$table]['columns'][$fieldName]['config'] ?? [];
+            $fieldType = (string)($fieldConfig['type'] ?? '');
+            if (empty($fieldConfig) || !is_array($fieldConfig) || $fieldType === '') {
+                continue;
+            }
+            $foreignTable = (string)($fieldConfig['foreign_table'] ?? '');
+            if ($fieldType === 'inline') {
+                // @todo: Inline MM not handled here, and what about group / select?
+                if ($foreignTable === ''
+                    || !in_array($this->getInlineFieldType($fieldConfig), ['list', 'field'], true)
+                ) {
+                    continue;
+                }
+                $relationHandler = $this->createRelationHandlerInstance();
+                $relationHandler->start($value, $foreignTable, '', $uid, $table, $fieldConfig);
+                $relationHandler->undeleteRecord = true;
+                foreach ($relationHandler->itemArray as $reference) {
+                    $this->undeleteRecord($reference['table'], (int)$reference['id']);
+                }
+            } elseif ($this->isReferenceField($fieldConfig)) {
+                $allowedTables = $fieldType === 'group' ? ($fieldConfig['allowed'] ?? '') : $foreignTable;
+                $relationHandler = $this->createRelationHandlerInstance();
+                $relationHandler->start($value, $allowedTables, $fieldConfig['MM'] ?? '', $uid, $table, $fieldConfig);
+                foreach ($relationHandler->itemArray as $reference) {
+                    // @todo: Unsure if this is ok / enough. Needs coverage.
+                    $this->updateRefIndex($reference['table'], $reference['id']);
+                }
+            }
         }
     }
 
@@ -5440,8 +5588,9 @@ class DataHandler implements LoggerAwareInterface
      * @param string $table Database table name
      * @param int|null $uid Uid of live or versioned record to be discarded, or null if $record is given
      * @param array|null $record Record row that should be discarded. Used instead of $uid within recursion.
+     * @internal should only be used from within DataHandler
      */
-    public function discard(string $table, ?int $uid, array $record = null): void
+    public function discard(string $table, ?int $uid, ?array $record = null): void
     {
         if ($uid === null && $record === null) {
             throw new \RuntimeException('Either record $uid or $record row must be given', 1600373491);
@@ -5449,7 +5598,7 @@ class DataHandler implements LoggerAwareInterface
 
         // Fetch record we are dealing with if not given
         if ($record === null) {
-            $record = BackendUtility::getRecord($table, $uid);
+            $record = BackendUtility::getRecord($table, (int)$uid);
         }
         if (!is_array($record)) {
             return;
@@ -5474,78 +5623,45 @@ class DataHandler implements LoggerAwareInterface
             return;
         }
 
-        // Gather versioned, live and placeholder record if there are any
-        $liveRecord = null;
-        $versionRecord = null;
-        $placeholderRecord = null;
+        // Gather versioned record
         if ((int)$record['t3ver_wsid'] === 0) {
-            $liveRecord = $record;
             $record = BackendUtility::getWorkspaceVersionOfRecord($userWorkspace, $table, $uid);
         }
         if (!is_array($record)) {
             return;
         }
-        $recordState = VersionState::cast($record['t3ver_state']);
-        if ($recordState->equals(VersionState::NEW_PLACEHOLDER)) {
-            $placeholderRecord = $record;
-            $versionRecord = BackendUtility::getWorkspaceVersionOfRecord($userWorkspace, $table, $uid);
-            if (!is_array($versionRecord)) {
-                return;
-            }
-        } elseif ($recordState->equals(VersionState::NEW_PLACEHOLDER_VERSION)) {
-            $versionRecord = $record;
-            $placeholderRecord = BackendUtility::getLiveVersionOfRecord($table, $uid);
-            if (!is_array($placeholderRecord)) {
-                return;
-            }
-        } elseif ($recordState->equals(VersionState::MOVE_POINTER)) {
-            $versionRecord = $record;
-            $liveRecord = $liveRecord ?: BackendUtility::getLiveVersionOfRecord($table, $uid);
-            if (!is_array($liveRecord)) {
-                return;
-            }
-            $placeholderRecord = BackendUtility::getMovePlaceholder($table, $liveRecord['uid']);
-            if (!is_array($placeholderRecord)) {
-                return;
-            }
-        } else {
-            $versionRecord = $record;
-            $liveRecord = $liveRecord ?: BackendUtility::getLiveVersionOfRecord($table, $uid);
-            if (!is_array($liveRecord)) {
-                return;
-            }
-        }
-        // Do not use $record, $recordState and $uid below anymore, rely on $versionRecord, $liveRecord and $placeholderRecord
+        $versionRecord = $record;
 
         // User access checks
         if ($userWorkspace !== (int)$versionRecord['t3ver_wsid']) {
-            $this->newlog('Attempt to discard workspace record ' . $table . ':' . $versionRecord['uid'] . ' failed: Different workspace', SystemLogErrorClassification::USER_ERROR);
+            $this->log($table, $versionRecord['uid'], SystemLogDatabaseAction::DISCARD, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to discard workspace record {table}:{uid} failed: Different workspace', -1, ['table' => $table, 'uid' => (int)$versionRecord['uid']]);
             return;
         }
-        if ($errorCode = $this->BE_USER->workspaceCannotEditOfflineVersion($table, $versionRecord['uid'])) {
-            $this->newlog('Attempt to discard workspace record ' . $table . ':' . $versionRecord['uid'] . ' failed: ' . $errorCode, SystemLogErrorClassification::USER_ERROR);
+        if ($errorCode = $this->workspaceCannotEditOfflineVersion($table, $versionRecord)) {
+            $this->log($table, $versionRecord['uid'], SystemLogDatabaseAction::DISCARD, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to discard workspace record {table}:{uid} failed: {reason}', -1, ['table' => $table, 'uid' => (int)$versionRecord['uid'], 'reason' => $errorCode]);
             return;
         }
         if (!$this->checkRecordUpdateAccess($table, $versionRecord['uid'])) {
-            $this->newlog('Attempt to discard workspace record ' . $table . ':' . $versionRecord['uid'] . ' failed: User has no edit access', SystemLogErrorClassification::USER_ERROR);
+            $this->log($table, $versionRecord['uid'], SystemLogDatabaseAction::DISCARD, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to discard workspace record {table}:{uid} failed: User has no edit access', -1, ['table' => $table, 'uid' => (int)$versionRecord['uid']]);
             return;
         }
         $fullLanguageAccessCheck = !($table === 'pages' && (int)$versionRecord[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']] !== 0);
         if (!$this->BE_USER->recordEditAccessInternals($table, $versionRecord, false, true, $fullLanguageAccessCheck)) {
-            $this->newlog('Attempt to discard workspace record ' . $table . ':' . $versionRecord['uid'] . ' failed: User has no delete access', SystemLogErrorClassification::USER_ERROR);
+            $this->log($table, $versionRecord['uid'], SystemLogDatabaseAction::DISCARD, 0, SystemLogErrorClassification::USER_ERROR, 'Attempt to discard workspace record {table}:{uid} failed: User has no delete access', -1, ['table' => $table, 'uid' => (int)$versionRecord['uid']]);
             return;
         }
 
         // Perform discard operations
         $versionState = VersionState::cast($versionRecord['t3ver_state']);
-        if ($table === 'pages' && $versionState->equals(VersionState::NEW_PLACEHOLDER_VERSION)) {
-            // When discarding a new page page, there can be new sub pages and new records.
+        if ($table === 'pages' && $versionState->equals(VersionState::NEW_PLACEHOLDER)) {
+            // When discarding a new page, there can be new sub pages and new records.
             // Those need to be discarded, otherwise they'd end up as records without parent page.
             $this->discardSubPagesAndRecordsOnPage($versionRecord);
         }
 
         $this->discardLocalizationOverlayRecords($table, $versionRecord);
         $this->discardRecordRelations($table, $versionRecord);
+        $this->discardCsvReferencesToRecord($table, $versionRecord);
         $this->hardDeleteSingleRecord($table, (int)$versionRecord['uid']);
         $this->deletedRecords[$table][] = (int)$versionRecord['uid'];
         $this->registerReferenceIndexRowsForDrop($table, (int)$versionRecord['uid'], $userWorkspace);
@@ -5556,19 +5672,11 @@ class DataHandler implements LoggerAwareInterface
             SystemLogDatabaseAction::DELETE,
             0,
             SystemLogErrorClassification::MESSAGE,
-            'Record ' . $table . ':' . $versionRecord['uid'] . ' was deleted unrecoverable from page ' . $versionRecord['pid'],
+            'Record {table}:{uid} was deleted unrecoverable from page {pageId}',
             0,
-            [],
+            ['table' => $table, 'uid' => $versionRecord['uid'], 'pageId' => $versionRecord['pid']],
             (int)$versionRecord['pid']
         );
-
-        if ($versionState->equals(VersionState::MOVE_POINTER)
-            || $versionState->equals(VersionState::NEW_PLACEHOLDER_VERSION)
-        ) {
-            // Drop placeholder records if any
-            $this->hardDeleteSingleRecord($table, (int)$placeholderRecord['uid']);
-            $this->deletedRecords[$table][] = (int)$placeholderRecord['uid'];
-        }
     }
 
     /**
@@ -5581,6 +5689,7 @@ class DataHandler implements LoggerAwareInterface
     {
         $isLocalizedPage = false;
         $sysLanguageId = (int)$page[$GLOBALS['TCA']['pages']['ctrl']['languageField']];
+        $versionState = VersionState::cast($page['t3ver_state']);
         if ($sysLanguageId > 0) {
             // New or moved localized page.
             // Discard records on this page localization, but no sub pages.
@@ -5588,11 +5697,15 @@ class DataHandler implements LoggerAwareInterface
             // @todo: Discard other page translations that inherit from this?! (l10n_source field)
             $isLocalizedPage = true;
             $pid = (int)$page[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']];
-        } else {
-            // New or moved default language page.
+        } elseif ($versionState->equals(VersionState::NEW_PLACEHOLDER)) {
+            // New default language page.
             // Discard any sub pages and all other records of this page, including any page localizations.
-            // The t3ver_state=-1 record is incoming here. Records on this page have their pid field set to the uid
-            // of the t3ver_state=1 record, which is in the t3ver_oid field of the incoming record.
+            // The t3ver_state=1 record is incoming here. Records on this page have their pid field set to the uid
+            // of this record. So, since t3ver_state=1 does not have an online counter-part, the actual UID is used here.
+            $pid = (int)$page['uid'];
+        } else {
+            // Moved default language page.
+            // Discard any sub pages and all other records of this page, including any page localizations.
             $pid = (int)$page['t3ver_oid'];
         }
         $tables = $this->compileAdminTables();
@@ -5610,11 +5723,11 @@ class DataHandler implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'pid',
-                        $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->eq(
                         't3ver_wsid',
-                        $queryBuilder->createNamedParameter((int)$this->BE_USER->workspace, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter((int)$this->BE_USER->workspace, Connection::PARAM_INT)
                     )
                 );
             if ($isLocalizedPage) {
@@ -5622,12 +5735,12 @@ class DataHandler implements LoggerAwareInterface
                 $queryBuilder->andWhere(
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA'][$table]['ctrl']['languageField'],
-                        $queryBuilder->createNamedParameter($sysLanguageId, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($sysLanguageId, Connection::PARAM_INT)
                     )
                 );
             }
-            $statement = $queryBuilder->execute();
-            while ($row = $statement->fetch()) {
+            $statement = $queryBuilder->executeQuery();
+            while ($row = $statement->fetchAssociative()) {
                 $this->discard($table, null, $row);
             }
         }
@@ -5671,10 +5784,79 @@ class DataHandler implements LoggerAwareInterface
     }
 
     /**
+     * When the to-discard record is the target of a CSV group field of another table record,
+     * these records need to be updated to no longer point to the discarded record.
+     *
+     * Those referencing records are not very easy to find with only the to-discard record being available.
+     * The solution used here looks up records referencing the to-discard record by fetching a list of
+     * references from sys_refindex, where the to-discard record is on the right side (ref_* fields)
+     * and in the workspace the to-discard record lives in. The referencing record fields are then updated
+     * to drop the to-discard record from the CSV list.
+     *
+     * Using sys_refindex for this task is a bit risky: This would fail if a DataHandler call
+     * adds a reference to the record and requests discarding the record in one call - the refindex
+     * is always only updated at the very end of a DataHandler call, the logic below wouldn't catch
+     * this since it would be based on an outdated sys_refindex. The scenario however is of little use and
+     * not used in core, so it should be fine.
+     *
+     * @param string $table Table name of this record
+     * @param array $record The record row to handle
+     */
+    protected function discardCsvReferencesToRecord(string $table, array $record): void
+    {
+        // @see test workspaces Group Discard createContentAndCreateElementRelationAndDiscardElement
+        // Records referencing the to-discard record.
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('sys_refindex');
+        $statement = $queryBuilder->select('tablename', 'recuid', 'field')
+            ->from('sys_refindex')
+            ->where(
+                $queryBuilder->expr()->eq('workspace', $queryBuilder->createNamedParameter($record['t3ver_wsid'], Connection::PARAM_INT)),
+                $queryBuilder->expr()->eq('ref_table', $queryBuilder->createNamedParameter($table)),
+                $queryBuilder->expr()->eq('ref_uid', $queryBuilder->createNamedParameter($record['uid'], Connection::PARAM_INT))
+            )
+            ->executeQuery();
+        while ($row = $statement->fetchAssociative()) {
+            // For each record referencing the to-discard record, see if it is a CSV group field definition.
+            // If so, update that record to drop both the possible "uid" and "table_name_uid" variants from the list.
+            $fieldTca = $GLOBALS['TCA'][$row['tablename']]['columns'][$row['field']]['config'] ?? [];
+            $groupAllowed = GeneralUtility::trimExplode(',', $fieldTca['allowed'] ?? '', true);
+            // @todo: "select" may be affected too, but it has no coverage to show this, yet?
+            if (($fieldTca['type'] ?? '') === 'group'
+                && empty($fieldTca['MM'])
+                && (in_array('*', $groupAllowed, true) || in_array($table, $groupAllowed, true))
+            ) {
+                // Note it would be possible to a) update multiple records with only one DB call, and b) combine the
+                // select and update to a single update query by doing the CSV manipulation as string function in sql.
+                // That's harder to get right though and probably not *that* beneficial performance-wise since we're
+                // most likely dealing with a very small number of records here anyways. Still, an optimization should
+                // be considered after we drop TCA 'prepend_tname' handling and always rely only on "table_name_uid"
+                // variant for CSV storage.
+
+                // Get that record
+                $recordReferencingDiscardedRecord = BackendUtility::getRecord($row['tablename'], $row['recuid'], $row['field']);
+                if (!$recordReferencingDiscardedRecord) {
+                    continue;
+                }
+                // Drop "uid" and "table_name_uid" from list
+                $listOfRelatedRecords = GeneralUtility::trimExplode(',', $recordReferencingDiscardedRecord[$row['field']], true);
+                $listOfRelatedRecordsWithoutDiscardedRecord = array_diff($listOfRelatedRecords, [$record['uid'], $table . '_' . $record['uid']]);
+                if ($listOfRelatedRecords !== $listOfRelatedRecordsWithoutDiscardedRecord) {
+                    // Update record if list changed
+                    $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($row['tablename']);
+                    $queryBuilder->update($row['tablename'])
+                        ->set($row['field'], implode(',', $listOfRelatedRecordsWithoutDiscardedRecord))
+                        ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($row['recuid'], Connection::PARAM_INT)))
+                        ->executeStatement();
+                }
+            }
+        }
+    }
+
+    /**
      * When a workspace record row is discarded that has mm relations, existing mm table rows need
      * to be deleted. The method performs the delete operation depending on TCA field configuration.
      *
-     * @param string $table Handled table name
+     * @param string $table Table name of this record
      * @param array $fieldConfig TCA configuration of this field
      * @param array $record The full record of a left- or ride-side relation
      */
@@ -5687,20 +5869,34 @@ class DataHandler implements LoggerAwareInterface
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($mmTableName);
         $queryBuilder->delete($mmTableName)->where(
             // uid_local = given uid OR uid_foreign = given uid
-            $queryBuilder->expr()->eq($relationUidFieldName, $queryBuilder->createNamedParameter($recordUid, \PDO::PARAM_INT))
+            $queryBuilder->expr()->eq($relationUidFieldName, $queryBuilder->createNamedParameter($recordUid, Connection::PARAM_INT))
         );
         if (!empty($fieldConfig['MM_table_where']) && is_string($fieldConfig['MM_table_where'])) {
-            $queryBuilder->andWhere(
-                QueryHelper::stripLogicalOperatorPrefix(str_replace('###THIS_UID###', (string)$recordUid, $fieldConfig['MM_table_where']))
-            );
+            if (GeneralUtility::makeInstance(Features::class)->isFeatureEnabled('runtimeDbQuotingOfTcaConfiguration')) {
+                $queryBuilder->andWhere(
+                    QueryHelper::stripLogicalOperatorPrefix(str_replace('###THIS_UID###', (string)$recordUid, QueryHelper::quoteDatabaseIdentifiers($queryBuilder->getConnection(), $fieldConfig['MM_table_where'])))
+                );
+            } else {
+                $queryBuilder->andWhere(
+                    QueryHelper::stripLogicalOperatorPrefix(str_replace('###THIS_UID###', (string)$recordUid, $fieldConfig['MM_table_where']))
+                );
+            }
         }
         $mmMatchFields = $fieldConfig['MM_match_fields'] ?? [];
         foreach ($mmMatchFields as $fieldName => $fieldValue) {
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->eq($fieldName, $queryBuilder->createNamedParameter($fieldValue, \PDO::PARAM_STR))
+                $queryBuilder->expr()->eq($fieldName, $queryBuilder->createNamedParameter($fieldValue, Connection::PARAM_STR))
             );
         }
-        $queryBuilder->execute();
+        $queryBuilder->executeStatement();
+
+        // refindex treatment for mm relation handling: If the to discard record is foreign side of an mm relation,
+        // there may be other refindex rows that become obsolete when that record is discarded. See Modify
+        // addCategoryRelation sys_category-29->tt_content-298. We thus register an update for references
+        // to this item (right side - ref_table, ref_uid) in reference index updater to catch these.
+        if ($relationUidFieldName === 'uid_foreign') {
+            $this->referenceIndexUpdater->registerUpdateForReferencesToItem($table, $recordUid, (int)$record['t3ver_wsid']);
+        }
     }
 
     /**
@@ -5715,12 +5911,6 @@ class DataHandler implements LoggerAwareInterface
             return;
         }
         $uid = (int)$record['uid'];
-        $versionState = VersionState::cast($record['t3ver_state']);
-        if ($versionState->equals(VersionState::NEW_PLACEHOLDER_VERSION)) {
-            // The t3ver_state=-1 record is incoming here. Localization overlays of this record have their uid field set
-            // to the uid of the t3ver_state=1 record, which is in the t3ver_oid field of the incoming record.
-            $uid = (int)$record['t3ver_oid'];
-        }
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
         $this->addDeleteRestriction($queryBuilder->getRestrictions()->removeAll());
         $statement = $queryBuilder->select('*')
@@ -5728,15 +5918,15 @@ class DataHandler implements LoggerAwareInterface
             ->where(
                 $queryBuilder->expr()->eq(
                     $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
-                    $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     't3ver_wsid',
-                    $queryBuilder->createNamedParameter((int)$this->BE_USER->workspace, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter((int)$this->BE_USER->workspace, Connection::PARAM_INT)
                 )
             )
-            ->execute();
-        while ($record = $statement->fetch()) {
+            ->executeQuery();
+        while ($record = $statement->fetchAssociative()) {
             $this->discard($table, null, $record);
         }
     }
@@ -5767,7 +5957,7 @@ class DataHandler implements LoggerAwareInterface
             return null;
         }
         if (!BackendUtility::isTableWorkspaceEnabled($table) || $id <= 0) {
-            $this->newlog('Versioning is not supported for this table "' . $table . '" / ' . $id, SystemLogErrorClassification::USER_ERROR);
+            $this->log($table, $id, SystemLogDatabaseAction::VERSIONIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Versioning is not supported for this table {table}/{uid}', -1, ['table' => $table, 'uid' => (int)$id]);
             return null;
         }
 
@@ -5776,27 +5966,18 @@ class DataHandler implements LoggerAwareInterface
 
         // This checks if the record can be selected which is all that a copy action requires.
         if ($row === false) {
-            $this->newlog(
-                'The record does not exist or you don\'t have correct permissions to make a new version (copy) of this record "' . $table . ':' . $id . '"',
-                SystemLogErrorClassification::USER_ERROR
-            );
+            $this->log($table, $id, SystemLogDatabaseAction::VERSIONIZE, 0, SystemLogErrorClassification::USER_ERROR, 'The record does not exist or you don\'t have correct permissions to make a new version (copy) of this record "{table}:{uid}"', -1, ['table' => $table, 'uid' => (int)$id]);
             return null;
         }
 
         // Record must be online record, otherwise we would create a version of a version
         if (($row['t3ver_oid'] ?? 0) > 0) {
-            $this->newlog('Record "' . $table . ':' . $id . '" you wanted to versionize was already a version in archive (record has an online ID)!', SystemLogErrorClassification::USER_ERROR);
+            $this->log($table, $id, SystemLogDatabaseAction::VERSIONIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Record "{table}:{uid}" you wanted to versionize was already a version in archive (record has an online ID)!', -1, ['table' => $table, 'uid' => (int)$id]);
             return null;
         }
 
-        // Record must not be placeholder for moving.
-        if (VersionState::cast($row['t3ver_state'])->equals(VersionState::MOVE_PLACEHOLDER)) {
-            $this->newlog('Record cannot be versioned because it is a placeholder for a moving operation', SystemLogErrorClassification::USER_ERROR);
-            return null;
-        }
-
-        if ($delete && $this->cannotDeleteRecord($table, $id)) {
-            $this->newlog('Record cannot be deleted: ' . $this->cannotDeleteRecord($table, $id), SystemLogErrorClassification::USER_ERROR);
+        if ($delete && $errorCode = $this->cannotDeleteRecord($table, $id)) {
+            $this->log($table, $id, SystemLogDatabaseAction::VERSIONIZE, 0, SystemLogErrorClassification::USER_ERROR, 'Record {table}:{uid} cannot be deleted: {reason}', -1, ['table' => $table, 'uid' => (int)$id, 'reason' => $errorCode]);
             return null;
         }
 
@@ -5805,11 +5986,9 @@ class DataHandler implements LoggerAwareInterface
             't3ver_oid' => $id,
             't3ver_wsid' => $this->BE_USER->workspace,
             't3ver_state' => (string)($delete ? new VersionState(VersionState::DELETE_PLACEHOLDER) : new VersionState(VersionState::DEFAULT_STATE)),
-            't3ver_count' => 0,
             't3ver_stage' => 0,
-            't3ver_tstamp' => 0
         ];
-        if ($GLOBALS['TCA'][$table]['ctrl']['editlock']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['editlock'] ?? false) {
             $overrideArray[$GLOBALS['TCA'][$table]['ctrl']['editlock']] = 0;
         }
         // Checking if the record already has a version in the current workspace of the backend user
@@ -5823,7 +6002,7 @@ class DataHandler implements LoggerAwareInterface
             // Create raw-copy and return result:
             // The information of the label to be used for the workspace record
             // as well as the information whether the record shall be removed
-            // must be forwarded (creating remove placeholders on a workspace are
+            // must be forwarded (creating delete placeholders on a workspace are
             // done by copying the record and override several fields).
             $workspaceOptions = [
                 'delete' => $delete,
@@ -5838,127 +6017,160 @@ class DataHandler implements LoggerAwareInterface
     }
 
     /**
-     * Swaps MM-relations for current/swap record, see version_swap()
+     * Handle MM relations attached to a record when publishing a workspace record.
      *
-     * @param string $table Table for the two input records
-     * @param int $id Current record (about to go offline)
-     * @param int $swapWith Swap record (about to go online)
-     * @see version_swap()
+     * Strategy:
+     * * Find all MM tables the record can be attached to by scanning TCA. Handle
+     *   flex form "first level" fields too, but skip scanning for MM relations in
+     *   container sections, since core does not support that since v7 - FormEngine
+     *   throws an exception in this case.
+     * * For each found MM table: Delete current MM rows of the live record, and
+     *   update MM rows of the workspace record to now point to the live record.
+     *
      * @internal should only be used from within DataHandler
      */
-    public function version_remapMMForVersionSwap($table, $id, $swapWith)
+    public function versionPublishManyToManyRelations(string $table, array $liveRecord, array $workspaceRecord, int $fromWorkspace): void
     {
-        // Actually, selecting the records fully is only need if flexforms are found inside... This could be optimized ...
-        $currentRec = BackendUtility::getRecord($table, $id);
-        $swapRec = BackendUtility::getRecord($table, $swapWith);
-        $this->version_remapMMForVersionSwap_reg = [];
-        $flexFormTools = GeneralUtility::makeInstance(FlexFormTools::class);
-        foreach ($GLOBALS['TCA'][$table]['columns'] as $field => $fConf) {
-            $conf = $fConf['config'];
-            if ($this->isReferenceField($conf)) {
-                $allowedTables = $conf['type'] === 'group' ? $conf['allowed'] : $conf['foreign_table'];
-                $prependName = $conf['type'] === 'group' ? $conf['prepend_tname'] : '';
-                if ($conf['MM']) {
-                    /** @var RelationHandler $dbAnalysis */
-                    $dbAnalysis = $this->createRelationHandlerInstance();
-                    $dbAnalysis->start('', $allowedTables, $conf['MM'], $id, $table, $conf);
-                    if (!empty($dbAnalysis->getValueArray($prependName))) {
-                        $this->version_remapMMForVersionSwap_reg[$id][$field] = [$dbAnalysis, $conf['MM'], $prependName];
-                    }
-                    /** @var RelationHandler $dbAnalysis */
-                    $dbAnalysis = $this->createRelationHandlerInstance();
-                    $dbAnalysis->start('', $allowedTables, $conf['MM'], $swapWith, $table, $conf);
-                    if (!empty($dbAnalysis->getValueArray($prependName))) {
-                        $this->version_remapMMForVersionSwap_reg[$swapWith][$field] = [$dbAnalysis, $conf['MM'], $prependName];
+        if (!is_array($GLOBALS['TCA'][$table]['columns'])) {
+            return;
+        }
+        $toDeleteRegistry = [];
+        $toUpdateRegistry = [];
+        foreach ($GLOBALS['TCA'][$table]['columns'] as $dbFieldName => $dbFieldConfig) {
+            if (empty($dbFieldConfig['config']['type'])) {
+                continue;
+            }
+            if (!empty($dbFieldConfig['config']['MM']) && $this->isReferenceField($dbFieldConfig['config'])) {
+                $toDeleteRegistry[] = $dbFieldConfig['config'];
+                $toUpdateRegistry[] = $dbFieldConfig['config'];
+            }
+            if ($dbFieldConfig['config']['type'] === 'flex') {
+                $flexFormTools = GeneralUtility::makeInstance(FlexFormTools::class);
+                // Find possible mm tables attached to live record flex from data structures, mark as to delete
+                $dataStructureIdentifier = $flexFormTools->getDataStructureIdentifier($dbFieldConfig, $table, $dbFieldName, $liveRecord);
+                $dataStructureArray = $flexFormTools->parseDataStructureByIdentifier($dataStructureIdentifier);
+                foreach (($dataStructureArray['sheets'] ?? []) as $flexSheetDefinition) {
+                    foreach (($flexSheetDefinition['ROOT']['el'] ?? []) as $flexFieldDefinition) {
+                        if (is_array($flexFieldDefinition) && $this->flexFieldDefinitionIsMmRelation($flexFieldDefinition)) {
+                            $toDeleteRegistry[] = $flexFieldDefinition['TCEforms']['config'];
+                        }
                     }
                 }
-            } elseif ($conf['type'] === 'flex') {
-                // Current record
-                $dataStructureIdentifier = $flexFormTools->getDataStructureIdentifier(
-                    $fConf,
-                    $table,
-                    $field,
-                    $currentRec
-                );
+                // Find possible mm tables attached to workspace record flex from data structures, mark as to update uid
+                $dataStructureIdentifier = $flexFormTools->getDataStructureIdentifier($dbFieldConfig, $table, $dbFieldName, $workspaceRecord);
                 $dataStructureArray = $flexFormTools->parseDataStructureByIdentifier($dataStructureIdentifier);
-                $currentValueArray = GeneralUtility::xml2array($currentRec[$field]);
-                if (is_array($currentValueArray)) {
-                    $this->checkValue_flex_procInData($currentValueArray['data'], [], [], $dataStructureArray, [$table, $id, $field], 'version_remapMMForVersionSwap_flexFormCallBack');
-                }
-                // Swap record
-                $dataStructureIdentifier = $flexFormTools->getDataStructureIdentifier(
-                    $fConf,
-                    $table,
-                    $field,
-                    $swapRec
-                );
-                $dataStructureArray = $flexFormTools->parseDataStructureByIdentifier($dataStructureIdentifier);
-                $currentValueArray = GeneralUtility::xml2array($swapRec[$field]);
-                if (is_array($currentValueArray)) {
-                    $this->checkValue_flex_procInData($currentValueArray['data'], [], [], $dataStructureArray, [$table, $swapWith, $field], 'version_remapMMForVersionSwap_flexFormCallBack');
+                foreach (($dataStructureArray['sheets'] ?? []) as $flexSheetDefinition) {
+                    foreach (($flexSheetDefinition['ROOT']['el'] ?? []) as $flexFieldDefinition) {
+                        if (is_array($flexFieldDefinition) && $this->flexFieldDefinitionIsMmRelation($flexFieldDefinition)) {
+                            $toUpdateRegistry[] = $flexFieldDefinition['TCEforms']['config'];
+                        }
+                    }
                 }
             }
         }
-        // Execute:
-        $this->version_remapMMForVersionSwap_execSwap($table, $id, $swapWith);
+
+        // Delete mm table relations of live record
+        foreach ($toDeleteRegistry as $config) {
+            $uidFieldName = $this->mmRelationIsLocalSide($config) ? 'uid_local' : 'uid_foreign';
+            $mmTableName = $config['MM'];
+            $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($mmTableName);
+            $queryBuilder->delete($mmTableName);
+            $queryBuilder->where($queryBuilder->expr()->eq(
+                $uidFieldName,
+                $queryBuilder->createNamedParameter((int)$liveRecord['uid'], Connection::PARAM_INT)
+            ));
+            if ($this->mmQueryShouldUseTablenamesColumn($config)) {
+                $queryBuilder->andWhere($queryBuilder->expr()->eq(
+                    'tablenames',
+                    $queryBuilder->createNamedParameter($table)
+                ));
+            }
+            $queryBuilder->executeStatement();
+        }
+
+        // Update mm table relations of workspace record to uid of live record
+        foreach ($toUpdateRegistry as $config) {
+            $mmRelationIsLocalSide = $this->mmRelationIsLocalSide($config);
+            $uidFieldName = $mmRelationIsLocalSide ? 'uid_local' : 'uid_foreign';
+            $mmTableName = $config['MM'];
+            $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($mmTableName);
+            $queryBuilder->update($mmTableName);
+            $queryBuilder->set($uidFieldName, (int)$liveRecord['uid'], true, Connection::PARAM_INT);
+            $queryBuilder->where($queryBuilder->expr()->eq(
+                $uidFieldName,
+                $queryBuilder->createNamedParameter((int)$workspaceRecord['uid'], Connection::PARAM_INT)
+            ));
+            if ($this->mmQueryShouldUseTablenamesColumn($config)) {
+                $queryBuilder->andWhere($queryBuilder->expr()->eq(
+                    'tablenames',
+                    $queryBuilder->createNamedParameter($table)
+                ));
+            }
+            $queryBuilder->executeStatement();
+
+            if (!$mmRelationIsLocalSide) {
+                // refindex treatment for mm relation handling: If the to publish record is foreign side of an mm relation, we need
+                // to instruct refindex updater to update all local side references for the live record the current workspace record
+                // has on foreign side. See ManyToMany Publish addCategoryRelation, this will create the sys_category-31->tt_content-297 entry.
+                $this->referenceIndexUpdater->registerUpdateForReferencesToItem($table, (int)$workspaceRecord['uid'], $fromWorkspace, 0);
+                // Similar, when in mm foreign side and relations are deleted in live during publish, other relations pointing to the
+                // same local side record may need updates due to different sorting, and the former refindex entry of the live record
+                // needs updates. See ManyToMany Publish deleteCategoryRelation scenario.
+                $this->referenceIndexUpdater->registerUpdateForReferencesToItem($table, (int)$liveRecord['uid'], 0);
+            }
+        }
     }
 
     /**
-     * Callback function for traversing the FlexForm structure in relation to ...
-     *
-     * @param array $pParams Array of parameters in num-indexes: table, uid, field
-     * @param array $dsConf TCA field configuration (from Data Structure XML)
-     * @param string $dataValue The value of the flexForm field
-     * @param string $dataValue_ext1 Not used.
-     * @param string $dataValue_ext2 Not used.
-     * @param string $path Path in flexforms
-     * @see version_remapMMForVersionSwap()
-     * @see checkValue_flex_procInData_travDS()
-     * @internal should only be used from within DataHandler
+     * Find out if a given flex field definition is a relation with an MM relation.
+     * Helper of versionPublishManyToManyRelations().
      */
-    public function version_remapMMForVersionSwap_flexFormCallBack($pParams, $dsConf, $dataValue, $dataValue_ext1, $dataValue_ext2, $path)
+    private function flexFieldDefinitionIsMmRelation(array $flexFieldDefinition): bool
     {
-        // Extract parameters:
-        [$table, $uid, $field] = $pParams;
-        if ($this->isReferenceField($dsConf)) {
-            $allowedTables = $dsConf['type'] === 'group' ? $dsConf['allowed'] : $dsConf['foreign_table'];
-            $prependName = $dsConf['type'] === 'group' ? $dsConf['prepend_tname'] : '';
-            if ($dsConf['MM']) {
-                /** @var RelationHandler $dbAnalysis */
-                $dbAnalysis = $this->createRelationHandlerInstance();
-                $dbAnalysis->start('', $allowedTables, $dsConf['MM'], $uid, $table, $dsConf);
-                $this->version_remapMMForVersionSwap_reg[$uid][$field . '/' . $path] = [$dbAnalysis, $dsConf['MM'], $prependName];
-            }
-        }
+        return ($flexFieldDefinition['type'] ?? '') !== 'array' // is a field, not a section
+            && is_array($flexFieldDefinition['TCEforms']['config'] ?? false) // config array exists
+            && $this->isReferenceField($flexFieldDefinition['TCEforms']['config']) // select, group, category
+            && !empty($flexFieldDefinition['TCEforms']['config']['MM']); // MM exists
     }
 
     /**
-     * Performing the remapping operations found necessary in version_remapMMForVersionSwap()
-     * It must be done in three steps with an intermediate "fake" uid. The UID can be something else than -$id (fx. 9999999+$id if you dare... :-)- as long as it is unique.
-     *
-     * @param string $table Table for the two input records
-     * @param int $id Current record (about to go offline)
-     * @param int $swapWith Swap record (about to go online)
-     * @see version_remapMMForVersionSwap()
-     * @internal should only be used from within DataHandler
+     * Find out if a query to an MM table should have a "tablenames=myTable" where. This
+     * is the case if we're looking at it from the foreign side and if the table must have
+     * "tablenames" column due to various TCA combinations.
+     * Helper of versionPublishManyToManyRelations().
      */
-    public function version_remapMMForVersionSwap_execSwap($table, $id, $swapWith)
+    private function mmQueryShouldUseTablenamesColumn(array $config): bool
     {
-        if (is_array($this->version_remapMMForVersionSwap_reg[$id])) {
-            foreach ($this->version_remapMMForVersionSwap_reg[$id] as $field => $str) {
-                $str[0]->remapMM($str[1], $id, -$id, $str[2]);
-            }
+        if ($this->mmRelationIsLocalSide($config)) {
+            return false;
         }
-        if (is_array($this->version_remapMMForVersionSwap_reg[$swapWith])) {
-            foreach ($this->version_remapMMForVersionSwap_reg[$swapWith] as $field => $str) {
-                $str[0]->remapMM($str[1], $swapWith, $id, $str[2]);
-            }
+        if ($config['type'] === 'group' && !empty($config['prepend_tname'])) {
+            // prepend_tname in MM on foreign side forces 'tablenames' column
+            // @todo: See if we can get rid of prepend_tname in MM altogether?
+            return true;
         }
-        if (is_array($this->version_remapMMForVersionSwap_reg[$id])) {
-            foreach ($this->version_remapMMForVersionSwap_reg[$id] as $field => $str) {
-                $str[0]->remapMM($str[1], -$id, $swapWith, $str[2]);
-            }
+        if ($config['type'] === 'group' && is_string($config['allowed'] ?? false)
+            && (str_contains($config['allowed'], ',') || $config['allowed'] === '*')
+        ) {
+            // 'allowed' with *, or more than one table
+            // @todo: Neither '*' nor 'multiple tables' make sense for MM on foreign side.
+            //        There is a hint in the docs about this, too. Sanitize in TCA bootstrap?!
+            return true;
         }
+        $localSideTableName = $config['type'] === 'group' ? $config['allowed'] ?? '' : $config['foreign_table'] ?? '';
+        $localSideFieldName = $config['MM_opposite_field'] ?? '';
+        $localSideAllowed = $GLOBALS['TCA'][$localSideTableName]['columns'][$localSideFieldName]['config']['allowed'] ?? '';
+        // Local side with 'allowed' = '*' or multiple tables forces 'tablenames' column
+        return $localSideAllowed === '*' || str_contains($localSideAllowed, ',');
+    }
+
+    /**
+     * Find out if we're looking at an MM relation from local or foreign side.
+     * Helper of versionPublishManyToManyRelations().
+     */
+    private function mmRelationIsLocalSide(array $config): bool
+    {
+        return empty($config['MM_opposite_field']);
     }
 
     /*********************************************
@@ -6005,6 +6217,7 @@ class DataHandler implements LoggerAwareInterface
                         switch ($conf['type']) {
                             case 'group':
                             case 'select':
+                            case 'category':
                                 $vArray = $this->remapListedDBRecords_procDBRefs($conf, $value, $theUidToUpdate, $table);
                                 if (is_array($vArray)) {
                                     $newData[$fieldName] = implode(',', $vArray);
@@ -6026,7 +6239,7 @@ class DataHandler implements LoggerAwareInterface
                                         $dataStructureArray = $flexFormTools->parseDataStructureByIdentifier($dataStructureIdentifier);
                                         $currentValueArray = GeneralUtility::xml2array($origRecordRow[$fieldName]);
                                         // Do recursive processing of the XML data:
-                                        $currentValueArray['data'] = $this->checkValue_flex_procInData($currentValueArray['data'], [], [], $dataStructureArray, [$table, $theUidToUpdate, $fieldName], 'remapListedDBRecords_flexFormCallBack');
+                                        $currentValueArray['data'] = $this->checkValue_flex_procInData($currentValueArray['data'], [], $dataStructureArray, [$table, $theUidToUpdate, $fieldName], 'remapListedDBRecords_flexFormCallBack');
                                         // The return value should be compiled back into XML, ready to insert directly in the field (as we call updateDB() directly later):
                                         if (is_array($currentValueArray['data'])) {
                                             $newData[$fieldName] = $this->checkValue_flexArray2Xml($currentValueArray, true);
@@ -6038,7 +6251,7 @@ class DataHandler implements LoggerAwareInterface
                                 $this->remapListedDBRecords_procInline($conf, $value, $uid, $table);
                                 break;
                             default:
-                                $this->logger->debug('Field type should not appear here: ' . $conf['type']);
+                                $this->logger->debug('Field type should not appear here: {type}', ['type' => $conf['type']]);
                         }
                     }
                     // If any fields were changed, those fields are updated!
@@ -6056,14 +6269,12 @@ class DataHandler implements LoggerAwareInterface
      * @param array $pParams Set of parameters in numeric array: table, uid, field
      * @param array $dsConf TCA config for field (from Data Structure of course)
      * @param string $dataValue Field value (from FlexForm XML)
-     * @param string $dataValue_ext1 Not used
-     * @param string $dataValue_ext2 Not used
      * @return array Array where the "value" key carries the value.
      * @see checkValue_flex_procInData_travDS()
      * @see remapListedDBRecords()
      * @internal should only be used from within DataHandler
      */
-    public function remapListedDBRecords_flexFormCallBack($pParams, $dsConf, $dataValue, $dataValue_ext1, $dataValue_ext2)
+    public function remapListedDBRecords_flexFormCallBack($pParams, $dsConf, $dataValue)
     {
         // Extract parameters:
         [$table, $uid, $field] = $pParams;
@@ -6097,16 +6308,16 @@ class DataHandler implements LoggerAwareInterface
         // Allowed tables for references.
         $allowedTables = $conf['type'] === 'group' ? $conf['allowed'] : $conf['foreign_table'];
         // Table name to prepend the UID
-        $prependName = $conf['type'] === 'group' ? $conf['prepend_tname'] : '';
+        $prependName = $conf['type'] === 'group' ? ($conf['prepend_tname'] ?? '') : '';
         // Which tables that should possibly not be remapped
-        $dontRemapTables = GeneralUtility::trimExplode(',', $conf['dontRemapTablesOnCopy'], true);
+        $dontRemapTables = GeneralUtility::trimExplode(',', $conf['dontRemapTablesOnCopy'] ?? '', true);
         // Convert value to list of references:
         $dbAnalysis = $this->createRelationHandlerInstance();
-        $dbAnalysis->registerNonTableValues = $conf['type'] === 'select' && $conf['allowNonIdValues'];
-        $dbAnalysis->start($value, $allowedTables, $conf['MM'], $MM_localUid, $table, $conf);
+        $dbAnalysis->registerNonTableValues = $conf['type'] === 'select' && ($conf['allowNonIdValues'] ?? false);
+        $dbAnalysis->start($value, $allowedTables, $conf['MM'] ?? '', $MM_localUid, $table, $conf);
         // Traverse those references and map IDs:
         foreach ($dbAnalysis->itemArray as $k => $v) {
-            $mapID = $this->copyMappingArray_merged[$v['table']][$v['id']];
+            $mapID = $this->copyMappingArray_merged[$v['table']][$v['id']] ?? 0;
             if ($mapID && !in_array($v['table'], $dontRemapTables, true)) {
                 $dbAnalysis->itemArray[$k]['id'] = $mapID;
                 $set = true;
@@ -6138,7 +6349,7 @@ class DataHandler implements LoggerAwareInterface
         }
         // If a change has been done, set the new value(s)
         if ($set) {
-            if ($conf['MM']) {
+            if ($conf['MM'] ?? false) {
                 $dbAnalysis->writeMM($conf['MM'], $MM_localUid, $prependName);
             } else {
                 return $dbAnalysis->getValueArray($prependName);
@@ -6164,7 +6375,6 @@ class DataHandler implements LoggerAwareInterface
             if ($inlineType === 'mm') {
                 $this->remapListedDBRecords_procDBRefs($conf, $value, $theUidToUpdate, $table);
             } elseif ($inlineType !== false) {
-                /** @var RelationHandler $dbAnalysis */
                 $dbAnalysis = $this->createRelationHandlerInstance();
                 $dbAnalysis->start($value, $conf['foreign_table'], '', 0, $table, $conf);
 
@@ -6189,7 +6399,7 @@ class DataHandler implements LoggerAwareInterface
                     $thePidToUpdate = $theUidToUpdate;
                 } elseif (isset($this->registerDBPids[$table][$uid])) {
                     $thePidToUpdate = $this->registerDBPids[$table][$uid];
-                    $thePidToUpdate = $this->copyMappingArray_merged['pages'][$thePidToUpdate];
+                    $thePidToUpdate = $this->copyMappingArray_merged['pages'][$thePidToUpdate] ?? null;
                 }
 
                 // Update child records if change to pid is required
@@ -6237,17 +6447,19 @@ class DataHandler implements LoggerAwareInterface
                     continue;
                 }
                 // Load values from the argument array in remapAction:
+                $isNew = false;
                 $field = $remapAction['field'];
                 $id = $remapAction['args'][$remapAction['pos']['id']];
                 $rawId = $id;
                 $table = $remapAction['args'][$remapAction['pos']['table']];
                 $valueArray = $remapAction['args'][$remapAction['pos']['valueArray']];
                 $tcaFieldConf = $remapAction['args'][$remapAction['pos']['tcaFieldConf']];
-                $additionalData = $remapAction['additionalData'];
+                $additionalData = $remapAction['additionalData'] ?? [];
                 // The record is new and has one or more new ids (in case of versioning/workspaces):
-                if (strpos($id, 'NEW') !== false) {
+                if (str_contains($id, 'NEW')) {
+                    $isNew = true;
                     // Replace NEW...-ID with real uid:
-                    $id = $this->substNEWwithIDs[$id];
+                    $id = $this->substNEWwithIDs[$id] ?? '';
                     // If the new parent record is on a non-live workspace or versionized, it has another new id:
                     if (isset($this->autoVersionIdMap[$table][$id])) {
                         $id = $this->autoVersionIdMap[$table][$id];
@@ -6257,9 +6469,9 @@ class DataHandler implements LoggerAwareInterface
                 // Replace relations to NEW...-IDs in field value (uids of child records):
                 if (is_array($valueArray)) {
                     foreach ($valueArray as $key => $value) {
-                        if (strpos($value, 'NEW') !== false) {
-                            if (strpos($value, '_') === false) {
-                                $affectedTable = $tcaFieldConf['foreign_table'];
+                        if (str_contains($value, 'NEW')) {
+                            if (!str_contains($value, '_')) {
+                                $affectedTable = $tcaFieldConf['foreign_table'] ?? '';
                                 $prependTable = false;
                             } else {
                                 $parts = explode('_', $value);
@@ -6267,7 +6479,7 @@ class DataHandler implements LoggerAwareInterface
                                 $affectedTable = implode('_', $parts);
                                 $prependTable = true;
                             }
-                            $value = $this->substNEWwithIDs[$value];
+                            $value = $this->substNEWwithIDs[$value] ?? '';
                             // The record is new, but was also auto-versionized and has another new id:
                             if (isset($this->autoVersionIdMap[$affectedTable][$value])) {
                                 $value = $this->autoVersionIdMap[$affectedTable][$value];
@@ -6284,19 +6496,22 @@ class DataHandler implements LoggerAwareInterface
                 }
                 // Process the arguments with the defined function:
                 if (!empty($remapAction['func'])) {
-                    $newValue = call_user_func_array([$this, $remapAction['func']], $remapAction['args']);
+                    $callable = [$this, $remapAction['func']];
+                    if (is_callable($callable)) {
+                        $newValue = $callable(...$remapAction['args']);
+                    }
                 }
                 // If array is returned, check for maxitems condition, if string is returned this was already done:
                 if (is_array($newValue)) {
                     $newValue = implode(',', $this->checkValue_checkMax($tcaFieldConf, $newValue));
                     // The reference casting is only required if
                     // checkValue_group_select_processDBdata() returns an array
-                    $newValue = $this->castReferenceValue($newValue, $tcaFieldConf);
+                    $newValue = $this->castReferenceValue($newValue, $tcaFieldConf, $isNew);
                 }
                 // Update in database (list of children (csv) or number of relations (foreign_field)):
                 if (!empty($field)) {
                     $fieldArray = [$field => $newValue];
-                    if ($GLOBALS['TCA'][$table]['ctrl']['tstamp']) {
+                    if ($GLOBALS['TCA'][$table]['ctrl']['tstamp'] ?? false) {
                         $fieldArray[$GLOBALS['TCA'][$table]['ctrl']['tstamp']] = $GLOBALS['EXEC_TIME'];
                     }
                     $this->updateDB($table, $id, $fieldArray);
@@ -6328,7 +6543,7 @@ class DataHandler implements LoggerAwareInterface
 
             if ($remapFlexForms) {
                 foreach ($remapFlexForms as $flexFormId => $modifications) {
-                    $this->updateFlexFormData($flexFormId, $modifications);
+                    $this->updateFlexFormData((string)$flexFormId, $modifications);
                 }
             }
 
@@ -6353,7 +6568,7 @@ class DataHandler implements LoggerAwareInterface
         if ($this->remapStackActions) {
             foreach ($this->remapStackActions as $action) {
                 if (isset($action['callback'], $action['arguments'])) {
-                    call_user_func_array($action['callback'], $action['arguments']);
+                    $action['callback'](...$action['arguments']);
                 }
             }
         }
@@ -6408,47 +6623,23 @@ class DataHandler implements LoggerAwareInterface
     }
 
     /**
-     * Triggers a remap action for a specific record.
-     *
-     * Some records are post-processed by the processRemapStack() method (e.g. IRRE children).
-     * This method determines whether an action/modification is executed directly to a record
-     * or is postponed to happen after remapping data.
-     *
-     * @param string $table Name of the table
-     * @param string $id Id of the record (can also be a "NEW..." string)
-     * @param array $callback The method to be called
-     * @param array $arguments The arguments to be submitted to the callback method
-     * @param bool $forceRemapStackActions Whether to force to use the stack
-     * @see processRemapStack
-     */
-    protected function triggerRemapAction($table, $id, array $callback, array $arguments, $forceRemapStackActions = false)
-    {
-        // Check whether the affected record is marked to be remapped:
-        if (!$forceRemapStackActions && !isset($this->remapStackRecords[$table][$id]) && !isset($this->remapStackChildIds[$id])) {
-            call_user_func_array($callback, $arguments);
-        } else {
-            $this->addRemapAction($table, $id, $callback, $arguments);
-        }
-    }
-
-    /**
      * Adds an instruction to the remap action stack (used with IRRE).
      *
      * @param string $table The affected table
-     * @param int $id The affected ID
-     * @param array $callback The callback information (object and method)
+     * @param int|string $id The affected ID
+     * @param callable $callback The callback information (object and method)
      * @param array $arguments The arguments to be used with the callback
      * @internal should only be used from within DataHandler
      */
-    public function addRemapAction($table, $id, array $callback, array $arguments)
+    public function addRemapAction($table, $id, callable $callback, array $arguments)
     {
         $this->remapStackActions[] = [
             'affects' => [
                 'table' => $table,
-                'id' => $id
+                'id' => $id,
             ],
             'callback' => $callback,
-            'arguments' => $arguments
+            'arguments' => $arguments,
         ];
     }
 
@@ -6464,27 +6655,30 @@ class DataHandler implements LoggerAwareInterface
      * @param array $registerDBList Reference to the $registerDBList array that was created/updated by versionizing calls to DataHandler in process_datamap.
      * @internal should only be used from within DataHandler
      */
-    public function getVersionizedIncomingFieldArray($table, $id, &$incomingFieldArray, &$registerDBList)
+    public function getVersionizedIncomingFieldArray($table, $id, &$incomingFieldArray, &$registerDBList): void
     {
-        if (is_array($registerDBList[$table][$id])) {
-            foreach ($incomingFieldArray as $field => $value) {
-                $fieldConf = $GLOBALS['TCA'][$table]['columns'][$field]['config'];
-                if ($registerDBList[$table][$id][$field] && ($foreignTable = $fieldConf['foreign_table'])) {
-                    $newValueArray = [];
-                    $origValueArray = is_array($value) ? $value : explode(',', $value);
-                    // Update the uids of the copied records, but also take care about new records:
-                    foreach ($origValueArray as $childId) {
-                        $newValueArray[] = $this->autoVersionIdMap[$foreignTable][$childId] ?: $childId;
-                    }
-                    // Set the changed value to the $incomingFieldArray
-                    $incomingFieldArray[$field] = implode(',', $newValueArray);
+        if (!isset($registerDBList[$table][$id]) || !is_array($registerDBList[$table][$id])) {
+            return;
+        }
+        foreach ($incomingFieldArray as $field => $value) {
+            $foreignTable = $GLOBALS['TCA'][$table]['columns'][$field]['config']['foreign_table'] ?? '';
+            if (($registerDBList[$table][$id][$field] ?? false)
+                && !empty($foreignTable)
+            ) {
+                $newValueArray = [];
+                $origValueArray = is_array($value) ? $value : explode(',', $value);
+                // Update the uids of the copied records, but also take care about new records:
+                foreach ($origValueArray as $childId) {
+                    $newValueArray[] = $this->autoVersionIdMap[$foreignTable][$childId] ?? $childId;
                 }
+                // Set the changed value to the $incomingFieldArray
+                $incomingFieldArray[$field] = implode(',', $newValueArray);
             }
-            // Clean up the $registerDBList array:
-            unset($registerDBList[$table][$id]);
-            if (empty($registerDBList[$table])) {
-                unset($registerDBList[$table]);
-            }
+        }
+        // Clean up the $registerDBList array:
+        unset($registerDBList[$table][$id]);
+        if (empty($registerDBList[$table])) {
+            unset($registerDBList[$table]);
         }
     }
 
@@ -6498,7 +6692,7 @@ class DataHandler implements LoggerAwareInterface
     {
         GeneralUtility::makeInstance(ConnectionPool::class)
             ->getConnectionForTable($table)
-            ->delete($table, ['uid' => $uid], [\PDO::PARAM_INT]);
+            ->delete($table, ['uid' => $uid], [Connection::PARAM_INT]);
     }
 
     /*****************************
@@ -6607,7 +6801,6 @@ class DataHandler implements LoggerAwareInterface
 
     /**
      * Checks if user may insert a record from $insertTable on $pid
-     * Does not check for workspace, use BE_USER->workspaceAllowLiveRecordsInPID for this in addition to this function call.
      *
      * @param string $insertTable Tablename to check
      * @param int $pid Integer PID
@@ -6665,7 +6858,7 @@ class DataHandler implements LoggerAwareInterface
     public function isTableAllowedForThisPage($page_uid, $checkTable)
     {
         $page_uid = (int)$page_uid;
-        $rootLevelSetting = (int)$GLOBALS['TCA'][$checkTable]['ctrl']['rootLevel'];
+        $rootLevelSetting = (int)($GLOBALS['TCA'][$checkTable]['ctrl']['rootLevel'] ?? 0);
         // Check if rootLevel flag is set and we're trying to insert on rootLevel - and reversed - and that the table is not "pages" which are allowed anywhere.
         if ($checkTable !== 'pages' && $rootLevelSetting !== -1 && ($rootLevelSetting xor !$page_uid)) {
             return false;
@@ -6682,7 +6875,7 @@ class DataHandler implements LoggerAwareInterface
             $allowedTableList = $GLOBALS['PAGES_TYPES'][$doktype]['allowedTables'] ?? $GLOBALS['PAGES_TYPES']['default']['allowedTables'];
             $allowedArray = GeneralUtility::trimExplode(',', $allowedTableList, true);
             // If all tables or the table is listed as an allowed type, return TRUE
-            if (strpos($allowedTableList, '*') !== false || in_array($checkTable, $allowedArray, true)) {
+            if (str_contains($allowedTableList, '*') || in_array($checkTable, $allowedArray, true)) {
                 $allowed = true;
             }
         }
@@ -6694,17 +6887,14 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param string $table Record table name
      * @param int $id Record UID
-     * @param int|string $perms Permission restrictions to observe: Either an integer that will be bitwise AND'ed or a string, which points to a key in the ->pMap array. Only integers are supported starting with TYPO3 v11.
+     * @param int $perms Permission restrictions to observe: integer that will be bitwise AND'ed.
      * @return bool Returns TRUE if the record given by $table, $id and $perms can be selected
      *
      * @throws \RuntimeException
      * @internal should only be used from within DataHandler
      */
-    public function doesRecordExist($table, $id, $perms)
+    public function doesRecordExist($table, $id, int $perms)
     {
-        if (!MathUtility::canBeInterpretedAsInteger($perms)) {
-            trigger_error('Support for handing in permissions as string into "doesRecordExist" will be not be supported with TYPO3 v11 anymore. Use the Permission BitSet class instead.', E_USER_DEPRECATED);
-        }
         return $this->recordInfoWithPermissionCheck($table, $id, $perms, 'uid, pid') !== false;
     }
 
@@ -6720,6 +6910,7 @@ class DataHandler implements LoggerAwareInterface
      */
     protected function doesRecordExist_pageLookUp($id, $perms, $columns = ['uid'])
     {
+        $permission = new Permission($perms);
         $cacheId = md5('doesRecordExist_pageLookUp_' . $id . '_' . $perms . '_' . implode(
             '_',
             $columns
@@ -6738,21 +6929,21 @@ class DataHandler implements LoggerAwareInterface
             ->from('pages')
             ->where($queryBuilder->expr()->eq(
                 'uid',
-                $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)
             ));
-        if ($perms && !$this->admin) {
+        if (!$permission->nothingIsGranted() && !$this->admin) {
             $queryBuilder->andWhere($this->BE_USER->getPagePermsClause($perms));
         }
         if (!$this->admin && $GLOBALS['TCA']['pages']['ctrl']['editlock'] &&
-            $perms & Permission::PAGE_EDIT + Permission::PAGE_DELETE + Permission::CONTENT_EDIT
+            ($permission->editPagePermissionIsGranted() || $permission->deletePagePermissionIsGranted() || $permission->editContentPermissionIsGranted())
         ) {
             $queryBuilder->andWhere($queryBuilder->expr()->eq(
                 $GLOBALS['TCA']['pages']['ctrl']['editlock'],
-                $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
             ));
         }
 
-        $row = $queryBuilder->execute()->fetch();
+        $row = $queryBuilder->executeQuery()->fetchAssociative();
         $this->runtimeCache->set($cacheId, $row);
 
         return $row;
@@ -6780,10 +6971,10 @@ class DataHandler implements LoggerAwareInterface
         $result = $queryBuilder
             ->select('uid', 'perms_userid', 'perms_groupid', 'perms_user', 'perms_group', 'perms_everybody')
             ->from('pages')
-            ->where($queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)))
+            ->where($queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)))
             ->orderBy('sorting')
-            ->execute();
-        while ($row = $result->fetch()) {
+            ->executeQuery();
+        while ($row = $result->fetchAssociative()) {
             // IF admin, then it's OK
             if ($this->admin || $this->BE_USER->doesUserHaveAccess($row, $perms)) {
                 $inList .= $row['uid'] . ',';
@@ -6812,7 +7003,7 @@ class DataHandler implements LoggerAwareInterface
     public function tableReadOnly($table)
     {
         // Returns TRUE if table is readonly
-        return (bool)$GLOBALS['TCA'][$table]['ctrl']['readOnly'];
+        return (bool)($GLOBALS['TCA'][$table]['ctrl']['readOnly'] ?? false);
     }
 
     /**
@@ -6852,10 +7043,11 @@ class DataHandler implements LoggerAwareInterface
             $result = $queryBuilder
                 ->select('pid', 'uid', 't3ver_oid', 't3ver_wsid')
                 ->from('pages')
-                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($destinationId, \PDO::PARAM_INT)))
-                ->execute();
-            if ($row = $result->fetch()) {
-                BackendUtility::fixVersioningPid('pages', $row);
+                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($destinationId, Connection::PARAM_INT)))
+                ->executeQuery();
+            if ($row = $result->fetchAssociative()) {
+                // Ensure that the moved location is used as the PID value
+                BackendUtility::workspaceOL('pages', $row, $this->BE_USER->workspace);
                 if ($row['pid'] == $id) {
                     return false;
                 }
@@ -6899,7 +7091,7 @@ class DataHandler implements LoggerAwareInterface
     /**
      * Checks if there are records on a page from tables that are not allowed
      *
-     * @param int $page_uid Page ID
+     * @param int|string $page_uid Page ID
      * @param int $doktype Page doktype
      * @return bool|array Returns a list of the tables that are 'present' on the page but not allowed with the page_uid/doktype
      * @internal should only be used from within DataHandler
@@ -6913,7 +7105,7 @@ class DataHandler implements LoggerAwareInterface
         }
         $allowedTableList = $GLOBALS['PAGES_TYPES'][$doktype]['allowedTables'] ?? $GLOBALS['PAGES_TYPES']['default']['allowedTables'];
         // If all tables are allowed, return early
-        if (strpos($allowedTableList, '*') !== false) {
+        if (str_contains($allowedTableList, '*')) {
             return false;
         }
         $allowedArray = GeneralUtility::trimExplode(',', $allowedTableList, true);
@@ -6931,10 +7123,10 @@ class DataHandler implements LoggerAwareInterface
                 ->from($table)
                 ->where($queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($page_uid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($page_uid, Connection::PARAM_INT)
                 ))
-                ->execute()
-                ->fetchColumn(0);
+                ->executeQuery()
+                ->fetchOne();
             if ($count) {
                 $tableList[] = $table;
             }
@@ -6964,9 +7156,9 @@ class DataHandler implements LoggerAwareInterface
             $row = $queryBuilder
                 ->select('*')
                 ->from('pages')
-                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)))
-                ->execute()
-                ->fetch();
+                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)))
+                ->executeQuery()
+                ->fetchAssociative();
             if ($row) {
                 $this->pageCache[$id] = $row;
             }
@@ -6995,9 +7187,9 @@ class DataHandler implements LoggerAwareInterface
         $result = $queryBuilder
             ->select(...GeneralUtility::trimExplode(',', $fieldList))
             ->from($table)
-            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)))
-            ->execute()
-            ->fetch();
+            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)))
+            ->executeQuery()
+            ->fetchAssociative();
         return $result ?: null;
     }
 
@@ -7006,12 +7198,12 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param string $table Record table name
      * @param int $id Record UID
-     * @param int|string $perms Permission restrictions to observe: Either an integer that will be bitwise AND'ed or a string, which points to a key in the ->pMap array. With TYPO3 v11, only integers are allowed
+     * @param int $perms Permission restrictions to observe: An integer that will be bitwise AND'ed.
      * @param string $fieldList - fields - default is '*'
      * @throws \RuntimeException
-     * @return array|bool Row if exists and accessible, false otherwise
+     * @return array<string,mixed>|false Row if exists and accessible, false otherwise
      */
-    protected function recordInfoWithPermissionCheck(string $table, int $id, $perms, string $fieldList = '*')
+    protected function recordInfoWithPermissionCheck(string $table, int $id, int $perms, string $fieldList = '*')
     {
         if ($this->bypassAccessCheckForRecords) {
             $columns = GeneralUtility::trimExplode(',', $fieldList, true);
@@ -7021,32 +7213,11 @@ class DataHandler implements LoggerAwareInterface
 
             $record = $queryBuilder->select(...$columns)
                 ->from($table)
-                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)))
-                ->execute()
-                ->fetch();
+                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)))
+                ->executeQuery()
+                ->fetchAssociative();
 
             return $record ?: false;
-        }
-        // Processing the incoming $perms (from possible string to integer that can be AND'ed)
-        if (!MathUtility::canBeInterpretedAsInteger($perms)) {
-            trigger_error('Support for handing in permissions as string into "recordInfoWithPermissionCheck" will be not be supported with TYPO3 v11 anymore. Use the Permission BitSet class instead.', E_USER_DEPRECATED);
-            if ($table !== 'pages') {
-                switch ($perms) {
-                    case 'edit':
-                    case 'delete':
-                    case 'new':
-                        // This holds it all in case the record is not page!!
-                        if ($table === 'sys_file_reference' && array_key_exists('pages', $this->datamap)) {
-                            $perms = 'edit';
-                        } else {
-                            $perms = 'editcontent';
-                        }
-                        break;
-                }
-            }
-            $perms = (int)(Permission::getMap()[$perms] ?? 0);
-        } else {
-            $perms = (int)$perms;
         }
         if (!$perms) {
             throw new \RuntimeException('Internal ERROR: no permissions to check for non-admin user', 1270853920);
@@ -7063,10 +7234,9 @@ class DataHandler implements LoggerAwareInterface
                 $output = $queryBuilder
                     ->select(...$columns)
                     ->from($table)
-                    ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)))
-                    ->execute()
-                    ->fetch();
-                BackendUtility::fixVersioningPid($table, $output, true);
+                    ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)))
+                    ->executeQuery()
+                    ->fetchAssociative();
                 // If record found, check page as well:
                 if (is_array($output)) {
                     // Looking up the page for record:
@@ -7116,14 +7286,12 @@ class DataHandler implements LoggerAwareInterface
     public function getRecordPropertiesFromRow($table, $row)
     {
         if ($GLOBALS['TCA'][$table]) {
-            BackendUtility::fixVersioningPid($table, $row);
-            $liveUid = ($row['t3ver_oid'] ?? null) ? $row['t3ver_oid'] : $row['uid'];
+            $liveUid = ($row['t3ver_oid'] ?? null) ? ($row['t3ver_oid'] ?? null) : ($row['uid'] ?? null);
             return [
                 'header' => BackendUtility::getRecordTitle($table, $row),
-                'pid' => $row['pid'],
-                'event_pid' => $this->eventPid($table, (int)$liveUid, $row['pid']),
-                't3ver_state' => BackendUtility::isTableWorkspaceEnabled($table) ? $row['t3ver_state'] : '',
-                '_ORIG_pid' => $row['_ORIG_pid']
+                'pid' => $row['pid'] ?? null,
+                'event_pid' => $this->eventPid($table, (int)$liveUid, $row['pid'] ?? null),
+                't3ver_state' => BackendUtility::isTableWorkspaceEnabled($table) ? ($row['t3ver_state'] ?? '') : '',
             ];
         }
         return null;
@@ -7167,9 +7335,9 @@ class DataHandler implements LoggerAwareInterface
 
                 $types = [];
                 $platform = $connection->getDatabasePlatform();
-                if ($platform instanceof SQLServerPlatform) {
-                    // mssql needs to set proper PARAM_LOB and others to update fields
-                    $tableDetails = $connection->getSchemaManager()->listTableDetails($table);
+                if ($platform instanceof SQLServerPlatform || $platform instanceof PostgreSQLPlatform) {
+                    // mssql and postgres needs to set proper PARAM_LOB and others to update fields.
+                    $tableDetails = $connection->createSchemaManager()->listTableDetails($table);
                     foreach ($fieldArray as $columnName => $columnValue) {
                         $types[$columnName] = $tableDetails->getColumn($columnName)->getType()->getBindingType();
                     }
@@ -7193,7 +7361,7 @@ class DataHandler implements LoggerAwareInterface
                     }
                     if ($this->enableLogging) {
                         if ($this->checkStoredRecords) {
-                            $newRow = $this->checkStoredRecord($table, $id, $fieldArray, SystemLogDatabaseAction::UPDATE);
+                            $newRow = $this->checkStoredRecord($table, $id, $fieldArray, SystemLogDatabaseAction::UPDATE) ?? [];
                         } else {
                             $newRow = $fieldArray;
                             $newRow['uid'] = $id;
@@ -7239,8 +7407,11 @@ class DataHandler implements LoggerAwareInterface
                 // This feature is used by the import functionality to force a new record to have a certain UID value.
                 // This is only recommended for use when the destination server is a passive mirror of another server.
                 // As a security measure this feature is available only for Admin Users (for now)
+                // The value of $this->suggestedInsertUids["table":"uid"] is either string 'DELETE' (ext:impexp) to trigger
+                // a blind delete of any possibly existing row before insert with forced uid, or boolean true (testing-framework)
+                // to only force the uid insert and skipping deletion of an existing row.
                 $suggestedUid = (int)$suggestedUid;
-                if ($this->BE_USER->isAdmin() && $suggestedUid && $this->suggestedInsertUids[$table . ':' . $suggestedUid]) {
+                if ($this->BE_USER->isAdmin() && $suggestedUid && ($this->suggestedInsertUids[$table . ':' . $suggestedUid] ?? false)) {
                     // When the value of ->suggestedInsertUids[...] is "DELETE" it will try to remove the previous record
                     if ($this->suggestedInsertUids[$table . ':' . $suggestedUid] === 'DELETE') {
                         $this->hardDeleteSingleRecord($table, (int)$suggestedUid);
@@ -7281,7 +7452,7 @@ class DataHandler implements LoggerAwareInterface
                     if ($this->enableLogging) {
                         // Checking the record is properly saved if configured
                         if ($this->checkStoredRecords) {
-                            $newRow = $this->checkStoredRecord($table, $id, $fieldArray, SystemLogDatabaseAction::INSERT);
+                            $newRow = $this->checkStoredRecord($table, $id, $fieldArray, SystemLogDatabaseAction::INSERT) ?? [];
                         } else {
                             $newRow = $fieldArray;
                             $newRow['uid'] = $id;
@@ -7309,9 +7480,7 @@ class DataHandler implements LoggerAwareInterface
                     }
                     return $id;
                 }
-                if ($this->enableLogging) {
-                    $this->log($table, $id, SystemLogDatabaseAction::INSERT, 0, SystemLogErrorClassification::SYSTEM_ERROR, 'SQL error: \'%s\' (%s)', 12, [$insertErrorMessage, $table . ':' . $id]);
-                }
+                $this->log($table, 0, SystemLogDatabaseAction::INSERT, 0, SystemLogErrorClassification::SYSTEM_ERROR, 'SQL error: \'%s\' (%s)', 12, [$insertErrorMessage, $table . ':' . $id]);
             }
         }
         return null;
@@ -7323,7 +7492,7 @@ class DataHandler implements LoggerAwareInterface
      * @param string $table Record table name
      * @param int $id Record uid
      * @param array $fieldArray Array of field=>value pairs to insert/update
-     * @param string $action Action, for logging only.
+     * @param int $action Action, for logging only.
      * @return array|null Selected row
      * @see insertDB()
      * @see updateDB()
@@ -7339,9 +7508,9 @@ class DataHandler implements LoggerAwareInterface
             $row = $queryBuilder
                 ->select('*')
                 ->from($table)
-                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)))
-                ->execute()
-                ->fetch();
+                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)))
+                ->executeQuery()
+                ->fetchAssociative();
 
             if (!empty($row)) {
                 // Traverse array of values that was inserted into the database and compare with the actually stored value:
@@ -7350,7 +7519,7 @@ class DataHandler implements LoggerAwareInterface
                     if (!$this->checkStoredRecords_loose || $value || $row[$key]) {
                         if (is_float($row[$key])) {
                             // if the database returns the value as double, compare it as double
-                            if ((double)$value !== (double)$row[$key]) {
+                            if ((float)$value !== (float)$row[$key]) {
                                 $errors[] = $key;
                             }
                         } else {
@@ -7363,7 +7532,7 @@ class DataHandler implements LoggerAwareInterface
                                 // and database returns the field as a string with the least required amount of
                                 // significant digits, i.e. "0.00" being saved and "0" being read back.
                                 if (is_numeric($value) && is_numeric($row[$key])) {
-                                    if ((double)$value === (double)$row[$key]) {
+                                    if ((float)$value === (float)$row[$key]) {
                                         continue;
                                     }
                                 }
@@ -7374,13 +7543,7 @@ class DataHandler implements LoggerAwareInterface
                 }
                 // Set log message if there were fields with unmatching values:
                 if (!empty($errors)) {
-                    $message = sprintf(
-                        'These fields of record %d in table "%s" have not been saved correctly: %s! The values might have changed due to type casting of the database.',
-                        $id,
-                        $table,
-                        implode(', ', $errors)
-                    );
-                    $this->log($table, $id, $action, 0, SystemLogErrorClassification::USER_ERROR, $message);
+                    $this->log($table, $id, $action, 0, SystemLogErrorClassification::USER_ERROR, 'These fields of record {id} in table "{table}" have not been saved correctly: {fields}! The values might have changed due to type casting of the database.', -1, ['id' => $id, 'table' => $table, 'fields' => implode(', ', $errors)]);
                 }
                 // Return selected rows:
                 return $row;
@@ -7396,10 +7559,9 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param string $table Table name
      * @param int $id Record ID
-     * @param int $logId Log entry ID, important for linking between log and history views
      * @internal should only be used from within DataHandler
      */
-    public function setHistory($table, $id, $logId)
+    public function setHistory($table, $id)
     {
         if (isset($this->historyRecords[$table . ':' . $id])) {
             $this->getRecordHistoryStore()->modifyRecord(
@@ -7419,8 +7581,8 @@ class DataHandler implements LoggerAwareInterface
         return GeneralUtility::makeInstance(
             RecordHistoryStore::class,
             RecordHistoryStore::USER_BACKEND,
-            $this->BE_USER->user['uid'],
-            $this->BE_USER->user['ses_backuserid'] ?? null,
+            (int)$this->BE_USER->user['uid'],
+            (int)$this->BE_USER->getOriginalUserIdWhenInSwitchUserMode(),
             $GLOBALS['EXEC_TIME'],
             $this->BE_USER->workspace
         );
@@ -7432,10 +7594,10 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param string $table Table name
      * @param int $uid Record UID
-     * @param int $workspace Workspace the record lives in
+     * @param int|null $workspace Workspace the record lives in
      * @internal should only be used from within DataHandler
      */
-    public function updateRefIndex($table, $uid, int $workspace = null): void
+    public function updateRefIndex($table, $uid, ?int $workspace = null): void
     {
         if ($workspace === null) {
             $workspace = (int)$this->BE_USER->workspace;
@@ -7452,10 +7614,22 @@ class DataHandler implements LoggerAwareInterface
      * @param string $table Table name, used as tablename and ref_table
      * @param int $uid Record uid, used as recuid and ref_uid
      * @param int $workspace Workspace the record lives in
+     * @internal should only be used from within DataHandler
      */
     public function registerReferenceIndexRowsForDrop(string $table, int $uid, int $workspace): void
     {
         $this->referenceIndexUpdater->registerForDrop($table, $uid, $workspace);
+    }
+
+    /**
+     * Helper method to access referenceIndexUpdater->registerUpdateForReferencesToItem()
+     * from within workspace DataHandlerHook.
+     *
+     * @internal Exists only for workspace DataHandlerHook. May vanish any time.
+     */
+    public function registerReferenceIndexUpdateForReferencesToItem(string $table, int $uid, int $workspace, ?int $targetWorkspace = null): void
+    {
+        $this->referenceIndexUpdater->registerUpdateForReferencesToItem($table, $uid, $workspace, $targetWorkspace);
     }
 
     /*********************************************
@@ -7509,24 +7683,30 @@ class DataHandler implements LoggerAwareInterface
         $queryBuilder
             ->select($sortColumn, 'pid', 'uid')
             ->from($table);
+        if ($considerWorkspaces) {
+            $queryBuilder->addSelect('t3ver_state');
+        }
 
         // find and return the sorting value for the first record on that pid
         if ($pid >= 0) {
             // Fetches the first record (lowest sorting) under this pid
             $queryBuilder
-                ->where($queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)));
+                ->where($queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)));
 
             if ($considerWorkspaces) {
                 $queryBuilder->andWhere(
-                    $queryBuilder->expr()->eq('t3ver_oid', 0)
+                    $queryBuilder->expr()->orX(
+                        $queryBuilder->expr()->eq('t3ver_oid', 0),
+                        $queryBuilder->expr()->eq('t3ver_state', VersionState::MOVE_POINTER)
+                    )
                 );
             }
             $row = $queryBuilder
                 ->orderBy($sortColumn, 'ASC')
                 ->addOrderBy('uid', 'ASC')
                 ->setMaxResults(1)
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
             if (!empty($row)) {
                 // The top record was the record itself, so we return its current sorting value
@@ -7551,25 +7731,27 @@ class DataHandler implements LoggerAwareInterface
         $row = $queryBuilder
                 ->where($queryBuilder->expr()->eq(
                     'uid',
-                    $queryBuilder->createNamedParameter(abs($pid), \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(abs($pid), Connection::PARAM_INT)
                 ))
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
         // There is a previous record
         if (!empty($row)) {
-            // Look, if the record UID happens to be an offline record. If so, find its live version.
-            // Offline uids will be used when a page is versionized as "branch" so this is when we must correct
-            // - otherwise a pid of "-1" and a wrong sort-row number is returned which we don't want.
-            if ($lookForLiveVersion = BackendUtility::getLiveVersionOfRecord($table, $row['uid'], $sortColumn . ',pid,uid')) {
+            $row += [
+                't3ver_state' => 0,
+                'uid' => 0,
+            ];
+            // Look if the record UID happens to be a versioned record. If so, find its live version.
+            // If this is already a moved record in workspace, this is not needed
+            if ((int)$row['t3ver_state'] !== VersionState::MOVE_POINTER && $lookForLiveVersion = BackendUtility::getLiveVersionOfRecord($table, $row['uid'], $sortColumn . ',pid,uid')) {
                 $row = $lookForLiveVersion;
-            }
-            // Fetch move placeholder, since it might point to a new page in the current workspace.
-            // Only do that if we're not inserting a record after itself, otherwise we'd update the
-            // move placeholder that we're currently trying to move around with data of itself.
-            $movePlaceholder = BackendUtility::getMovePlaceholder($table, $row['uid'], 'uid,pid,' . $sortColumn);
-            if ($movePlaceholder && ((int)$movePlaceholder['uid'] !== (int)$uid)) {
-                $row = $movePlaceholder;
+            } elseif ($considerWorkspaces && $this->BE_USER->workspace > 0) {
+                // In case the previous record is moved in the workspace, we need to fetch the information from this specific record
+                $versionedRecord = BackendUtility::getWorkspaceVersionOfRecord($this->BE_USER->workspace, $table, $row['uid'], $sortColumn . ',pid,uid,t3ver_state');
+                if (is_array($versionedRecord) && (int)$versionedRecord['t3ver_state'] === VersionState::MOVE_POINTER) {
+                    $row = $versionedRecord;
+                }
             }
             // If the record should be inserted after itself, keep the current sorting information:
             if ((int)$row['uid'] === (int)$uid) {
@@ -7584,11 +7766,11 @@ class DataHandler implements LoggerAwareInterface
                         ->where(
                             $queryBuilder->expr()->eq(
                                 'pid',
-                                $queryBuilder->createNamedParameter($row['pid'], \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($row['pid'], Connection::PARAM_INT)
                             ),
                             $queryBuilder->expr()->gte(
                                 $sortColumn,
-                                $queryBuilder->createNamedParameter($row[$sortColumn], \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($row[$sortColumn], Connection::PARAM_INT)
                             )
                         )
                         ->orderBy($sortColumn, 'ASC')
@@ -7597,13 +7779,16 @@ class DataHandler implements LoggerAwareInterface
 
                 if ($considerWorkspaces) {
                     $queryBuilder->andWhere(
-                        $queryBuilder->expr()->eq('t3ver_oid', 0)
+                        $queryBuilder->expr()->orX(
+                            $queryBuilder->expr()->eq('t3ver_oid', 0),
+                            $queryBuilder->expr()->eq('t3ver_state', VersionState::MOVE_POINTER)
+                        )
                     );
                 }
 
                 $subResults = $queryBuilder
-                    ->execute()
-                    ->fetchAll();
+                    ->executeQuery()
+                    ->fetchAllAssociative();
                 // Fetches the next record in order to calculate the in-between sortNumber
                 // There was a record afterwards
                 if (count($subResults) === 2) {
@@ -7639,10 +7824,10 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param string $table Table name
      * @param int $pid Page Uid in which to resort records
-     * @param int $sortingValue All sorting numbers larger than this number will be shifted
+     * @param int|null $sortingValue All sorting numbers larger than this number will be shifted
      * @see getSortNumber()
      */
-    protected function increaseSortingOfFollowingRecords(string $table, int $pid, int $sortingValue = null): void
+    protected function increaseSortingOfFollowingRecords(string $table, int $pid, ?int $sortingValue = null): void
     {
         $sortBy = $GLOBALS['TCA'][$table]['ctrl']['sortby'] ?? '';
         if ($sortBy) {
@@ -7650,7 +7835,7 @@ class DataHandler implements LoggerAwareInterface
 
             $queryBuilder
                 ->update($table)
-                ->where($queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)))
+                ->where($queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)))
                 ->set($sortBy, $queryBuilder->quoteIdentifier($sortBy) . ' + ' . $this->sortIntervals . ' + ' . $this->sortIntervals, false);
             if ($sortingValue !== null) {
                 $queryBuilder->andWhere($queryBuilder->expr()->gt($sortBy, $sortingValue));
@@ -7667,112 +7852,109 @@ class DataHandler implements LoggerAwareInterface
                 $queryBuilder->andWhere($queryBuilder->expr()->eq($deleteColumn, 0));
             }
 
-            $queryBuilder->execute();
+            $queryBuilder->executeStatement();
         }
     }
 
     /**
-     * Returning uid of previous localized record, if any, for tables with a "sortby" column
-     * Used when new localized records are created so that localized records are sorted in the same order as the default language records
+     * Returning uid of "previous" localized record, if any, for tables with a "sortby" column.
+     * Used when records are localized, so that localized records are sorted in the
+     * same order as the source language records.
      *
-     * For a given record (A) uid (record we're translating) it finds first default language record (from the same colpos)
-     * with sorting smaller than given record (B).
-     * Then it fetches a translated version of record B and returns it's uid.
+     * The uid of the returned record is later used to create the localized record "after"
+     * (higher sorting value) than the one the uid is returned of.
      *
-     * If there is no record B, or it has no translation in given language, the record A uid is returned.
-     * The localized record will be placed the after record which uid is returned.
+     * There are basically two scenarios:
+     * * The localized record is to be placed as the first record of the target pid/language
+     *   combination. In this case, there is no "before" record in this language. The method
+     *   returns input $uid, saying "insert the localized record with a higher sorting value
+     *   than the record the localization is created from".
+     * * There is a localized record "before" (lower sorting value) in the target pid/language
+     *   combination. For instance because source language element 2 is being translated and
+     *   source language element 1 has already been translated. In this case, the uid of the
+     *   'element 1' is returned, saying "insert the localized record with a higher sorting
+     *   value than the "before" record in this language.
+     *
+     * The algorithm first fetches the record of given input uid. It then looks if there is a
+     * record with a lower sorting value for this pid/language combination. If no, input uid
+     * is returned ("place with higher sorting than source language record"). If yes, it looks
+     * if there is a localization of that source record in the target language and return the
+     * uid of that target language record ("place with higher sorting that this traget language
+     * record"). When dealing with table tt_content, colpos is also taken into account.
      *
      * @param string $table Table name
-     * @param int $uid Uid of default language record
-     * @param int $pid Pid of default language record
-     * @param int $language Language of localization
+     * @param int $uid Uid of source language record
+     * @param int $pid Pid of source language record
+     * @param int $targetLanguage Target language id
      * @return int uid of record after which the localized record should be inserted
      */
-    protected function getPreviousLocalizedRecordUid($table, $uid, $pid, $language)
+    protected function getPreviousLocalizedRecordUid($table, $uid, $pid, $targetLanguage)
     {
         $previousLocalizedRecordUid = $uid;
         $sortColumn = $GLOBALS['TCA'][$table]['ctrl']['sortby'] ?? '';
-        if ($sortColumn) {
-            $select = [$sortColumn, 'pid', 'uid'];
-            // For content elements, we also need the colPos
-            if ($table === 'tt_content') {
-                $select[] = 'colPos';
-            }
-            // Get the sort value of the default language record
-            $row = BackendUtility::getRecord($table, $uid, implode(',', $select));
-            if (is_array($row)) {
-                $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
-                $this->addDeleteRestriction($queryBuilder->getRestrictions()->removeAll());
+        if (!$sortColumn) {
+            return $previousLocalizedRecordUid;
+        }
 
-                $queryBuilder
-                    ->select(...$select)
-                    ->from($table)
-                    ->where(
-                        $queryBuilder->expr()->eq(
-                            'pid',
-                            $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)
-                        ),
-                        $queryBuilder->expr()->eq(
-                            $GLOBALS['TCA'][$table]['ctrl']['languageField'],
-                            $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
-                        ),
-                        $queryBuilder->expr()->lt(
-                            $sortColumn,
-                            $queryBuilder->createNamedParameter($row[$sortColumn], \PDO::PARAM_INT)
-                        )
-                    )
-                    ->orderBy($sortColumn, 'DESC')
-                    ->addOrderBy('uid', 'DESC')
-                    ->setMaxResults(1);
-                if ($table === 'tt_content') {
-                    $queryBuilder
-                        ->andWhere(
-                            $queryBuilder->expr()->eq(
-                                'colPos',
-                                $queryBuilder->createNamedParameter($row['colPos'], \PDO::PARAM_INT)
-                            )
-                        );
-                }
-                // If there is an element, find its localized record in specified localization language on this page
-                if ($previousRow = $queryBuilder->execute()->fetch()) {
-                    $previousLocalizedRecord = BackendUtility::getRecordLocalization($table, $previousRow['uid'], $language, 'pid=' . (int)$pid);
-                    if (is_array($previousLocalizedRecord[0])) {
-                        $previousLocalizedRecordUid = $previousLocalizedRecord[0]['uid'];
-                    }
-                }
+        // Typically l10n_parent
+        $transOrigPointerField = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'];
+        // Typically sys_language_uid
+        $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'];
+
+        $select = [$sortColumn, $languageField, $transOrigPointerField, 'pid', 'uid'];
+        // For content elements, we also need the colPos
+        if ($table === 'tt_content') {
+            $select[] = 'colPos';
+        }
+
+        // Get the sort value and some other details of the source language record
+        $row = BackendUtility::getRecord($table, $uid, implode(',', $select));
+        if (!is_array($row)) {
+            // This if may be obsolete ... didn't the callee already check if the source record exists?
+            return $previousLocalizedRecordUid;
+        }
+
+        // Try to find a "before" record in source language
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
+        $this->addDeleteRestriction($queryBuilder->getRestrictions()->removeAll());
+        $queryBuilder
+            ->select(...$select)
+            ->from($table)
+            ->where(
+                $queryBuilder->expr()->eq(
+                    'pid',
+                    $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)
+                ),
+                $queryBuilder->expr()->eq(
+                    $languageField,
+                    $queryBuilder->createNamedParameter($row[$languageField], Connection::PARAM_INT)
+                ),
+                $queryBuilder->expr()->lt(
+                    $sortColumn,
+                    $queryBuilder->createNamedParameter($row[$sortColumn], Connection::PARAM_INT)
+                )
+            )
+            ->orderBy($sortColumn, 'DESC')
+            ->addOrderBy('uid', 'DESC')
+            ->setMaxResults(1);
+        if ($table === 'tt_content') {
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->eq(
+                    'colPos',
+                    $queryBuilder->createNamedParameter($row['colPos'], Connection::PARAM_INT)
+                )
+            );
+        }
+        // If there is a "before" record in source language, see if it is localized to target language.
+        // If so, return uid of target language record.
+        if ($previousRow = $queryBuilder->executeQuery()->fetchAssociative()) {
+            $previousLocalizedRecord = BackendUtility::getRecordLocalization($table, $previousRow['uid'], $targetLanguage, 'pid=' . (int)$pid);
+            if (isset($previousLocalizedRecord[0]) && is_array($previousLocalizedRecord[0])) {
+                $previousLocalizedRecordUid = $previousLocalizedRecord[0]['uid'];
             }
         }
+
         return $previousLocalizedRecordUid;
-    }
-
-    /**
-     * Setting up perms_* fields in $fieldArray based on TSconfig input
-     * Used for new pages
-     *
-     * @param array $fieldArray Field Array, returned with modifications
-     * @param array $TSConfig_p TSconfig properties
-     * @return array Modified Field Array
-     * @deprecated will be removed in TYPO3 v11.0 - Use PagePermissionAssembler instead.
-     */
-    public function setTSconfigPermissions($fieldArray, $TSConfig_p)
-    {
-        trigger_error('DataHandler->setTSconfigPermissions will be removed in TYPO3 v11.0. Use the PagePermissionAssembler API instead.', E_USER_DEPRECATED);
-        if ((string)$TSConfig_p['userid'] !== '') {
-            $fieldArray['perms_userid'] = (int)$TSConfig_p['userid'];
-        }
-        if ((string)$TSConfig_p['groupid'] !== '') {
-            $fieldArray['perms_groupid'] = (int)$TSConfig_p['groupid'];
-        }
-        if ((string)$TSConfig_p['user'] !== '') {
-            $fieldArray['perms_user'] = MathUtility::canBeInterpretedAsInteger($TSConfig_p['user']) ? $TSConfig_p['user'] : $this->assemblePermissions($TSConfig_p['user']);
-        }
-        if ((string)$TSConfig_p['group'] !== '') {
-            $fieldArray['perms_group'] = MathUtility::canBeInterpretedAsInteger($TSConfig_p['group']) ? $TSConfig_p['group'] : $this->assemblePermissions($TSConfig_p['group']);
-        }
-        if ((string)$TSConfig_p['everybody'] !== '') {
-            $fieldArray['perms_everybody'] = MathUtility::canBeInterpretedAsInteger($TSConfig_p['everybody']) ? $TSConfig_p['everybody'] : $this->assemblePermissions($TSConfig_p['everybody']);
-        }
-        return $fieldArray;
     }
 
     /**
@@ -7803,32 +7985,64 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param string $table Table name
      * @param array $incomingFieldArray Incoming array (passed by reference)
+     * @param int $pageId the PID of the table (where the record should be inserted)
      * @internal should only be used from within DataHandler
      */
-    public function addDefaultPermittedLanguageIfNotSet($table, &$incomingFieldArray)
+    protected function addDefaultPermittedLanguageIfNotSet(string $table, &$incomingFieldArray, int $pageId): void
     {
-        // Checking languages:
-        if ($GLOBALS['TCA'][$table]['ctrl']['languageField']) {
-            if (!isset($incomingFieldArray[$GLOBALS['TCA'][$table]['ctrl']['languageField']])) {
-                // Language field must be found in input row - otherwise it does not make sense.
-                $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-                    ->getQueryBuilderForTable('sys_language');
-                $queryBuilder->getRestrictions()
-                    ->removeAll()
-                    ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-                $queryBuilder
-                    ->select('uid')
-                    ->from('sys_language')
-                    ->where($queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)));
-                $rows = array_merge([['uid' => 0]], $queryBuilder->execute()->fetchAll(), [['uid' => -1]]);
-                foreach ($rows as $r) {
-                    if ($this->BE_USER->checkLanguageAccess($r['uid'])) {
-                        $incomingFieldArray[$GLOBALS['TCA'][$table]['ctrl']['languageField']] = $r['uid'];
-                        break;
-                    }
+        $languageFieldName = $GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? '';
+        if (empty($languageFieldName)) {
+            return;
+        }
+        if (isset($incomingFieldArray[$languageFieldName])) {
+            return;
+        }
+        try {
+            $site = GeneralUtility::makeInstance(SiteFinder::class)->getSiteByPageId($pageId);
+            // Checking languages
+            foreach ($site->getAvailableLanguages($this->BE_USER, false, $pageId) as $languageId => $language) {
+                $incomingFieldArray[$languageFieldName] = $languageId;
+                break;
+            }
+        } catch (SiteNotFoundException $e) {
+            // No site found, do not set a default language if nothing was set explicitly
+            return;
+        }
+    }
+
+    /**
+     * Find a site language by the given language ID for a specific page, and check for all available sites
+     * if the page ID is "0".
+     *
+     * Note: Currently, the first language matching the given id is used, while
+     *       there might be more languages with the same id in additional sites.
+     *
+     * @param int $pageId
+     * @param int $languageId
+     * @return SiteLanguage|null
+     */
+    protected function getSiteLanguageForPage(int $pageId, int $languageId): ?SiteLanguage
+    {
+        try {
+            // Try to fetch the site language from the pages' associated site
+            $site = GeneralUtility::makeInstance(SiteFinder::class)->getSiteByPageId($pageId);
+            return $site->getLanguageById($languageId);
+        } catch (SiteNotFoundException | \InvalidArgumentException $e) {
+            // In case no site language could be found, we might deal with the root node,
+            // we therefore try to fetch the site language from all available sites.
+            // NOTE: This has side effects, in case the SAME ID is used for different languages in different sites!
+            $sites = GeneralUtility::makeInstance(SiteFinder::class)->getAllSites();
+            foreach ($sites as $site) {
+                try {
+                    return $site->getLanguageById($languageId);
+                } catch (\InvalidArgumentException $e) {
+                    // language not found in site, continue
+                    continue;
                 }
             }
         }
+
+        return null;
     }
 
     /**
@@ -7841,7 +8055,7 @@ class DataHandler implements LoggerAwareInterface
      */
     public function overrideFieldArray($table, $data)
     {
-        if (is_array($this->overrideValues[$table])) {
+        if (isset($this->overrideValues[$table]) && is_array($this->overrideValues[$table])) {
             $data = array_merge($data, $this->overrideValues[$table]);
         }
         return $data;
@@ -7864,12 +8078,12 @@ class DataHandler implements LoggerAwareInterface
         $queryBuilder->getRestrictions()->removeAll();
         $currentRecord = $queryBuilder->select('*')
             ->from($table)
-            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)))
-            ->execute()
-            ->fetch();
+            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)))
+            ->executeQuery()
+            ->fetchAssociative();
         // If the current record exists (which it should...), begin comparison:
         if (is_array($currentRecord)) {
-            $tableDetails = $connection->getSchemaManager()->listTableDetails($table);
+            $tableDetails = $connection->createSchemaManager()->listTableDetails($table);
             $columnRecordTypes = [];
             foreach ($currentRecord as $columnName => $_) {
                 $columnRecordTypes[$columnName] = '';
@@ -7880,12 +8094,12 @@ class DataHandler implements LoggerAwareInterface
             }
             // Unset the fields which are similar:
             foreach ($fieldArray as $col => $val) {
-                $fieldConfiguration = $GLOBALS['TCA'][$table]['columns'][$col]['config'];
+                $fieldConfiguration = $GLOBALS['TCA'][$table]['columns'][$col]['config'] ?? [];
                 $isNullField = (!empty($fieldConfiguration['eval']) && GeneralUtility::inList($fieldConfiguration['eval'], 'null'));
 
                 // Unset fields if stored and submitted values are equal - except the current field holds MM relations.
                 // In general this avoids to store superfluous data which also will be visualized in the editing history.
-                if (!$fieldConfiguration['MM'] && $this->isSubmittedValueEqualToStoredValue($val, $currentRecord[$col], $columnRecordTypes[$col], $isNullField)) {
+                if (empty($fieldConfiguration['MM']) && $this->isSubmittedValueEqualToStoredValue($val, $currentRecord[$col], $columnRecordTypes[$col], $isNullField)) {
                     unset($fieldArray[$col]);
                 } else {
                     if (!isset($this->mmHistoryRecords[$table . ':' . $id]['oldRecord'][$col])) {
@@ -7925,66 +8139,20 @@ class DataHandler implements LoggerAwareInterface
         // Thus, check whether strings are the same or whether integer values are empty ("0" or "").
         if (!$allowNull) {
             $result = (string)$submittedValue === (string)$storedValue || $storedType === 'int' && (int)$storedValue === (int)$submittedValue;
-        // Null values are allowed, but currently there's a real (not NULL) value.
-        // Thus, ensure no NULL value was submitted and fallback to the regular behaviour.
+            // Null values are allowed, but currently there's a real (not NULL) value.
+            // Thus, ensure no NULL value was submitted and fallback to the regular behaviour.
         } elseif ($storedValue !== null) {
             $result = (
                 $submittedValue !== null
                 && $this->isSubmittedValueEqualToStoredValue($submittedValue, $storedValue, $storedType, false)
             );
-        // Null values are allowed, and currently there's a NULL value.
-        // Thus, check whether a NULL value was submitted.
+            // Null values are allowed, and currently there's a NULL value.
+            // Thus, check whether a NULL value was submitted.
         } else {
             $result = ($submittedValue === null);
         }
 
         return $result;
-    }
-
-    /**
-     * Calculates the bitvalue of the permissions given in a string, comma-separated
-     *
-     * @param string $string List of pMap strings
-     * @return int Integer mask
-     * @see setTSconfigPermissions()
-     * @see newFieldArray()
-     * @deprecated will be removed in TYPO3 v11.0 - Use PagePermissionAssembler instead.
-     */
-    public function assemblePermissions($string)
-    {
-        trigger_error('DataHandler->assemblePermissions will be removed in TYPO3 v11.0. Use the PagePermissionAssembler API instead.', E_USER_DEPRECATED);
-        $keyArr = GeneralUtility::trimExplode(',', $string, true);
-        $value = 0;
-        $permissionMap = Permission::getMap();
-        foreach ($keyArr as $key) {
-            if ($key && isset($permissionMap[$key])) {
-                $value |= $permissionMap[$key];
-            }
-        }
-        return $value;
-    }
-
-    /**
-     * Converts a HTML entity (like &#123;) to the character '123'
-     *
-     * @param string $input Input string
-     * @return string Output string
-     * @internal should only be used from within DataHandler
-     */
-    public function convNumEntityToByteValue($input)
-    {
-        $token = md5(microtime());
-        $parts = explode($token, preg_replace('/(&#([0-9]+);)/', $token . '\\2' . $token, $input));
-        foreach ($parts as $k => $v) {
-            if ($k % 2) {
-                $v = (int)$v;
-                // Just to make sure that control bytes are not converted.
-                if ($v > 32) {
-                    $parts[$k] = chr($v);
-                }
-            }
-        }
-        return implode('', $parts);
     }
 
     /**
@@ -8052,8 +8220,8 @@ class DataHandler implements LoggerAwareInterface
      */
     public function getTableEntries($table, $TSconfig)
     {
-        $tA = is_array($TSconfig['table.'][$table . '.']) ? $TSconfig['table.'][$table . '.'] : [];
-        $dA = is_array($TSconfig['default.']) ? $TSconfig['default.'] : [];
+        $tA = is_array($TSconfig['table.'][$table . '.'] ?? false) ? $TSconfig['table.'][$table . '.'] : [];
+        $dA = is_array($TSconfig['default.'] ?? false) ? $TSconfig['default.'] : [];
         ArrayUtility::mergeRecursiveWithOverrule($dA, $tA);
         return $dA;
     }
@@ -8073,8 +8241,8 @@ class DataHandler implements LoggerAwareInterface
             ->removeAll();
         $queryBuilder->select('pid')
             ->from($table)
-            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)));
-        if ($row = $queryBuilder->execute()->fetch()) {
+            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)));
+        if ($row = $queryBuilder->executeQuery()->fetchAssociative()) {
             return $row['pid'];
         }
         return false;
@@ -8088,7 +8256,12 @@ class DataHandler implements LoggerAwareInterface
     public function dbAnalysisStoreExec()
     {
         foreach ($this->dbAnalysisStore as $action) {
-            $id = BackendUtility::wsMapId($action[4], MathUtility::canBeInterpretedAsInteger($action[2]) ? $action[2] : $this->substNEWwithIDs[$action[2]]);
+            $idIsInteger = MathUtility::canBeInterpretedAsInteger($action[2]);
+            // If NEW id is not found in substitution array (due to errors), continue.
+            if (!$idIsInteger && !isset($this->substNEWwithIDs[$action[2]])) {
+                continue;
+            }
+            $id = BackendUtility::wsMapId($action[4], $idIsInteger ? $action[2] : $this->substNEWwithIDs[$action[2]]);
             if ($id) {
                 $action[0]->writeMM($action[1], $id, $action[3]);
             }
@@ -8115,14 +8288,14 @@ class DataHandler implements LoggerAwareInterface
             $queryBuilder
                 ->select('uid')
                 ->from('pages')
-                ->where($queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)))
+                ->where($queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)))
                 ->orderBy('sorting', 'DESC');
             if (!$this->admin) {
                 $queryBuilder->andWhere($this->BE_USER->getPagePermsClause(Permission::PAGE_SHOW));
             }
             if ((int)$this->BE_USER->workspace === 0) {
                 $queryBuilder->andWhere(
-                    $queryBuilder->expr()->eq('t3ver_wsid', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                    $queryBuilder->expr()->eq('t3ver_wsid', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT))
                 );
             } else {
                 $queryBuilder->andWhere($queryBuilder->expr()->in(
@@ -8130,10 +8303,10 @@ class DataHandler implements LoggerAwareInterface
                     $queryBuilder->createNamedParameter([0, $this->BE_USER->workspace], Connection::PARAM_INT_ARRAY)
                 ));
             }
-            $result = $queryBuilder->execute();
+            $result = $queryBuilder->executeQuery();
 
             $pages = [];
-            while ($row = $result->fetch()) {
+            while ($row = $result->fetchAssociative()) {
                 $pages[$row['uid']] = $row;
             }
 
@@ -8191,7 +8364,7 @@ class DataHandler implements LoggerAwareInterface
         $newData = [];
         foreach ($GLOBALS['TCA'][$table]['columns'] as $field => $conf) {
             if ($conf['config']['type'] === 'input' && (string)$curData[$field] !== '') {
-                $evalCodesArray = GeneralUtility::trimExplode(',', $conf['config']['eval'], true);
+                $evalCodesArray = GeneralUtility::trimExplode(',', $conf['config']['eval'] ?? '', true);
                 if (in_array('uniqueInPid', $evalCodesArray, true)) {
                     $newV = $this->getUnique($table, $field, $curData[$field], $uid, $curData['pid']);
                     if ((string)$newV !== (string)$curData[$field]) {
@@ -8220,7 +8393,7 @@ class DataHandler implements LoggerAwareInterface
         $newData = [];
         foreach ($GLOBALS['TCA'][$table]['columns'] as $field => $conf) {
             if ($conf['config']['type'] === 'slug' && (string)$curData[$field] !== '') {
-                $evalCodesArray = GeneralUtility::trimExplode(',', $conf['config']['eval'], true);
+                $evalCodesArray = GeneralUtility::trimExplode(',', $conf['config']['eval'] ?? '', true);
                 if (in_array('uniqueInSite', $evalCodesArray, true)) {
                     $helper = GeneralUtility::makeInstance(SlugHelper::class, $table, $field, $conf['config'], $workspaceId);
                     $state = RecordStateFactory::forName($table)->fromArray($curData);
@@ -8270,7 +8443,7 @@ class DataHandler implements LoggerAwareInterface
      */
     public function fixCopyAfterDuplFields($table, $uid, $prevUid, $update, $newData = [])
     {
-        if ($GLOBALS['TCA'][$table] && $GLOBALS['TCA'][$table]['ctrl']['copyAfterDuplFields']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['copyAfterDuplFields'] ?? false) {
             $prevData = $this->recordInfo($table, $prevUid, '*');
             $theFields = GeneralUtility::trimExplode(',', $GLOBALS['TCA'][$table]['ctrl']['copyAfterDuplFields'], true);
             foreach ($theFields as $field) {
@@ -8295,9 +8468,10 @@ class DataHandler implements LoggerAwareInterface
      *
      * @param int|string $value The value to be casted (e.g. '', '0', '1,2,3')
      * @param array $configuration The TCA configuration of the accordant field
+     * @param bool $isNew is the record new or not
      * @return int|string
      */
-    protected function castReferenceValue($value, array $configuration)
+    protected function castReferenceValue($value, array $configuration, bool $isNew)
     {
         if ((string)$value !== '') {
             return $value;
@@ -8305,6 +8479,10 @@ class DataHandler implements LoggerAwareInterface
 
         if (!empty($configuration['MM']) || !empty($configuration['foreign_field'])) {
             return 0;
+        }
+
+        if (!$isNew && isset($configuration['renderType']) && $configuration['renderType'] === 'selectCheckBox') {
+            return '';
         }
 
         if (array_key_exists('default', $configuration)) {
@@ -8323,7 +8501,12 @@ class DataHandler implements LoggerAwareInterface
      */
     public function isReferenceField($conf)
     {
-        return $conf['type'] === 'group' && $conf['internal_type'] === 'db' || $conf['type'] === 'select' && $conf['foreign_table'];
+        if (!isset($conf['type'])) {
+            return false;
+        }
+
+        return ($conf['type'] === 'group' && ($conf['internal_type'] ?? '') !== 'folder')
+            || (($conf['type'] === 'select' || $conf['type'] === 'category') && !empty($conf['foreign_table']));
     }
 
     /**
@@ -8336,14 +8519,14 @@ class DataHandler implements LoggerAwareInterface
      */
     public function getInlineFieldType($conf)
     {
-        if ($conf['type'] !== 'inline' || !$conf['foreign_table']) {
+        if (empty($conf['type']) || $conf['type'] !== 'inline' || empty($conf['foreign_table'])) {
             return false;
         }
-        if ($conf['foreign_field']) {
+        if ($conf['foreign_field'] ?? false) {
             // The reference to the parent is stored in a pointer field in the child record
             return 'field';
         }
-        if ($conf['MM']) {
+        if ($conf['MM'] ?? false) {
             // Regular MM intermediate table is used to store data
             return 'mm';
         }
@@ -8378,11 +8561,11 @@ class DataHandler implements LoggerAwareInterface
                 ->count('uid')
                 ->from($table)
                 ->where(
-                    $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)),
-                    $queryBuilder->expr()->eq($field, $queryBuilder->createNamedParameter($checkTitle, \PDO::PARAM_STR))
+                    $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)),
+                    $queryBuilder->expr()->eq($field, $queryBuilder->createNamedParameter($checkTitle, Connection::PARAM_STR))
                 )
-                ->execute()
-                ->fetchColumn(0);
+                ->executeQuery()
+                ->fetchOne();
             if ($rowCount) {
                 return $this->getCopyHeader($table, $pid, $field, $value, $count + 1, $checkTitle);
             }
@@ -8422,9 +8605,9 @@ class DataHandler implements LoggerAwareInterface
             $row = $query
                 ->select('pid')
                 ->from($table)
-                ->where($query->expr()->eq('uid', $query->createNamedParameter(abs($pid), \PDO::PARAM_INT)))
-                ->execute()
-                ->fetch();
+                ->where($query->expr()->eq('uid', $query->createNamedParameter(abs($pid), Connection::PARAM_INT)))
+                ->executeQuery()
+                ->fetchAssociative();
             $pid = (int)$row['pid'];
         }
         return $pid;
@@ -8471,8 +8654,8 @@ class DataHandler implements LoggerAwareInterface
                         'pid',
                         $query->createNamedParameter($pageIds, Connection::PARAM_INT_ARRAY)
                     ))
-                    ->execute()
-                    ->fetchColumn(0);
+                    ->executeQuery()
+                    ->fetchOne();
                 if ($count && ($this->tableReadOnly($table) || !$this->checkModifyAccessList($table))) {
                     $disallowedTables[] = $table;
                 }
@@ -8519,12 +8702,12 @@ class DataHandler implements LoggerAwareInterface
      */
     public function registerRecordIdForPageCacheClearing($table, $uid, $pid = null)
     {
-        if (!is_array(static::$recordsToClearCacheFor[$table])) {
+        if (!is_array(static::$recordsToClearCacheFor[$table] ?? false)) {
             static::$recordsToClearCacheFor[$table] = [];
         }
         static::$recordsToClearCacheFor[$table][] = (int)$uid;
         if ($pid !== null) {
-            if (!is_array(static::$recordPidsForDeletedRecords[$table])) {
+            if (!isset(static::$recordPidsForDeletedRecords[$table]) || !is_array(static::$recordPidsForDeletedRecords[$table])) {
                 static::$recordPidsForDeletedRecords[$table] = [];
             }
             static::$recordPidsForDeletedRecords[$table][$uid][] = (int)$pid;
@@ -8555,7 +8738,6 @@ class DataHandler implements LoggerAwareInterface
             }
         }
 
-        /** @var CacheManager $cacheManager */
         $cacheManager = $this->getCacheManager();
         $cacheManager->flushCachesInGroupByTags('pages', array_keys($tagsToClear));
 
@@ -8605,11 +8787,11 @@ class DataHandler implements LoggerAwareInterface
                 ->count('uid')
                 ->from($table)
                 ->where(
-                    $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)),
+                    $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)),
                     $queryBuilder->expr()->eq('t3ver_oid', 0)
                 )
-                ->execute()
-                ->fetchColumn();
+                ->executeQuery()
+                ->fetchOne();
             if ($count === 0) {
                 $clearCacheEnabled = false;
             }
@@ -8633,18 +8815,18 @@ class DataHandler implements LoggerAwareInterface
                     ->from('pages', 'A')
                     ->from('pages', 'B')
                     ->where(
-                        $queryBuilder->expr()->eq('A.uid', $queryBuilder->createNamedParameter($pageUid, \PDO::PARAM_INT)),
+                        $queryBuilder->expr()->eq('A.uid', $queryBuilder->createNamedParameter($pageUid, Connection::PARAM_INT)),
                         $queryBuilder->expr()->eq('B.pid', $queryBuilder->quoteIdentifier('A.pid')),
-                        $queryBuilder->expr()->gte('A.pid', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                        $queryBuilder->expr()->gte('A.pid', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT))
                     )
-                    ->execute();
+                    ->executeQuery();
 
                 $parentPageId = 0;
-                while ($row_tmp = $siblings->fetch()) {
+                while ($row_tmp = $siblings->fetchAssociative()) {
                     $pageIdsThatNeedCacheFlush[] = (int)$row_tmp['uid'];
                     $parentPageId = (int)$row_tmp['pid'];
                     // Add children as well:
-                    if ($TSConfig['clearCache_pageSiblingChildren']) {
+                    if ($TSConfig['clearCache_pageSiblingChildren'] ?? false) {
                         $siblingChildrenQuery = $connectionPool->getQueryBuilderForTable('pages');
                         $siblingChildrenQuery->getRestrictions()
                             ->removeAll()
@@ -8654,10 +8836,10 @@ class DataHandler implements LoggerAwareInterface
                             ->from('pages')
                             ->where($siblingChildrenQuery->expr()->eq(
                                 'pid',
-                                $siblingChildrenQuery->createNamedParameter($row_tmp['uid'], \PDO::PARAM_INT)
+                                $siblingChildrenQuery->createNamedParameter($row_tmp['uid'], Connection::PARAM_INT)
                             ))
-                            ->execute();
-                        while ($row_tmp2 = $siblingChildren->fetch()) {
+                            ->executeQuery();
+                        while ($row_tmp2 = $siblingChildren->fetchAssociative()) {
                             $pageIdsThatNeedCacheFlush[] = (int)$row_tmp2['uid'];
                         }
                     }
@@ -8667,7 +8849,7 @@ class DataHandler implements LoggerAwareInterface
                     $pageIdsThatNeedCacheFlush[] = $parentPageId;
                 }
                 // Add grand-parent as well if configured
-                if ($TSConfig['clearCache_pageGrandParent']) {
+                if ($TSConfig['clearCache_pageGrandParent'] ?? false) {
                     $parentQuery = $connectionPool->getQueryBuilderForTable('pages');
                     $parentQuery->getRestrictions()
                         ->removeAll()
@@ -8677,10 +8859,10 @@ class DataHandler implements LoggerAwareInterface
                         ->from('pages')
                         ->where($parentQuery->expr()->eq(
                             'uid',
-                            $parentQuery->createNamedParameter($parentPageId, \PDO::PARAM_INT)
+                            $parentQuery->createNamedParameter($parentPageId, Connection::PARAM_INT)
                         ))
-                        ->execute()
-                        ->fetch();
+                        ->executeQuery()
+                        ->fetchAssociative();
                     if (!empty($row_tmp)) {
                         $pageIdsThatNeedCacheFlush[] = (int)$row_tmp['pid'];
                     }
@@ -8689,7 +8871,7 @@ class DataHandler implements LoggerAwareInterface
                 // For other tables than "pages", delete cache for the records "parent page".
                 $pageIdsThatNeedCacheFlush[] = $pageUid = (int)$this->getPID($table, $uid);
                 // Add the parent page as well
-                if ($TSConfig['clearCache_pageGrandParent']) {
+                if ($TSConfig['clearCache_pageGrandParent'] ?? false) {
                     $parentQuery = $connectionPool->getQueryBuilderForTable('pages');
                     $parentQuery->getRestrictions()
                         ->removeAll()
@@ -8699,10 +8881,10 @@ class DataHandler implements LoggerAwareInterface
                         ->from('pages')
                         ->where($parentQuery->expr()->eq(
                             'uid',
-                            $parentQuery->createNamedParameter($pageUid, \PDO::PARAM_INT)
+                            $parentQuery->createNamedParameter($pageUid, Connection::PARAM_INT)
                         ))
-                        ->execute()
-                        ->fetch();
+                        ->executeQuery()
+                        ->fetchAssociative();
                     if (!empty($parentPageRecord)) {
                         $pageIdsThatNeedCacheFlush[] = (int)$parentPageRecord['pid'];
                     }
@@ -8734,7 +8916,7 @@ class DataHandler implements LoggerAwareInterface
         }
         return [
             $tagsToClear,
-            $clearCacheCommands
+            $clearCacheCommands,
         ];
     }
 
@@ -8824,7 +9006,7 @@ class DataHandler implements LoggerAwareInterface
             }
         }
         // flush cache by tag
-        if (GeneralUtility::isFirstPartOfStr(strtolower($cacheCmd), 'cachetag:')) {
+        if (str_starts_with(strtolower($cacheCmd), 'cachetag:')) {
             $cacheTag = substr($cacheCmd, 9);
             $tagsToFlush[] = $cacheTag;
         }
@@ -8851,7 +9033,7 @@ class DataHandler implements LoggerAwareInterface
      * @param string $table Table name the log entry is concerned with. Blank if NA
      * @param int $recuid Record UID. Zero if NA
      * @param int $action Action number: 0=No category, 1=new record, 2=update record, 3= delete record, 4= move record, 5= Check/evaluate
-     * @param int $recpid Normally 0 (zero). If set, it indicates that this log-entry is used to notify the backend of a record which is moved to another location
+     * @param int|string $recpid Normally 0 (zero). If set, it indicates that this log-entry is used to notify the backend of a record which is moved to another location
      * @param int $error The severity: 0 = message, 1 = error, 2 = System Error, 3 = security notice (admin), 4 warning
      * @param string $details Default error message in english
      * @param int $details_nr This number is unique for every combination of $type and $action. This is the error-message number, which can later be used to translate error messages. 0 if not categorized, -1 if temporary
@@ -8875,25 +9057,11 @@ class DataHandler implements LoggerAwareInterface
         if ($error > 0) {
             $detailMessage = $details;
             if (is_array($data)) {
-                $detailMessage = vsprintf($details, $data);
+                $detailMessage = $this->formatLogDetails($detailMessage, $data);
             }
             $this->errorLog[] = '[' . SystemLogType::DB . '.' . $action . '.' . $details_nr . ']: ' . $detailMessage;
         }
-        return $this->BE_USER->writelog(SystemLogType::DB, $action, $error, $details_nr, $details, $data, $table, $recuid, $recpid, $event_pid, $NEWid);
-    }
-
-    /**
-     * Simple logging function meant to be used when logging messages is not yet fixed.
-     *
-     * @param string $message Message string
-     * @param int $error Error code, see log()
-     * @return int Log entry UID
-     * @see log()
-     * @internal should only be used from within TYPO3 Core
-     */
-    public function newlog($message, $error = SystemLogErrorClassification::MESSAGE)
-    {
-        return $this->log('', 0, SystemLogGenericAction::UNDEFINED, 0, $error, $message, -1);
+        return $this->BE_USER->writelog(SystemLogType::DB, $action, $error, $details_nr, $details, $data, $table, abs((int)$recuid), $recpid, $event_pid, $NEWid);
     }
 
     /**
@@ -8908,26 +9076,23 @@ class DataHandler implements LoggerAwareInterface
             ->select('*')
             ->from('sys_log')
             ->where(
-                $queryBuilder->expr()->eq('type', $queryBuilder->createNamedParameter(1, \PDO::PARAM_INT)),
-                $queryBuilder->expr()->lt('action', $queryBuilder->createNamedParameter(256, \PDO::PARAM_INT)),
+                $queryBuilder->expr()->eq('type', $queryBuilder->createNamedParameter(SystemLogType::DB, Connection::PARAM_INT)),
                 $queryBuilder->expr()->eq(
                     'userid',
-                    $queryBuilder->createNamedParameter($this->BE_USER->user['uid'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->BE_USER->user['uid'], Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     'tstamp',
-                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($GLOBALS['EXEC_TIME'], Connection::PARAM_INT)
                 ),
-                $queryBuilder->expr()->neq('error', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                $queryBuilder->expr()->neq('error', $queryBuilder->createNamedParameter(SystemLogErrorClassification::MESSAGE, Connection::PARAM_INT))
             )
-            ->execute();
+            ->executeQuery();
 
-        while ($row = $result->fetch()) {
-            $log_data = unserialize($row['log_data']);
-            $msg = $row['error'] . ': ' . sprintf($row['details'], $log_data[0], $log_data[1], $log_data[2], $log_data[3], $log_data[4]);
-            /** @var FlashMessage $flashMessage */
-            $flashMessage = GeneralUtility::makeInstance(FlashMessage::class, $msg, '', $row['error'] === 4 ? FlashMessage::WARNING : FlashMessage::ERROR, true);
-            /** @var FlashMessageService $flashMessageService */
+        while ($row = $result->fetchAssociative()) {
+            $msg = $this->formatLogDetails($row['details'], $row['log_data'] ?? '');
+            $msg = $row['error'] . ': ' . $msg;
+            $flashMessage = GeneralUtility::makeInstance(FlashMessage::class, $msg, '', $row['error'] === SystemLogErrorClassification::WARNING ? FlashMessage::WARNING : FlashMessage::ERROR, true);
             $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
             $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
             $defaultFlashMessageQueue->enqueue($flashMessage);
@@ -8951,7 +9116,7 @@ class DataHandler implements LoggerAwareInterface
     {
         $localizationParentFieldName = $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'];
         $row = $this->recordInfo('pages', $pageId, $localizationParentFieldName);
-        $localizationParent = (int)$row[$localizationParentFieldName];
+        $localizationParent = (int)($row[$localizationParentFieldName] ?? 0);
         if ($localizationParent > 0) {
             return $localizationParent;
         }
@@ -8973,8 +9138,10 @@ class DataHandler implements LoggerAwareInterface
         $result = $fieldArray;
         foreach ($fieldArray as $field => $value) {
             if (!MathUtility::canBeInterpretedAsInteger($value)
+                && isset($GLOBALS['TCA'][$table]['columns'][$field]['config']['type'])
                 && $GLOBALS['TCA'][$table]['columns'][$field]['config']['type'] === 'inline'
-                && $GLOBALS['TCA'][$table]['columns'][$field]['config']['foreign_field']) {
+                && ($GLOBALS['TCA'][$table]['columns'][$field]['config']['foreign_field'] ?? false)
+            ) {
                 $result[$field] = count(GeneralUtility::trimExplode(',', $value, true));
             }
         }
@@ -8986,7 +9153,7 @@ class DataHandler implements LoggerAwareInterface
      * using DataHandler::deleteRecord() in this instance.
      *
      * @param string $tableName
-     * @param string $uid
+     * @param int $uid
      * @return bool
      * @internal should only be used from within TYPO3 Core
      */
@@ -9047,7 +9214,7 @@ class DataHandler implements LoggerAwareInterface
 
     /**
      * Resolves versioned records for the current workspace scope.
-     * Delete placeholders and move placeholders are substituted and removed.
+     * Delete placeholders are substituted and removed.
      *
      * @param string $tableName Name of the table to be processed
      * @param string $fieldNames List of the field names to be fetched
@@ -9062,7 +9229,6 @@ class DataHandler implements LoggerAwareInterface
         $sortingStatement = !empty($sortingField)
             ? [$connection->quoteIdentifier($sortingField)]
             : null;
-        /** @var PlainDataResolver $resolver */
         $resolver = GeneralUtility::makeInstance(
             PlainDataResolver::class,
             $tableName,
@@ -9082,6 +9248,114 @@ class DataHandler implements LoggerAwareInterface
         }
 
         return $records;
+    }
+
+    /**
+     * Evaluates if auto creation of a version of a record is allowed.
+     * Auto-creation of version: In offline workspace, test if versioning is
+     * enabled and look for workspace version of input record.
+     * If there is no versionized record found we will create one and save to that.
+     *
+     * @param string $table Table of the record
+     * @param int $id UID of record
+     * @param int|null $recpid PID of record
+     * @return bool TRUE if ok.
+     * @internal should only be used from within TYPO3 Core
+     */
+    protected function workspaceAllowAutoCreation(string $table, $id, $recpid): bool
+    {
+        // No version can be created in live workspace
+        if ($this->BE_USER->workspace === 0) {
+            return false;
+        }
+        // No versioning support for this table, so no version can be created
+        if (!BackendUtility::isTableWorkspaceEnabled($table)) {
+            return false;
+        }
+        if ($recpid < 0) {
+            return false;
+        }
+        // There must be no existing version of this record in workspace
+        if (BackendUtility::getWorkspaceVersionOfRecord($this->BE_USER->workspace, $table, $id, 'uid')) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Evaluates if a user is allowed to edit the offline version
+     *
+     * @param string $table Table of record
+     * @param array $record array where fields are at least: pid, t3ver_wsid, t3ver_stage (if versioningWS is set)
+     * @return string String error code, telling the failure state. FALSE=All ok
+     * @see workspaceCannotEditRecord()
+     * @internal this method will be moved to EXT:workspaces
+     */
+    public function workspaceCannotEditOfflineVersion(string $table, array $record)
+    {
+        if (!BackendUtility::isTableWorkspaceEnabled($table)) {
+            return 'Table does not support versioning.';
+        }
+        $versionState = new VersionState($record['t3ver_state']);
+        if ($versionState->equals(VersionState::NEW_PLACEHOLDER) || (int)$record['t3ver_oid'] > 0) {
+            return $this->workspaceCannotEditRecord($table, $record);
+        }
+        return 'Not an offline version';
+    }
+
+    /**
+     * Checking if editing of an existing record is allowed in current workspace if that is offline.
+     * Rules for editing in offline mode:
+     * - record supports versioning and is an offline version from workspace and has the current stage
+     * - or record (any) is in a branch where there is a page which is a version from the workspace
+     *   and where the stage is not preventing records
+     *
+     * @param string $table Table of record
+     * @param array|int $recData Integer (record uid) or array where fields are at least: pid, t3ver_wsid, t3ver_oid, t3ver_stage (if versioningWS is set)
+     * @return string String error code, telling the failure state. FALSE=All ok
+     * @internal should only be used from within TYPO3 Core
+     */
+    public function workspaceCannotEditRecord($table, $recData)
+    {
+        // Only test if the user is in a workspace
+        if ($this->BE_USER->workspace === 0) {
+            return false;
+        }
+        $tableSupportsVersioning = BackendUtility::isTableWorkspaceEnabled($table);
+        if (!is_array($recData)) {
+            $recData = BackendUtility::getRecord(
+                $table,
+                $recData,
+                'pid' . ($tableSupportsVersioning ? ',t3ver_oid,t3ver_wsid,t3ver_state,t3ver_stage' : '')
+            );
+        }
+        if (is_array($recData)) {
+            // We are testing a "version" (identified by having a t3ver_oid): it can be edited provided
+            // that workspace matches and versioning is enabled for the table.
+            $versionState = new VersionState($recData['t3ver_state'] ?? 0);
+            if ($tableSupportsVersioning
+                && (
+                    $versionState->equals(VersionState::NEW_PLACEHOLDER) || (int)(($recData['t3ver_oid'] ?? 0) > 0)
+                )
+            ) {
+                if ((int)$recData['t3ver_wsid'] !== $this->BE_USER->workspace) {
+                    // So does workspace match?
+                    return 'Workspace ID of record didn\'t match current workspace';
+                }
+                // So is the user allowed to "use" the edit stage within the workspace?
+                return $this->BE_USER->workspaceCheckStageForCurrent(0)
+                    ? false
+                    : 'User\'s access level did not allow for editing';
+            }
+            // Check if we are testing a "live" record
+            if ($this->BE_USER->workspaceAllowsLiveEditingInTable($table)) {
+                // Live records are OK in the current workspace
+                return false;
+            }
+            // If not offline, output error
+            return 'Online record was not in a workspace!';
+        }
+        return 'No record';
     }
 
     /**
@@ -9334,14 +9608,14 @@ class DataHandler implements LoggerAwareInterface
      * @param \TYPO3\CMS\Core\Database\Connection $connection
      * @param string $tableName
      * @return int
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      */
     protected function postProcessSqlServerInsert(Connection $connection, string $tableName): int
     {
         $id = $connection->lastInsertId($tableName);
         if (!((int)$id > 0)) {
             $table = $connection->quoteIdentifier($tableName);
-            $result = $connection->executeQuery('SELECT IDENT_CURRENT(\'' . $table . '\') AS id')->fetch();
+            $result = $connection->executeQuery('SELECT IDENT_CURRENT(\'' . $table . '\') AS id')->fetchAssociative();
             if (isset($result['id']) && $result['id'] > 0) {
                 $id = $result['id'];
             }
@@ -9377,11 +9651,11 @@ class DataHandler implements LoggerAwareInterface
                 $queryBuilder->expr()->eq('PGT.tablename', $queryBuilder->quote($tableName))
             )
             ->setMaxResults(1)
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
 
         if ($row !== false) {
-            $connection->exec(
+            $connection->executeStatement(
                 sprintf(
                     'SELECT SETVAL(%s, COALESCE(MAX(%s), 0)+1, FALSE) FROM %s',
                     $connection->quote($row['schemaname'] . '.' . $row['relname']),

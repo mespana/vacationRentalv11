@@ -19,11 +19,13 @@ namespace TYPO3\CMS\Backend\Controller;
 
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Backend\Form\Behavior\UpdateValueOnFieldChange;
 use TYPO3\CMS\Backend\Form\FormDataCompiler;
 use TYPO3\CMS\Backend\Form\FormDataGroup\TcaDatabaseRecord;
 use TYPO3\CMS\Backend\Form\NodeFactory;
 use TYPO3\CMS\Core\Configuration\FlexForm\FlexFormTools;
 use TYPO3\CMS\Core\Http\JsonResponse;
+use TYPO3\CMS\Core\Page\JavaScriptItems;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
@@ -125,7 +127,7 @@ class FormFlexAjaxController extends AbstractFormEngineAjaxController
                 ['data'][$flexFormSheetName]
                 ['lDEF'][$flexFormFieldName]
                 ['el'][$flexFormContainerIdentifier][$flexFormContainerName]['el']
-            )
+        )
             && is_array(
                 $formData['databaseRow'][$fieldName]
                 ['data'][$flexFormSheetName]
@@ -141,15 +143,14 @@ class FormFlexAjaxController extends AbstractFormEngineAjaxController
 
         $formData['parameterArray']['itemFormElName'] = 'data[' . $tableName . '][' . $formData['databaseRow']['uid'] . '][' . $fieldName . ']';
 
-        // JavaScript code for event handlers:
-        // @todo: see if we can get rid of this - used in group elements, and also for the "reload" on type field changes
+        // Client-side behavior for event handlers:
         $formData['parameterArray']['fieldChangeFunc'] = [];
-        $formData['parameterArray']['fieldChangeFunc']['TBE_EDITOR_fieldChanged'] = 'TBE_EDITOR.fieldChanged('
-            . GeneralUtility::quoteJSvalue($tableName)
-            . ',' . GeneralUtility::quoteJSvalue($formData['databaseRow']['uid'])
-            . ',' . GeneralUtility::quoteJSvalue($fieldName)
-            . ',' . GeneralUtility::quoteJSvalue($formData['parameterArray']['itemFormElName'])
-            . ');';
+        $formData['parameterArray']['fieldChangeFunc']['TBE_EDITOR_fieldChanged'] = new UpdateValueOnFieldChange(
+            $tableName,
+            (string)$formData['databaseRow']['uid'],
+            $fieldName,
+            $formData['parameterArray']['itemFormElName']
+        );
 
         // @todo: check GroupElement for usage of elementBaseName ... maybe kick that thing?
 
@@ -157,13 +158,16 @@ class FormFlexAjaxController extends AbstractFormEngineAjaxController
         $nodeFactory = GeneralUtility::makeInstance(NodeFactory::class);
         $formData['renderType'] = 'flexFormContainerContainer';
         $newContainerResult = $nodeFactory->create($formData)->render();
+        $scriptItems = GeneralUtility::makeInstance(JavaScriptItems::class);
 
         $jsonResult = [
             'html' => $newContainerResult['html'],
             'stylesheetFiles' => [],
+            'scriptItems' => $scriptItems,
             'scriptCall' => [],
         ];
 
+        // @todo deprecate with TYPO3 v12.0
         foreach ($newContainerResult['additionalJavaScriptPost'] as $singleAdditionalJavaScriptPost) {
             $jsonResult['scriptCall'][] = $singleAdditionalJavaScriptPost;
         }
@@ -178,22 +182,11 @@ class FormFlexAjaxController extends AbstractFormEngineAjaxController
                     $this->getLabelsFromLocalizationFile($additionalInlineLanguageLabelFile)
                 );
             }
-            $javaScriptCode = [];
-            $javaScriptCode[] = 'if (typeof TYPO3 === \'undefined\' || typeof TYPO3.lang === \'undefined\') {';
-            $javaScriptCode[] = '   TYPO3.lang = {}';
-            $javaScriptCode[] = '}';
-            $javaScriptCode[] = 'var additionalInlineLanguageLabels = ' . json_encode($labels) . ';';
-            $javaScriptCode[] = 'for (var attributeName in additionalInlineLanguageLabels) {';
-            $javaScriptCode[] = '   if (typeof TYPO3.lang[attributeName] === \'undefined\') {';
-            $javaScriptCode[] = '       TYPO3.lang[attributeName] = additionalInlineLanguageLabels[attributeName]';
-            $javaScriptCode[] = '   }';
-            $javaScriptCode[] = '}';
-
-            $jsonResult['scriptCall'][] = implode(LF, $javaScriptCode);
+            $scriptItems->addGlobalAssignment(['TYPO3' => ['lang' => $labels]]);
         }
-
-        $requireJsModule = $this->createExecutableStringRepresentationOfRegisteredRequireJsModules($newContainerResult);
-        $jsonResult['scriptCall'] = array_merge($requireJsModule, $jsonResult['scriptCall']);
+        $this->addRegisteredRequireJsModulesToJavaScriptItems($newContainerResult, $scriptItems);
+        // @todo deprecate modules with arbitrary JavaScript callback function in TYPO3 v12.0
+        $jsonResult['scriptCall'] = $this->createExecutableStringRepresentationOfRegisteredRequireJsModules($newContainerResult, true);
 
         return new JsonResponse($jsonResult);
     }

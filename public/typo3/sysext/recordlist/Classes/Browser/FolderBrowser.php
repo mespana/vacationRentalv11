@@ -15,7 +15,6 @@
 
 namespace TYPO3\CMS\Recordlist\Browser;
 
-use TYPO3\CMS\Backend\Tree\View\ElementBrowserFolderTreeView;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Resource\Folder;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
@@ -46,10 +45,7 @@ class FolderBrowser extends AbstractElementBrowser implements ElementBrowserInte
     {
         parent::initialize();
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/BrowseFolders');
-        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/LegacyTree', 'function() {
-            DragDrop.table = "folders";
-            Tree.registerDragDropHandlers();
-        }');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Tree/FileStorageBrowser');
     }
 
     /**
@@ -58,14 +54,14 @@ class FolderBrowser extends AbstractElementBrowser implements ElementBrowserInte
     protected function initVariables()
     {
         parent::initVariables();
-        $this->expandFolder = GeneralUtility::_GP('expandFolder');
+        $this->expandFolder = $this->getRequest()->getParsedBody()['expandFolder'] ?? $this->getRequest()->getQueryParams()['expandFolder'] ?? null;
     }
 
     /**
      * Session data for this class can be set from outside with this method.
      *
      * @param mixed[] $data Session data array
-     * @return array[] Session data and boolean which indicates that data needs to be stored in session because it's changed
+     * @return array<int, array|bool> Session data and boolean which indicates that data needs to be stored in session because it's changed
      */
     public function processSessionData($data)
     {
@@ -73,7 +69,7 @@ class FolderBrowser extends AbstractElementBrowser implements ElementBrowserInte
             $data['expandFolder'] = $this->expandFolder;
             $store = true;
         } else {
-            $this->expandFolder = $data['expandFolder'];
+            $this->expandFolder = $data['expandFolder'] ?? null;
             $store = false;
         }
         return [$data, $store];
@@ -89,11 +85,6 @@ class FolderBrowser extends AbstractElementBrowser implements ElementBrowserInte
             $selectedFolder = GeneralUtility::makeInstance(ResourceFactory::class)->getFolderObjectFromCombinedIdentifier($this->expandFolder);
         }
 
-        // Create folder tree:
-        $folderTree = GeneralUtility::makeInstance(ElementBrowserFolderTreeView::class);
-        $folderTree->setLinkParameterProvider($this);
-        $tree = $folderTree->getBrowsableTree();
-
         $folders = '';
         if ($selectedFolder) {
             $folders = $this->renderFolders($selectedFolder);
@@ -102,14 +93,21 @@ class FolderBrowser extends AbstractElementBrowser implements ElementBrowserInte
             $folders .= GeneralUtility::makeInstance(FolderUtilityRenderer::class, $this)->createFolder($selectedFolder);
         }
 
+        $contentOnly = (bool)($this->getRequest()->getQueryParams()['contentOnly'] ?? false);
         $this->setBodyTagParameters();
         $this->moduleTemplate->setTitle($this->getLanguageService()->getLL('folderSelector'));
         $view = $this->moduleTemplate->getView();
         $view->assignMultiple([
             'treeEnabled' => true,
-            'tree' => $tree,
-            'content' => $folders
+            'treeType' => 'folder',
+            'activeFolder' => $selectedFolder,
+            'initialNavigationWidth' => $this->getBackendUser()->uc['selector']['navigation']['width'] ?? 250,
+            'content' => $folders,
+            'contentOnly' => $contentOnly,
         ]);
+        if ($contentOnly) {
+            return $view->render();
+        }
         return $this->moduleTemplate->renderContent();
     }
 
@@ -148,7 +146,7 @@ class FolderBrowser extends AbstractElementBrowser implements ElementBrowserInte
             // Create links for adding the folder:
             $aTag = '<a href="#" data-folder-id="' . htmlspecialchars($subFolderIdentifier) . '" data-close="0">';
             $aTag_alt = '<a href="#" data-folder-id="' . htmlspecialchars($subFolderIdentifier) . '" data-close="1">';
-            if (strpos($subFolderIdentifier, ',') !== false || strpos($subFolderIdentifier, '|') !== false) {
+            if (str_contains($subFolderIdentifier, ',') || str_contains($subFolderIdentifier, '|')) {
                 // In case an invalid character is in the filepath, display error message:
                 $errorMessage = sprintf(htmlspecialchars($lang->getLL('invalidChar')), ', |');
                 $aTag = '<a href="#" class="t3js-folderIdError" data-message="' . $errorMessage . '">';
@@ -181,16 +179,6 @@ class FolderBrowser extends AbstractElementBrowser implements ElementBrowserInte
     }
 
     /**
-     * @return string[] Array of body-tag attributes
-     */
-    protected function getBodyTagAttributes()
-    {
-        return [
-            'data-mode' => 'folder'
-        ];
-    }
-
-    /**
      * @param array $values Array of values to include into the parameters
      * @return string[] Array of parameters which have to be added to URLs
      */
@@ -199,7 +187,7 @@ class FolderBrowser extends AbstractElementBrowser implements ElementBrowserInte
         return [
             'mode' => 'folder',
             'expandFolder' => $values['identifier'] ?? $this->expandFolder,
-            'bparams' => $this->bparams
+            'bparams' => $this->bparams,
         ];
     }
 

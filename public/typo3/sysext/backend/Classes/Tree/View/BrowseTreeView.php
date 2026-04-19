@@ -27,53 +27,6 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 class BrowseTreeView extends AbstractTreeView
 {
     /**
-     * @var array
-     */
-    public $fieldArray = [
-        'uid',
-        'pid',
-        'title',
-        'doktype',
-        'nav_title',
-        'mount_pid',
-        'php_tree_stop',
-        't3ver_state',
-        'hidden',
-        'starttime',
-        'endtime',
-        'fe_group',
-        'module',
-        'extendToSubpages',
-        'nav_hide',
-        't3ver_wsid',
-        't3ver_move_id',
-        'is_siteroot'
-    ];
-
-    /**
-     * override to use this treeName
-     * @var string
-     */
-    public $treeName = 'browsePages';
-
-    /**
-     * override to use this table
-     * @var string
-     */
-    public $table = 'pages';
-
-    /**
-     * override to use this domIdPrefix
-     * @var string
-     */
-    public $domIdPrefix = 'pages';
-
-    /**
-     * @var bool
-     */
-    public $ext_showNavTitle = false;
-
-    /**
      * Initialize, setting what is necessary for browsing pages.
      * Using the current user.
      *
@@ -93,13 +46,6 @@ class BrowseTreeView extends AbstractTreeView
         }
         // This is very important for making trees of pages: Filtering out deleted pages, pages with no access to and sorting them correctly:
         parent::init(' AND deleted=0 AND sys_language_uid=0 AND ' . $backendUser->getPagePermsClause(Permission::PAGE_SHOW) . ' ' . $clause . $clauseExcludePidList, 'sorting');
-        $this->title = $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'];
-        $this->MOUNTS = $backendUser->returnWebmounts();
-        if ($pidList) {
-            // Remove mountpoint if explicitly set in options.hideRecords.pages (see above)
-            $hideList = explode(',', $pidList);
-            $this->MOUNTS = array_diff($this->MOUNTS, $hideList);
-        }
     }
 
     /**
@@ -115,28 +61,6 @@ class BrowseTreeView extends AbstractTreeView
     }
 
     /**
-     * Wrapping the image tag, $icon, for the row, $row (except for mount points)
-     *
-     * @param string $icon The image tag for the icon
-     * @param array $row The row for the current element
-     * @return string The processed icon input value.
-     * @internal
-     */
-    public function wrapIcon($icon, $row)
-    {
-        // Wrap icon in click-menu link.
-        $theIcon = '';
-        if (!$this->ext_IconMode) {
-            $theIcon = BackendUtility::wrapClickMenuOnIcon($icon, $this->treeName, $this->getId($row), '0');
-        } elseif ($this->ext_IconMode === 'titlelink') {
-            $aOnClick = 'return jumpTo(' . GeneralUtility::quoteJSvalue($this->getJumpToParam($row)) . ',this,'
-                        . GeneralUtility::quoteJSvalue($this->domIdPrefix . $this->getId($row)) . ',' . $this->bank . ');';
-            $theIcon = '<a href="#" onclick="' . htmlspecialchars($aOnClick) . '">' . $icon . '</a>';
-        }
-        return $theIcon;
-    }
-
-    /**
      * Returns the title for the input record. If blank, a "no title" label (localized) will be returned.
      * Do NOT htmlspecialchar the string from this function - has already been done.
      *
@@ -146,13 +70,9 @@ class BrowseTreeView extends AbstractTreeView
      */
     public function getTitleStr($row, $titleLen = 30)
     {
-        if ($this->ext_showNavTitle && isset($row['nav_title']) && trim($row['nav_title']) !== '') {
-            $title = parent::getTitleStr(['title' => $row['nav_title']], $titleLen);
-        } else {
-            $title = parent::getTitleStr($row, $titleLen);
-        }
+        $title = parent::getTitleStr($row, $titleLen);
         if (!empty($row['is_siteroot'])
-            && $this->getBackendUser()->getTSConfig()['options.']['pageTree.']['showDomainNameWithTitle'] ?? false
+            && ($this->getBackendUser()->getTSConfig()['options.']['pageTree.']['showDomainNameWithTitle'] ?? false)
         ) {
             $pageId = (int)$row['uid'];
             $siteFinder = GeneralUtility::makeInstance(SiteFinder::class);

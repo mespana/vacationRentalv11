@@ -1,14 +1,13 @@
 <?php
-namespace TYPO3Fluid\Fluid\ViewHelpers\Cache;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
-use TYPO3Fluid\Fluid\Core\Compiler\StopCompilingChildrenException;
+namespace TYPO3Fluid\Fluid\ViewHelpers\Cache;
+
 use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
-use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 use TYPO3Fluid\Fluid\Core\Variables\ChainedVariableProvider;
 use TYPO3Fluid\Fluid\Core\Variables\StandardVariableProvider;
@@ -64,20 +63,16 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
  */
 class WarmupViewHelper extends AbstractViewHelper
 {
-
     /**
-     * @var boolean
+     * @var bool
      */
     protected $escapeChildren = false;
 
     /**
-     * @var boolean
+     * @var bool
      */
     protected $escapeOutput = false;
 
-    /**
-     * @return void
-     */
     public function initializeArguments()
     {
         $this->registerArgument(
@@ -85,7 +80,7 @@ class WarmupViewHelper extends AbstractViewHelper
             'array',
             'Array of variables to assign ONLY when compiling. See main class documentation.',
             false,
-            []
+            [],
         );
     }
 
@@ -108,7 +103,7 @@ class WarmupViewHelper extends AbstractViewHelper
         }
         $originalVariableProvider = static::overlayVariablesIfNotSet(
             $this->renderingContext,
-            $this->arguments['variables']
+            $this->arguments['variables'],
         );
         $content = $this->renderChildren();
         $this->renderingContext->setVariableProvider($originalVariableProvider);
@@ -116,31 +111,21 @@ class WarmupViewHelper extends AbstractViewHelper
     }
 
     /**
-     * Custom implementation of compile method. Performns variable
-     * provider overlaying, calls renderChildren and throws a
-     * StopCompilingChildren with a static replacement string attached.
+     * Custom implementation of convert. Performs variable
+     * provider overlaying, calls renderChildren and uses this as output.
      *
      * TemplateCompiler then inserts this string as a static string in
-     * the compiled template (and stops compiling all child nodes).
-     *
-     * @param string $argumentsName
-     * @param string $closureName
-     * @param string $initializationPhpCode
-     * @param ViewHelperNode $node
-     * @param TemplateCompiler $compiler
+     * the compiled template.
      */
-    public function compile(
-        $argumentsName,
-        $closureName,
-        &$initializationPhpCode,
-        ViewHelperNode $node,
-        TemplateCompiler $compiler
-    ) {
+    final public function convert(TemplateCompiler $templateCompiler): array
+    {
         $originalVariableProvider = static::overlayVariablesIfNotSet($this->renderingContext, $this->arguments);
-        $stopCompilingChildrenException = new StopCompilingChildrenException();
-        $stopCompilingChildrenException->setReplacementString($this->renderChildren());
+        $renderedChildren = $this->renderChildren();
         $this->renderingContext->setVariableProvider($originalVariableProvider);
-        throw $stopCompilingChildrenException;
+        return [
+            'initialization' => '// Rendering ViewHelper ' . $this->viewHelperNode->getViewHelperClassName() . chr(10),
+            'execution' => '\'' . str_replace("'", "\'", $renderedChildren) . '\'',
+        ];
     }
 
     /**
@@ -158,7 +143,7 @@ class WarmupViewHelper extends AbstractViewHelper
         $currentProvider = $renderingContext->getVariableProvider();
         $chainedVariableProvider = new ChainedVariableProvider([
             $currentProvider,
-            new StandardVariableProvider($variables)
+            new StandardVariableProvider($variables),
         ]);
         $renderingContext->setVariableProvider($chainedVariableProvider);
         return $currentProvider;

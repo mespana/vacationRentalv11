@@ -27,6 +27,7 @@ use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 use TYPO3\CMS\Core\Exception;
 use TYPO3\CMS\Core\Log\LogManagerInterface;
+use TYPO3\CMS\Core\Resource\Security\FileNameValidator;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
@@ -73,10 +74,9 @@ class TransportFactory implements SingletonInterface, LoggerAwareInterface
             throw new \InvalidArgumentException('Mail transport can not be set to "spool"', 1469363238);
         }
 
-        $transport = null;
         $transportType = isset($mailSettings['transport_spool_type'])
             && !empty($mailSettings['transport_spool_type'])
-            ? 'spool' : $mailSettings['transport'];
+            ? 'spool' : (string)$mailSettings['transport'];
 
         switch ($transportType) {
             case 'spool':
@@ -99,7 +99,7 @@ class TransportFactory implements SingletonInterface, LoggerAwareInterface
                 if ($host === '') {
                     throw new Exception('$GLOBALS[\'TYPO3_CONF_VARS\'][\'MAIL\'][\'transport_smtp_server\'] needs to be set when transport is set to "smtp".', 1291068606);
                 }
-                if ($port === null || $port === '') {
+                if ($port === null) {
                     $port = 25;
                 } else {
                     $port = (int)$port;
@@ -122,12 +122,16 @@ class TransportFactory implements SingletonInterface, LoggerAwareInterface
                 if ($password !== '') {
                     $transport->setPassword($password);
                 }
+                $mailDomain = (string)($mailSettings['transport_smtp_domain'] ?? '');
+                if ($mailDomain !== '') {
+                    $transport->setLocalDomain($mailDomain);
+                }
                 break;
             case 'sendmail':
                 $sendmailCommand = $mailSettings['transport_sendmail_command'] ?? @ini_get('sendmail_path');
                 if (empty($sendmailCommand)) {
                     $sendmailCommand = '/usr/sbin/sendmail -bs';
-                    $this->logger->warning('Mailer transport "sendmail" was chosen without a specific command, using "' . $sendmailCommand . '"');
+                    $this->logger->warning('Mailer transport "sendmail" was chosen without a specific command, using "{command}"', ['command' => $sendmailCommand]);
                 }
                 // Create transport
                 $transport = new SendmailTransport(
@@ -137,9 +141,13 @@ class TransportFactory implements SingletonInterface, LoggerAwareInterface
                 );
                 break;
             case 'mbox':
-                $mboxFile = $mailSettings['transport_mbox_file'];
-                if ($mboxFile == '') {
+                $mboxFile = (string)($mailSettings['transport_mbox_file'] ?? '');
+                if ($mboxFile === '') {
                     throw new Exception('$GLOBALS[\'TYPO3_CONF_VARS\'][\'MAIL\'][\'transport_mbox_file\'] needs to be set when transport is set to "mbox".', 1294586645);
+                }
+                $fileNameValidator = GeneralUtility::makeInstance(FileNameValidator::class);
+                if (!$fileNameValidator->isValid($mboxFile)) {
+                    throw new Exception('$GLOBALS[\'TYPO3_CONF_VARS\'][\'MAIL\'][\'transport_mbox_file\'] failed against deny-pattern', 1705312431);
                 }
                 // Create our transport
                 $transport = GeneralUtility::makeInstance(
@@ -149,7 +157,7 @@ class TransportFactory implements SingletonInterface, LoggerAwareInterface
                     $this->logManager->getLogger(MboxTransport::class)
                 );
                 break;
-            // Used for testing purposes
+                // Used for testing purposes
             case 'null':
             case NullTransport::class:
                 $transport = new NullTransport(
@@ -157,8 +165,12 @@ class TransportFactory implements SingletonInterface, LoggerAwareInterface
                     $this->logManager->getLogger(NullTransport::class)
                 );
                 break;
-            // Used by Symfony's Transport Factory
+                // Used by Symfony's Transport Factory
             case !empty($mailSettings['dsn']):
+            case 'dsn':
+                if (empty($mailSettings['dsn'])) {
+                    throw new Exception('$GLOBALS[\'TYPO3_CONF_VARS\'][\'MAIL\'][\'dsn\'] needs to be set when transport is set to "dsn".', 1615021869);
+                }
                 $transport = Transport::fromDsn(
                     $mailSettings['dsn'],
                     $this->dispatcher,
@@ -186,10 +198,10 @@ class TransportFactory implements SingletonInterface, LoggerAwareInterface
      */
     protected function createSpool(array $mailSettings): DelayedTransportInterface
     {
-        $spool = null;
-        switch ($mailSettings['transport_spool_type']) {
+        $transportSpoolType = (string)($mailSettings['transport_spool_type'] ?? '');
+        switch ($transportSpoolType) {
             case self::SPOOL_FILE:
-                $path = GeneralUtility::getFileAbsFileName($mailSettings['transport_spool_filepath']);
+                $path = GeneralUtility::getFileAbsFileName($mailSettings['transport_spool_filepath'] ?? '');
                 if (empty($path)) {
                     throw new \RuntimeException('The Spool Type filepath must be configured for TYPO3 in order to be used. Be sure that it\'s not accessible via the web.', 1518558797);
                 }
@@ -208,7 +220,7 @@ class TransportFactory implements SingletonInterface, LoggerAwareInterface
                 );
                 break;
             default:
-                $spool = GeneralUtility::makeInstance($mailSettings['transport_spool_type'], $mailSettings);
+                $spool = GeneralUtility::makeInstance($transportSpoolType, $mailSettings);
                 if (!($spool instanceof DelayedTransportInterface)) {
                     throw new \RuntimeException(
                         $mailSettings['transport_spool_type'] . ' is not an implementation of DelayedTransportInterface, but must implement that interface to be used as a mail spool.',

@@ -42,9 +42,11 @@ class TextExtractorRegistry implements SingletonInterface
      * Returns an instance of this class
      *
      * @return TextExtractorRegistry
+     * @deprecated will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.
      */
     public static function getInstance()
     {
+        trigger_error(__CLASS__ . '::getInstance() will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.', E_USER_DEPRECATED);
         return GeneralUtility::makeInstance(__CLASS__);
     }
 
@@ -60,7 +62,7 @@ class TextExtractorRegistry implements SingletonInterface
             throw new \InvalidArgumentException('The class "' . $className . '" you are trying to register is not available', 1422906893);
         }
 
-        if (!in_array(TextExtractorInterface::class, class_implements($className), true)) {
+        if (!in_array(TextExtractorInterface::class, class_implements($className) ?: [], true)) {
             throw new \InvalidArgumentException($className . ' must implement interface' . TextExtractorInterface::class, 1422771427);
         }
 

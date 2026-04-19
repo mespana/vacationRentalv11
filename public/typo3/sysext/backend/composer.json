@@ -20,8 +20,8 @@
 	},
 	"require": {
 		"psr/event-dispatcher": "^1.0",
-		"typo3/cms-core": "10.4.23",
-		"typo3/cms-recordlist": "10.4.23"
+		"typo3/cms-core": "11.5.41",
+		"typo3/cms-recordlist": "11.5.41"
 	},
 	"suggest": {
 		"typo3/cms-install": "To generate url to install tool in environment toolbar"
@@ -30,15 +30,16 @@
 		"typo3/cms": "*"
 	},
 	"replace": {
-		"typo3/cms-context-help": "*",
-		"typo3/cms-cshmanual": "*",
-		"typo3/cms-func-wizards": "*",
-		"typo3/cms-wizard-crpages": "*",
-		"typo3/cms-wizard-sortpages": "*"
+		"typo3/cms-about": "self.version",
+		"typo3/cms-context-help": "self.version",
+		"typo3/cms-cshmanual": "self.version",
+		"typo3/cms-func-wizards": "self.version",
+		"typo3/cms-wizard-crpages": "self.version",
+		"typo3/cms-wizard-sortpages": "self.version"
 	},
 	"extra": {
 		"branch-alias": {
-			"dev-master": "10.4.x-dev"
+			"dev-master": "11.5.x-dev"
 		},
 		"typo3/cms": {
 			"Package": {
@@ -48,21 +49,11 @@
 				"partOfMinimalUsableSystem": true
 			},
 			"extension-key": "backend"
-		},
-		"typo3/class-alias-loader": {
-			"class-alias-maps": [
-				"Migrations/Code/ClassAliasMap.php"
-			]
 		}
 	},
 	"autoload": {
 		"psr-4": {
 			"TYPO3\\CMS\\Backend\\": "Classes/"
-		}
-	},
-	"autoload-dev": {
-		"psr-4": {
-			"TYPO3\\CMS\\Backend\\Tests\\": "Tests/"
 		}
 	}
 }

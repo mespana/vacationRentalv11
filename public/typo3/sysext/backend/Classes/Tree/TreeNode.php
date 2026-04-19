@@ -26,23 +26,28 @@ class TreeNode implements ComparableNodeInterface, \Serializable
     /**
      * Node Identifier
      *
-     * @var string
+     * @var string|int
      */
     protected $id = '';
 
     /**
      * Parent Node
      *
-     * @var \TYPO3\CMS\Backend\Tree\TreeNode
+     * @var TreeNode|null
      */
     protected $parentNode;
 
     /**
      * Child Nodes
      *
-     * @var \TYPO3\CMS\Backend\Tree\TreeNodeCollection
+     * @var TreeNodeCollection|null
      */
     protected $childNodes;
+
+    /**
+     * @internal This is part of the category tree performance hack.
+     */
+    protected array $additionalData = [];
 
     /**
      * Constructor
@@ -54,7 +59,7 @@ class TreeNode implements ComparableNodeInterface, \Serializable
      */
     public function __construct(array $data = [])
     {
-        if (!empty($data)) {
+        if ($data !== []) {
             $this->dataFromArray($data);
         }
     }
@@ -62,7 +67,7 @@ class TreeNode implements ComparableNodeInterface, \Serializable
     /**
      * Sets the child nodes collection
      *
-     * @param \TYPO3\CMS\Backend\Tree\TreeNodeCollection $childNodes
+     * @param TreeNodeCollection $childNodes
      */
     public function setChildNodes(TreeNodeCollection $childNodes)
     {
@@ -83,7 +88,7 @@ class TreeNode implements ComparableNodeInterface, \Serializable
     /**
      * Returns child nodes collection
      *
-     * @return \TYPO3\CMS\Backend\Tree\TreeNodeCollection
+     * @return TreeNodeCollection
      */
     public function getChildNodes()
     {
@@ -106,7 +111,7 @@ class TreeNode implements ComparableNodeInterface, \Serializable
     /**
      * Sets the identifier
      *
-     * @param string $id
+     * @param string|int $id
      */
     public function setId($id)
     {
@@ -116,7 +121,7 @@ class TreeNode implements ComparableNodeInterface, \Serializable
     /**
      * Returns the identifier
      *
-     * @return string
+     * @return string|int
      */
     public function getId()
     {
@@ -126,9 +131,9 @@ class TreeNode implements ComparableNodeInterface, \Serializable
     /**
      * Sets the parent node
      *
-     * @param \TYPO3\CMS\Backend\Tree\TreeNode|null $parentNode
+     * @param TreeNode|null $parentNode
      */
-    public function setParentNode(\TYPO3\CMS\Backend\Tree\TreeNode $parentNode = null)
+    public function setParentNode(?TreeNode $parentNode = null)
     {
         $this->parentNode = $parentNode;
     }
@@ -136,7 +141,7 @@ class TreeNode implements ComparableNodeInterface, \Serializable
     /**
      * Returns the parent node
      *
-     * @return \TYPO3\CMS\Backend\Tree\TreeNode
+     * @return TreeNode
      */
     public function getParentNode()
     {
@@ -146,10 +151,10 @@ class TreeNode implements ComparableNodeInterface, \Serializable
     /**
      * Compares a node if it's identical to another node by the id property.
      *
-     * @param \TYPO3\CMS\Backend\Tree\TreeNode $other
+     * @param TreeNode $other
      * @return bool
      */
-    public function equals(\TYPO3\CMS\Backend\Tree\TreeNode $other)
+    public function equals(TreeNode $other)
     {
         return $this->id == $other->getId();
     }
@@ -162,7 +167,7 @@ class TreeNode implements ComparableNodeInterface, \Serializable
      * -1 if its smaller than the other one
      * 0 if its equal
      *
-     * @param \TYPO3\CMS\Backend\Tree\TreeNode $other
+     * @param TreeNode $other
      * @return int See description above
      */
     public function compareTo($other)
@@ -171,6 +176,14 @@ class TreeNode implements ComparableNodeInterface, \Serializable
             return 0;
         }
         return $this->id > $other->getId() ? 1 : -1;
+    }
+
+    /**
+     * @internal This is part of the category tree performance hack
+     */
+    public function getAdditionalData(): array
+    {
+        return $this->additionalData;
     }
 
     /**
@@ -183,7 +196,7 @@ class TreeNode implements ComparableNodeInterface, \Serializable
     {
         $arrayRepresentation = [
             'serializeClassName' => static::class,
-            'id' => $this->id
+            'id' => $this->id,
         ];
         if ($this->parentNode !== null) {
             $arrayRepresentation['parentNode'] = $this->parentNode->toArray(false);
@@ -205,7 +218,7 @@ class TreeNode implements ComparableNodeInterface, \Serializable
      */
     public function dataFromArray($data)
     {
-        $this->setId($data['id']);
+        $this->setId($data['id'] ?? $data['uid']);
         if (isset($data['parentNode']) && $data['parentNode'] !== '') {
             /** @var TreeNode $parentNode */
             $parentNode = GeneralUtility::makeInstance($data['parentNode']['serializeClassName'], $data['parentNode']);
@@ -216,27 +229,48 @@ class TreeNode implements ComparableNodeInterface, \Serializable
             $childNodes = GeneralUtility::makeInstance($data['childNodes']['serializeClassName'], $data['childNodes']);
             $this->setChildNodes($childNodes);
         }
+        // @todo: This is part of the category tree performance hack
+        $this->additionalData = $data;
     }
 
     /**
      * Returns the serialized instance
      *
      * @return string
+     * @todo: Drop method and \Serializable class interface in v12.
      */
     public function serialize()
     {
-        return serialize($this->toArray());
+        return serialize($this->__serialize());
     }
 
     /**
-     * Fills the current node with the given serialized informations
+     * Returns class state to be serialized.
+     */
+    public function __serialize(): array
+    {
+        return $this->toArray();
+    }
+
+    /**
+     * Create class state from serialized array.
      *
-     * @throws \TYPO3\CMS\Core\Exception if the deserialized object type is not identical to the current one
      * @param string $serializedString
+     * @throws Exception if the deserialized object type is not identical to the current one
+     * @todo: Drop method and \Serializable class interface in v12.
      */
     public function unserialize($serializedString)
     {
-        $arrayRepresentation = unserialize($serializedString);
+        $this->__unserialize(unserialize($serializedString));
+    }
+
+    /**
+     * Fills the current node with the given serialized information
+     *
+     * @throws Exception if the deserialized object type is not identical to the current one
+     */
+    public function __unserialize(array $arrayRepresentation): void
+    {
         if ($arrayRepresentation['serializeClassName'] !== static::class) {
             throw new Exception('Deserialized object type is not identical!', 1294586646);
         }

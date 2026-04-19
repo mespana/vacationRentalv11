@@ -24,8 +24,10 @@ use TYPO3\CMS\Core\Configuration\FlexForm\FlexFormTools;
 use TYPO3\CMS\Core\Database\RelationHandler;
 use TYPO3\CMS\Core\Http\HtmlResponse;
 use TYPO3\CMS\Core\Http\RedirectResponse;
+use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
+use TYPO3\CMS\Core\Utility\PathUtility;
 
 /**
  * Script Class for redirecting a backend user to the editing form when an "Edit wizard" link was clicked in FormEngine somewhere
@@ -33,6 +35,8 @@ use TYPO3\CMS\Core\Utility\MathUtility;
  */
 class EditController extends AbstractWizardController
 {
+    protected const JAVASCRIPT_HELPER = 'EXT:backend/Resources/Public/JavaScript/Helper.js';
+
     /**
      * Wizard parameters, coming from FormEngine linking to the wizard.
      *
@@ -58,11 +62,24 @@ class EditController extends AbstractWizardController
     protected $doClose;
 
     /**
-     * A little JavaScript to close the open window.
+     * HTML markup to close the open window.
      *
      * @var string
      */
-    protected $closeWindow = '<script>close();</script>';
+    protected string $closeWindow;
+
+    public function __construct()
+    {
+        $this->closeWindow = sprintf(
+            '<script %s></script>',
+            GeneralUtility::implodeAttributes([
+                'src' => PathUtility::getAbsoluteWebPath(
+                    GeneralUtility::getFileAbsFileName(self::JAVASCRIPT_HELPER)
+                ),
+                'data-action' => 'window.close',
+            ], true)
+        );
+    }
 
     /**
      * Injects the request object for the current request or subrequest
@@ -109,7 +126,7 @@ class EditController extends AbstractWizardController
             // fetch config defined by given flex path
             $flexFormTools = GeneralUtility::makeInstance(FlexFormTools::class);
             $dataStructure = $flexFormTools->parseDataStructureByIdentifier($this->P['flexFormDataStructureIdentifier']);
-            $config = $flexFormTools->getArrayValueByPath($this->P['flexFormDataStructurePath'], $dataStructure);
+            $config = ArrayUtility::getValueByPath($dataStructure, $this->P['flexFormDataStructurePath']);
             if (!is_array($config)) {
                 throw new \RuntimeException(
                     'Something went wrong finding flex path ' . $this->P['flexFormDataStructurePath']
@@ -121,14 +138,14 @@ class EditController extends AbstractWizardController
 
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         $urlParameters = [
-            'returnUrl' => (string)$uriBuilder->buildUriFromRoute('wizard_edit', ['doClose' => 1])
+            'returnUrl' => (string)$uriBuilder->buildUriFromRoute('wizard_edit', ['doClose' => 1]),
         ];
 
         // Detecting the various allowed field type setups and acting accordingly.
         if (is_array($config)
             && $config['type'] === 'select'
-            && !$config['MM']
-            && $config['maxitems'] <= 1
+            && !($config['MM'] ?? false)
+            && (int)($config['maxitems'] ?? 0) <= 1
             && MathUtility::canBeInterpretedAsInteger($this->P['currentValue'])
             && $this->P['currentValue']
             && $config['foreign_table']
@@ -140,13 +157,11 @@ class EditController extends AbstractWizardController
             return new RedirectResponse($url);
         }
 
-        if (is_array($config)
-            && $this->P['currentSelectedValues']
+        if (!empty($config['type'])
+            && !empty($this->P['currentSelectedValues'])
             && (
-                $config['type'] === 'select'
-                && $config['foreign_table']
-                || $config['type'] === 'group'
-                && $config['internal_type'] === 'db'
+                $config['type'] === 'select' && !empty($config['foreign_table'])
+                || $config['type'] === 'group' && !empty($config['allowed'])
             )
         ) {
             // MULTIPLE VALUES:

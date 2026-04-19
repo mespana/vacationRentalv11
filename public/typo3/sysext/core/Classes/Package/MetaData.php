@@ -22,9 +22,10 @@ use TYPO3\CMS\Core\Package\MetaData\PackageConstraint;
  */
 class MetaData
 {
-    const CONSTRAINT_TYPE_DEPENDS = 'depends';
-    const CONSTRAINT_TYPE_CONFLICTS = 'conflicts';
-    const CONSTRAINT_TYPE_SUGGESTS = 'suggests';
+    public const CONSTRAINT_TYPE_DEPENDS = 'depends';
+    public const CONSTRAINT_TYPE_CONFLICTS = 'conflicts';
+    public const CONSTRAINT_TYPE_SUGGESTS = 'suggests';
+    private const FRAMEWORK_TYPE = 'typo3-cms-framework';
 
     /**
      * @var array
@@ -39,7 +40,7 @@ class MetaData
     /**
      * Package type
      *
-     * @var string
+     * @var string|null
      */
     protected $packageType;
 
@@ -51,13 +52,13 @@ class MetaData
 
     /**
      * Package title
-     * @var string
+     * @var string|null
      */
     protected $title;
 
     /**
      * Package description
-     * @var string
+     * @var string|null
      */
     protected $description;
 
@@ -95,6 +96,16 @@ class MetaData
         return $this->packageKey;
     }
 
+    public function isExtensionType(): bool
+    {
+        return is_string($this->packageType) && str_starts_with($this->packageType, 'typo3-cms-');
+    }
+
+    public function isFrameworkType(): bool
+    {
+        return $this->packageType === self::FRAMEWORK_TYPE;
+    }
+
     /**
      * Get package type
      *
@@ -108,7 +119,7 @@ class MetaData
     /**
      * Set package type
      *
-     * @param string $packageType
+     * @param string|null $packageType
      */
     public function setPackageType($packageType)
     {
@@ -131,8 +142,18 @@ class MetaData
         $this->version = $version;
     }
 
+    public function getTitle(): ?string
+    {
+        return $this->title;
+    }
+
+    public function setTitle(?string $title): void
+    {
+        $this->title = $title;
+    }
+
     /**
-     * @return string The package description
+     * @return string|null The package description
      */
     public function getDescription()
     {
@@ -140,7 +161,7 @@ class MetaData
     }
 
     /**
-     * @param string $description The package description to set
+     * @param string|null $description The package description to set
      */
     public function setDescription($description)
     {

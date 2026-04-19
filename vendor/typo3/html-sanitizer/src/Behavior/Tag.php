@@ -19,7 +19,7 @@ use LogicException;
 /**
  * Model of tag
  */
-class Tag
+class Tag implements NodeInterface
 {
     /**
      * not having any behavioral capabilities
@@ -42,6 +42,12 @@ class Tag
     public const ALLOW_CHILDREN = 8;
 
     /**
+     * whether this tag is allowed to be serialized as raw text (e.g. for `<script>` elements)
+     * see https://html.spec.whatwg.org/multipage/syntax.html#raw-text-elements
+     */
+    public const ALLOW_INSECURE_RAW_TEXT = 16;
+
+    /**
      * @var string
      */
     protected $name;
@@ -56,7 +62,7 @@ class Tag
      */
     protected $attrs = [];
 
-    public function __construct(string $name, int $flags = null)
+    public function __construct(string $name, ?int $flags = null)
     {
         $this->name = $name;
         // using `null` as default - potentially allows switching
@@ -110,6 +116,11 @@ class Tag
     public function shallAllowChildren(): bool
     {
         return ($this->flags & self::ALLOW_CHILDREN) === self::ALLOW_CHILDREN;
+    }
+
+    public function shallAllowInsecureRawText(): bool
+    {
+        return ($this->flags & self::ALLOW_INSECURE_RAW_TEXT) === self::ALLOW_INSECURE_RAW_TEXT;
     }
 
     public function getAttr(string $name): ?Attr

@@ -31,26 +31,27 @@ class PhpErrorLogWriter extends AbstractWriter
      */
     public function writeLog(LogRecord $record)
     {
-        $levelName = strtoupper($record->getLevel());
         $data = '';
-        $recordData = $record->getData();
-        if (!empty($recordData)) {
-            // According to PSR3 the exception-key may hold an \Exception
-            // Since json_encode() does not encode an exception, we run the _toString() here
-            if (isset($recordData['exception']) && $recordData['exception'] instanceof \Exception) {
-                $recordData['exception'] = (string)$recordData['exception'];
+        $context = $record->getData();
+        $message = $record->getMessage();
+        if (!empty($context)) {
+            // Fold an exception into the message, and string-ify it into context so it can be jsonified.
+            if (isset($context['exception']) && $context['exception'] instanceof \Throwable) {
+                $message .= $this->formatException($context['exception']);
+                $context['exception'] = (string)$context['exception'];
             }
-            $data = '- ' . json_encode($recordData);
+            $data = '- ' . json_encode($context);
         }
+
         $message = sprintf(
             'TYPO3 [%s] request="%s" component="%s": %s %s',
-            $levelName,
+            strtoupper($record->getLevel()),
             $record->getRequestId(),
             $record->getComponent(),
-            $record->getMessage(),
+            $this->interpolate($message, $context),
             $data
         );
-        if (false === error_log($message)) {
+        if (error_log($message) === false) {
             throw new \RuntimeException('Could not write log record to PHP error log', 1345036336);
         }
         return $this;

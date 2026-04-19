@@ -54,12 +54,12 @@ class DocumentationFile
      * @param Registry|null $registry
      * @param string $changelogDir
      */
-    public function __construct(Registry $registry = null, $changelogDir = '')
+    public function __construct(?Registry $registry = null, $changelogDir = '')
     {
-        $this->registry = $registry;
-        if ($this->registry === null) {
-            $this->registry = new Registry();
+        if ($registry === null) {
+            $registry = new Registry();
         }
+        $this->registry = $registry;
         $this->changelogPath = $changelogDir !== '' ? $changelogDir : (string)realpath(ExtensionManagementUtility::extPath('core') . 'Documentation/Changelog');
         $this->changelogPath = str_replace('\\', '/', $this->changelogPath);
     }
@@ -73,7 +73,7 @@ class DocumentationFile
      */
     public function findDocumentationDirectories(string $path): array
     {
-        if (strcasecmp($path, $this->changelogPath) < 0 || strpos($path, $this->changelogPath) === false) {
+        if (strcasecmp($path, $this->changelogPath) < 0 || !str_contains($path, $this->changelogPath)) {
             throw new \InvalidArgumentException('the given path does not belong to the changelog dir. Aborting', 1537158043);
         }
 
@@ -105,7 +105,7 @@ class DocumentationFile
      */
     public function findDocumentationFiles(string $path): array
     {
-        if (strcasecmp($path, $this->changelogPath) < 0 || strpos($path, $this->changelogPath) === false) {
+        if (strcasecmp($path, $this->changelogPath) < 0 || !str_contains($path, $this->changelogPath)) {
             throw new \InvalidArgumentException('the given path does not belong to the changelog dir. Aborting', 1485425530);
         }
 
@@ -125,7 +125,7 @@ class DocumentationFile
     public function getListEntry(string $file): array
     {
         $entry = [];
-        if (strcasecmp($file, $this->changelogPath) < 0 || strpos($file, $this->changelogPath) === false) {
+        if (strcasecmp($file, $this->changelogPath) < 0 || !str_contains($file, $this->changelogPath)) {
             throw new \InvalidArgumentException('the given file does not belong to the changelog dir. Aborting', 1485425531);
         }
         $lines = file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
@@ -150,7 +150,7 @@ class DocumentationFile
         $entry['file_hash'] = md5($entry['content']);
         if ($entry['version'] !== '') {
             $entry['url']['documentation'] = sprintf(
-                'https://docs.typo3.org/c/typo3/cms-core/master/en-us/Changelog/%s/%s.html',
+                'https://docs.typo3.org/c/typo3/cms-core/main/en-us/Changelog/%s/%s.html',
                 $entry['version'],
                 $entry['filename']
             );
@@ -226,8 +226,8 @@ class DocumentationFile
     protected function extractCategoryFromHeadline(array $lines): string
     {
         $headline = $this->extractHeadline($lines);
-        if (strpos($headline, ':') !== false) {
-            return 'cat:' . substr($headline, 0, strpos($headline, ':'));
+        if (str_contains($headline, ':')) {
+            return 'cat:' . substr($headline, 0, (int)strpos($headline, ':'));
         }
 
         return '';
@@ -321,7 +321,7 @@ class DocumentationFile
         if (is_array($ignoredFiles)) {
             foreach ($ignoredFiles as $filePath) {
                 if ($filePath !== null && strlen($filePath) > 0) {
-                    if (strpos($filePath, $filename) !== false) {
+                    if (str_contains($filePath, $filename)) {
                         $isFileIgnoredByUsersChoice = true;
                         break;
                     }
@@ -338,7 +338,7 @@ class DocumentationFile
      */
     protected function parseContent(string $rstContent): string
     {
-        $content = htmlspecialchars($rstContent);
+        $content = htmlspecialchars($rstContent, ENT_COMPAT | ENT_SUBSTITUTE);
         $content = (string)preg_replace('/:issue:`([\d]*)`/', '<a href="https://forge.typo3.org/issues/\\1" target="_blank" rel="noreferrer">\\1</a>', $content);
         $content = (string)preg_replace('/#([\d]*)/', '#<a href="https://forge.typo3.org/issues/\\1" target="_blank" rel="noreferrer">\\1</a>', $content);
         $content = (string)preg_replace('/(\n([=]*)\n(.*)\n([=]*)\n)/', '', $content, 1);

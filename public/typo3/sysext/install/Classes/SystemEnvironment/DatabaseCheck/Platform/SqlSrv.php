@@ -58,7 +58,7 @@ class SqlSrv extends AbstractPlatform
      * @var array
      */
     protected $databaseServerCharsetToCheck = [
-        '_UTF8'
+        '_UTF8',
     ];
 
     /**
@@ -66,7 +66,7 @@ class SqlSrv extends AbstractPlatform
      *
      * @return FlashMessageQueue
      * @throws \InvalidArgumentException
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      */
     public function getStatus(): FlashMessageQueue
     {
@@ -93,9 +93,9 @@ class SqlSrv extends AbstractPlatform
         $defaultDatabaseCharset = $connection->executeQuery(
             'SELECT DATABASEPROPERTYEX(?,\'collation\')',
             [$connection->getDatabase()],
-            [\PDO::PARAM_STR]
+            [Connection::PARAM_STR]
         )
-            ->fetch(\PDO::FETCH_NUM);
+            ->fetchNumeric();
 
         foreach ($this->databaseCharsetToCheck as $databaseCharsetToCheck) {
             if (!stripos($defaultDatabaseCharset[0], $databaseCharsetToCheck)) {
@@ -125,7 +125,7 @@ class SqlSrv extends AbstractPlatform
     public function checkDefaultDatabaseServerCharset(Connection $connection): void
     {
         $defaultServerCharset = $connection->executeQuery('SELECT SERVERPROPERTY(\'Collation\')')
-            ->fetch(\PDO::FETCH_NUM);
+            ->fetchNumeric();
 
         foreach ($this->databaseServerCharsetToCheck as $databaseServerCharsetToCheck) {
             // is charset part of collation
@@ -155,14 +155,14 @@ class SqlSrv extends AbstractPlatform
      * Examples:
      *
      * valid:
-     *      _foo
-     *      @foo
-     *      #foo
-     *      _floo1äea
-     *      @foo111111111kemcie_l#@
+     * >    _foo
+     * >    @foo
+     * >    #foo
+     * >    _floo1äea
+     * >    @foo111111111kemcie_l#@
      *
      * not valid:
-     *      @@thisShouldNotBeValid
+     * >    @@thisShouldNotBeValid
      *
      *
      * @param string $databaseName
@@ -175,7 +175,7 @@ class SqlSrv extends AbstractPlatform
 
     protected function checkDatabaseName(Connection $connection): void
     {
-        if (static::isValidDatabaseName($connection->getDatabase())) {
+        if (static::isValidDatabaseName((string)$connection->getDatabase())) {
             return;
         }
 

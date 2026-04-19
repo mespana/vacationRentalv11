@@ -84,6 +84,7 @@ class NormalizedParams
      *
      * [path_script]
      *
+     * - /index.php
      * - /typo3/index.php
      *
      * @var string
@@ -95,8 +96,8 @@ class NormalizedParams
      *
      * [path][?[query]]
      *
-     * - /index.php
-     * - /typo3/index.php/arg1/arg2/?arg1,arg2&p1=parameter1&p2[key]=value
+     * - /some/path?p1=parameter1&p2[key]=value
+     * - /typo3/some/path?p1=parameter1&p2[key]=value
      *
      * @var string
      */
@@ -107,7 +108,8 @@ class NormalizedParams
      *
      * scheme://host[:[port]][path][?[query]]
      *
-     * - http://www.domain.com/typo3/index.php?route=foo/bar&id=42
+     * - http://www.domain.com/some/path?p1=parameter1&p2[key]=value
+     * - http://www.domain.com/typo3/some/path?id=42
      *
      * @var string
      */
@@ -118,6 +120,7 @@ class NormalizedParams
      *
      * scheme://host[:[port]][path_script]
      *
+     * - http://www.domain.com/index.php
      * - http://www.domain.com/typo3/index.php
      *
      * @var string
@@ -129,6 +132,7 @@ class NormalizedParams
      *
      * scheme://host[:[port]][path_dir]
      *
+     * - http://www.domain.com/
      * - http://www.domain.com/typo3/
      *
      * @var string
@@ -152,6 +156,7 @@ class NormalizedParams
     /**
      * Absolute server path to entry script on server filesystem
      *
+     * - /var/www/index.php
      * - /var/www/typo3/index.php
      *
      * @var string
@@ -161,7 +166,7 @@ class NormalizedParams
     /**
      * Absolute server path to web document root without trailing slash
      *
-     * - /var/www/typo3
+     * - /var/www
      *
      * @var string
      */
@@ -194,8 +199,9 @@ class NormalizedParams
     /**
      * Path to script, without sub path if TYPO3 is running in sub directory, without trailing slash
      *
-     * - typo/index.php?id=42
      * - index.php?id=42
+     * - /some/path?id=42
+     * - typo3/some/path?id=411
      *
      * @var string
      */
@@ -208,8 +214,6 @@ class NormalizedParams
      *
      * [path_script]
      *
-     * - /typo3/index.php
-     *
      * @var string
      */
     protected $pathInfo = '';
@@ -220,7 +224,7 @@ class NormalizedParams
      *
      * scheme://host[:[port]][path]
      *
-     * - https://www.domain.com/typo3/index.php?id=42
+     * - https://www.domain.com/typo3/module/web/layout?id=42
      *
      * @var string
      */
@@ -304,12 +308,13 @@ class NormalizedParams
         $requestHost = $this->requestHost = ($isHttps ? 'https://' : 'http://') . $httpHost;
         $requestHostOnly = $this->requestHostOnly = self::determineRequestHostOnly($httpHost);
         $this->requestPort = self::determineRequestPort($httpHost, $requestHostOnly);
-        $scriptName = $this->scriptName = self::determineScriptName(
+        $scriptNameOnFileSystem = self::determineScriptName(
             $serverParams,
             $configuration,
             $isHttps,
             $isBehindReverseProxy
         );
+        $scriptName = $this->scriptName = self::encodeFileSystemPathComponentForUrlPath($scriptNameOnFileSystem);
         $requestUri = $this->requestUri = self::determineRequestUri(
             $serverParams,
             $configuration,
@@ -322,7 +327,7 @@ class NormalizedParams
         $requestDir = $this->requestDir = $requestHost . GeneralUtility::dirname($scriptName) . '/';
         $this->remoteAddress = self::determineRemoteAddress($serverParams, $configuration, $isBehindReverseProxy);
         $scriptFilename = $this->scriptFilename = $pathThisScript;
-        $this->documentRoot = self::determineDocumentRoot($scriptName, $scriptFilename);
+        $this->documentRoot = self::determineDocumentRoot($scriptNameOnFileSystem, $scriptFilename);
         $siteUrl = $this->siteUrl = self::determineSiteUrl($requestDir, $pathThisScript, $pathSite . '/');
         $this->sitePath = self::determineSitePath($requestHost, $siteUrl);
         $this->siteScript = self::determineSiteScript($requestUrl, $siteUrl);
@@ -335,6 +340,11 @@ class NormalizedParams
         $this->httpAcceptLanguage = $serverParams['HTTP_ACCEPT_LANGUAGE'] ?? '';
         $this->remoteHost = $serverParams['REMOTE_HOST'] ?? '';
         $this->queryString = $serverParams['QUERY_STRING'] ?? '';
+    }
+
+    private static function encodeFileSystemPathComponentForUrlPath(string $path): string
+    {
+        return implode('/', array_map('rawurlencode', explode('/', $path)));
     }
 
     /**
@@ -378,7 +388,7 @@ class NormalizedParams
     }
 
     /**
-     * @return string Script path part of URI, eg. 'typo3/index.php'
+     * @return string Script path part of URI, eg. '/typo3/index.php'
      */
     public function getScriptName(): string
     {
@@ -394,7 +404,7 @@ class NormalizedParams
     }
 
     /**
-     * @return string Full REQUEST_URI, eg. http://www.domain.com/typo3/index.php?route=foo/bar&id=42
+     * @return string Full REQUEST_URI, eg. http://www.domain.com/typo3/foo/bar?id=42
      */
     public function getRequestUrl(): string
     {
@@ -544,13 +554,12 @@ class NormalizedParams
     }
 
     /**
-     * Sanitize HTTP_HOST, take proxy configuration into account and
-     * verify allowed hosts with configured trusted hosts pattern.
+     * Normalize HTTP_HOST by taking proxy configuration into account.
      *
      * @param array $serverParams Basically the $_SERVER, but from $request object
      * @param array $configuration $TYPO3_CONF_VARS['SYS'] array
      * @param bool $isBehindReverseProxy True if reverse proxy setup is detected
-     * @return string Sanitized HTTP_HOST
+     * @return string Normalized HTTP_HOST
      */
     protected static function determineHttpHost(
         array $serverParams,
@@ -580,14 +589,6 @@ class NormalizedParams
             if ($xForwardedHost) {
                 $httpHost = $xForwardedHost;
             }
-        }
-        if (!GeneralUtility::isAllowedHostHeaderValue($httpHost)) {
-            throw new \UnexpectedValueException(
-                'The current host header value does not match the configured trusted hosts pattern!'
-                . ' Check the pattern defined in $GLOBALS[\'TYPO3_CONF_VARS\'][\'SYS\'][\'trustedHostsPattern\']'
-                . ' and adapt it, if you want to allow the current host header \'' . $httpHost . '\' for your installation.',
-                1396795886
-            );
         }
         return $httpHost;
     }
@@ -634,17 +635,7 @@ class NormalizedParams
         bool $isHttps,
         bool $isBehindReverseProxy
     ): string {
-        // see https://forge.typo3.org/issues/89312
-        // When using a CGI wrapper to dispatch the PHP process `ORIG_SCRIPT_NAME`
-        // contains the name of the wrapper script (which is most probably outside
-        // the TYPO3's project root) and leads to invalid prefixes, e.g. resolving
-        // the `siteUrl` incorrectly as `http://ip10.local/fcgi/` instead of
-        // actual `http://ip10.local/`
-        $possiblePathInfo = ($serverParams['ORIG_PATH_INFO'] ?? '') ?: ($serverParams['PATH_INFO'] ?? '');
-        $possibleScriptName = ($serverParams['ORIG_SCRIPT_NAME'] ?? '') ?: ($serverParams['SCRIPT_NAME'] ?? '');
-        $scriptName = Environment::isRunningOnCgiServer() && $possiblePathInfo
-            ? $possiblePathInfo
-            : $possibleScriptName;
+        $scriptName = $serverParams['SCRIPT_NAME'] ?? '';
         if ($isBehindReverseProxy) {
             // Add a prefix if TYPO3 is behind a proxy: ext-domain.com => int-server.com/prefix
             if ($isHttps && !empty($configuration['reverseProxyPrefixSSL'])) {
@@ -780,11 +771,11 @@ class NormalizedParams
     /**
      * Calculate absolute path to web document root
      *
-     * @param string $scriptName Entry script path of URI, without domain and without query parameters, with leading /
+     * @param string $scriptNameOnFileSystem Entry script path of URI on file system, without domain and without query parameters, with leading /
      * @param string $scriptFilename Absolute path to entry script on server filesystem
      * @return string Path to document root with trailing slash
      */
-    protected static function determineDocumentRoot(string $scriptName, string $scriptFilename): string
+    protected static function determineDocumentRoot(string $scriptNameOnFileSystem, string $scriptFilename): string
     {
         // Get the web root (it is not the root of the TYPO3 installation)
         // Some CGI-versions (LA13CGI) and mod-rewrite rules on MODULE versions will deliver a 'wrong'
@@ -792,7 +783,7 @@ class NormalizedParams
         // disturb this as well. Therefore the DOCUMENT_ROOT is always calculated as the SCRIPT_FILENAME
         // minus the end part shared with SCRIPT_NAME.
         $webDocRoot = '';
-        $scriptNameArray = explode('/', strrev($scriptName));
+        $scriptNameArray = explode('/', strrev($scriptNameOnFileSystem));
         $scriptFilenameArray = explode('/', strrev($scriptFilename));
         $path = [];
         foreach ($scriptNameArray as $segmentNumber => $segment) {
@@ -820,7 +811,7 @@ class NormalizedParams
     protected static function determineSiteUrl(string $requestDir, string $pathThisScript, string $pathSite): string
     {
         $pathThisScriptDir = substr(dirname($pathThisScript), strlen($pathSite)) . '/';
-        $siteUrl = substr($requestDir, 0, -strlen($pathThisScriptDir));
+        $siteUrl = (string)substr($requestDir, 0, -strlen($pathThisScriptDir));
 
         return rtrim($siteUrl, '/') . '/';
     }
@@ -856,7 +847,7 @@ class NormalizedParams
      * @param array|null $systemConfiguration
      * @return static
      */
-    public static function createFromServerParams(array $serverParams, array $systemConfiguration = null): self
+    public static function createFromServerParams(array $serverParams, ?array $systemConfiguration = null): self
     {
         return new NormalizedParams(
             $serverParams,
@@ -873,7 +864,7 @@ class NormalizedParams
      * @param array|null $systemConfiguration
      * @return static
      */
-    public static function createFromRequest(ServerRequestInterface $request, array $systemConfiguration = null): self
+    public static function createFromRequest(ServerRequestInterface $request, ?array $systemConfiguration = null): self
     {
         return static::createFromServerParams(
             $request->getServerParams(),

@@ -15,7 +15,7 @@
 
 namespace TYPO3\CMS\Core\Database;
 
-use Doctrine\DBAL\DBALException;
+use Doctrine\DBAL\Exception as DBALException;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
@@ -37,6 +37,8 @@ use TYPO3\CMS\Core\Utility\HttpUtility;
 /**
  * Class used in module tools/dbint (advanced search) and which may hold code specific for that module
  * However the class has a general principle in it which may be used in the web/export module.
+ *
+ * @deprecated since v11, will be removed in v12
  */
 class QueryView
 {
@@ -97,12 +99,13 @@ class QueryView
     protected $moduleName;
 
     /**
-     * @param array $settings previously stored in $GLOBALS['SOBE']->MOD_SETTINGS
-     * @param array $menuItems previously stored in $GLOBALS['SOBE']->MOD_MENU
-     * @param string $moduleName previously stored in $GLOBALS['SOBE']->moduleName
+     * @param array|null $settings previously stored in $GLOBALS['SOBE']->MOD_SETTINGS
+     * @param array|null $menuItems previously stored in $GLOBALS['SOBE']->MOD_MENU
+     * @param string|null $moduleName previously stored in $GLOBALS['SOBE']->moduleName
      */
-    public function __construct(array $settings = null, $menuItems = null, $moduleName = null)
+    public function __construct(?array $settings = null, $menuItems = null, $moduleName = null)
     {
+        trigger_error(__CLASS__ . ' will be removed in TYPO3 v12.', E_USER_DEPRECATED);
         $this->backendUserAuthentication = $GLOBALS['BE_USER'];
         $this->languageService = $GLOBALS['LANG'];
         $this->languageService->includeLLFile('EXT:core/Resources/Private/Language/locallang_t3lib_fullsearch.xlf');
@@ -150,20 +153,20 @@ class QueryView
             $queryBuilder->getRestrictions()->removeAll();
             $statement = $queryBuilder->select('uid', 'title')
                 ->from('sys_action')
-                ->where($queryBuilder->expr()->eq('type', $queryBuilder->createNamedParameter(2, \PDO::PARAM_INT)))
+                ->where($queryBuilder->expr()->eq('type', $queryBuilder->createNamedParameter(2, Connection::PARAM_INT)))
                 ->orderBy('title')
                 ->execute();
             $opt[] = '<option value="0">__Save to Action:__</option>';
-            while ($row = $statement->fetch()) {
+            while ($row = $statement->fetchAssociative()) {
                 $opt[] = '<option value="-' . (int)$row['uid'] . '">' . htmlspecialchars($row['title']
                         . ' [' . (int)$row['uid'] . ']') . '</option>';
             }
         }
         $markup = [];
         $markup[] = '<div class="load-queries">';
-        $markup[] = '  <div class="form-group form-inline">';
-        $markup[] = '    <div class="form-group">';
-        $markup[] = '      <select class="form-control" name="storeControl[STORE]" data-assign-store-control-title>' . implode(LF, $opt) . '</select>';
+        $markup[] = '  <div class="row-cols-auto row">';
+        $markup[] = '    <div class="col">';
+        $markup[] = '      <select class="form-select" name="storeControl[STORE]" data-assign-store-control-title>' . implode(LF, $opt) . '</select>';
         $markup[] = '      <input class="form-control" name="storeControl[title]" value="" type="text" max="80">';
         $markup[] = '      <input class="btn btn-default" type="submit" name="storeControl[LOAD]" value="Load">';
         $markup[] = '      <input class="btn btn-default" type="submit" name="storeControl[SAVE]" value="Save">';
@@ -183,7 +186,7 @@ class QueryView
     public function initStoreArray()
     {
         $storeArray = [
-            '0' => '[New]'
+            '0' => '[New]',
         ];
         $savedStoreArray = unserialize($this->settings['storeArray'], ['allowed_classes' => false]);
         if (is_array($savedStoreArray)) {
@@ -244,11 +247,10 @@ class QueryView
             }
             // Show query
             if ($saveArr['queryTable']) {
-                /** @var \TYPO3\CMS\Core\Database\QueryGenerator $queryGenerator */
                 $queryGenerator = GeneralUtility::makeInstance(QueryGenerator::class);
                 $queryGenerator->init('queryConfig', $saveArr['queryTable'], '', $this->settings);
                 $queryGenerator->makeSelectorTable($saveArr);
-                $queryGenerator->enablePrefix = 1;
+                $queryGenerator->enablePrefix = true;
                 $queryString = $queryGenerator->getQuery($queryGenerator->queryConfig);
 
                 $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
@@ -258,13 +260,13 @@ class QueryView
                 $rowCount = $queryBuilder->count('*')
                     ->from($queryGenerator->table)
                     ->where(QueryHelper::stripLogicalOperatorPrefix($queryString))
-                    ->execute()->fetchColumn(0);
+                    ->execute()->fetchOne();
 
                 $t2DataValue = [
                     'qC' => $saveArr,
                     'qCount' => $rowCount,
                     'qSelect' => $queryGenerator->getSelectQuery($queryString),
-                    'qString' => $queryString
+                    'qString' => $queryString,
                 ];
                 GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('sys_action')
                     ->update(
@@ -330,7 +332,7 @@ class QueryView
                         if (is_array($dA['qC'])) {
                             $dbSC[0] = $dA['qC'];
                         }
-                        $writeArray = $this->loadStoreQueryConfigs($dbSC, '0', $writeArray);
+                        $writeArray = $this->loadStoreQueryConfigs($dbSC, 0, $writeArray);
                         $saveStoreArray = 1;
                         $flashMessage = GeneralUtility::makeInstance(
                             FlashMessage::class,
@@ -433,7 +435,7 @@ class QueryView
         if ($queryGenerator->table && is_array($GLOBALS['TCA'][$queryGenerator->table])) {
             if ($mQ) {
                 // Show query
-                $queryGenerator->enablePrefix = 1;
+                $queryGenerator->enablePrefix = true;
                 $queryString = $queryGenerator->getQuery($queryGenerator->queryConfig);
                 $selectQueryString = $queryGenerator->getSelectQuery($queryString);
                 $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($queryGenerator->table);
@@ -445,21 +447,18 @@ class QueryView
                         // EXPLAIN is no ANSI SQL, for now this is only executed on mysql
                         // @todo: Move away from getSelectQuery() or model differently
                         $fullQueryString = 'EXPLAIN ' . $selectQueryString;
-                        $dataRows = $connection->executeQuery('EXPLAIN ' . $selectQueryString)->fetchAll();
+                        $dataRows = $connection->executeQuery('EXPLAIN ' . $selectQueryString)->fetchAllAssociative();
                     } elseif ($mQ === 'count') {
                         $queryBuilder = $connection->createQueryBuilder();
-                        $queryBuilder->getRestrictions()->removeAll();
-                        if (empty($this->settings['show_deleted'])) {
-                            $queryBuilder->getRestrictions()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-                        }
+                        $queryBuilder->getRestrictions()->removeAll()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
                         $queryBuilder->count('*')
                             ->from($queryGenerator->table)
                             ->where(QueryHelper::stripLogicalOperatorPrefix($queryString));
                         $fullQueryString = $queryBuilder->getSQL();
-                        $dataRows = [$queryBuilder->execute()->fetchColumn(0)];
+                        $dataRows = [$queryBuilder->execute()->fetchOne()];
                     } else {
                         $fullQueryString = $selectQueryString;
-                        $dataRows = $connection->executeQuery($selectQueryString)->fetchAll();
+                        $dataRows = $connection->executeQuery($selectQueryString)->fetchAllAssociative();
                     }
                     if (!$userTsConfig['mod.']['dbint.']['disableShowSQLQuery']) {
                         $output .= '<h2>SQL query</h2><div><pre>' . htmlspecialchars($fullQueryString) . '</pre></div>';
@@ -619,10 +618,10 @@ class QueryView
                 foreach ($fields as $field) {
                     $likes[] = $queryBuilder->expr()->like(
                         $field,
-                        $queryBuilder->createNamedParameter($escapedLikeString, \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter($escapedLikeString, Connection::PARAM_STR)
                     );
                 }
-                $count = $queryBuilder->orWhere(...$likes)->execute()->fetchColumn(0);
+                $count = $queryBuilder->orWhere(...$likes)->execute()->fetchOne();
 
                 if ($count > 0) {
                     $queryBuilder = $connection->createQueryBuilder();
@@ -634,13 +633,13 @@ class QueryView
                     foreach ($fields as $field) {
                         $likes[] = $queryBuilder->expr()->like(
                             $field,
-                            $queryBuilder->createNamedParameter($escapedLikeString, \PDO::PARAM_STR)
+                            $queryBuilder->createNamedParameter($escapedLikeString, Connection::PARAM_STR)
                         );
                     }
                     $statement = $queryBuilder->orWhere(...$likes)->execute();
                     $lastRow = null;
                     $rowArr = [];
-                    while ($row = $statement->fetch()) {
+                    while ($row = $statement->fetchAssociative()) {
                         $rowArr[] = $this->resultRowDisplay($row, $conf, $table);
                         $lastRow = $row;
                     }
@@ -650,7 +649,7 @@ class QueryView
                     $markup[] = htmlspecialchars($this->languageService->sL($conf['ctrl']['title'])) . ' (' . $count . ')';
                     $markup[] = '  </div>';
                     $markup[] = '  <table class="table table-striped table-hover">';
-                    $markup[] = $this->resultRowTitles($lastRow, $conf);
+                    $markup[] = $this->resultRowTitles((array)$lastRow, $conf);
                     $markup[] = implode(LF, $rowArr);
                     $markup[] = '  </table>';
                     $markup[] = '</div>';
@@ -688,7 +687,6 @@ class QueryView
             }
         }
         $out .= '<td>';
-        /** @var \TYPO3\CMS\Backend\Routing\UriBuilder $uriBuilder */
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
 
         if (!$row['deleted']) {
@@ -696,11 +694,11 @@ class QueryView
             $url = (string)$uriBuilder->buildUriFromRoute('record_edit', [
                 'edit' => [
                     $table => [
-                        $row['uid'] => 'edit'
-                    ]
+                        $row['uid'] => 'edit',
+                    ],
                 ],
-                'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
-                    . HttpUtility::buildQueryString(['SET' => (array)GeneralUtility::_POST('SET')], '&')
+                'returnUrl' => $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri()
+                    . HttpUtility::buildQueryString(['SET' => (array)GeneralUtility::_POST('SET')], '&'),
             ]);
             $out .= '<a class="btn btn-default" href="' . htmlspecialchars($url) . '">'
                 . $this->iconFactory->getIcon('actions-open', Icon::SIZE_SMALL)->render() . '</a>';
@@ -715,35 +713,35 @@ class QueryView
         } else {
             $out .= '<div class="btn-group" role="group">';
             $out .= '<a class="btn btn-default" href="' . htmlspecialchars((string)$uriBuilder->buildUriFromRoute('tce_db', [
-                        'cmd' => [
-                            $table => [
-                                $row['uid'] => [
-                                    'undelete' => 1
-                                ]
-                            ]
+                'cmd' => [
+                    $table => [
+                        $row['uid'] => [
+                            'undelete' => 1,
                         ],
-                        'redirect' => GeneralUtility::linkThisScript()
-                    ])) . '" title="' . htmlspecialchars($this->languageService->getLL('undelete_only')) . '">';
+                    ],
+                ],
+                'redirect' => GeneralUtility::linkThisScript(),
+            ])) . '" title="' . htmlspecialchars($this->languageService->getLL('undelete_only')) . '">';
             $out .= $this->iconFactory->getIcon('actions-edit-restore', Icon::SIZE_SMALL)->render() . '</a>';
             $formEngineParameters = [
                 'edit' => [
                     $table => [
-                        $row['uid'] => 'edit'
-                    ]
+                        $row['uid'] => 'edit',
+                    ],
                 ],
-                'returnUrl' => GeneralUtility::linkThisScript()
+                'returnUrl' => GeneralUtility::linkThisScript(),
             ];
             $redirectUrl = (string)$uriBuilder->buildUriFromRoute('record_edit', $formEngineParameters);
             $out .= '<a class="btn btn-default" href="' . htmlspecialchars((string)$uriBuilder->buildUriFromRoute('tce_db', [
-                    'cmd' => [
-                        $table => [
-                            $row['uid'] => [
-                                'undelete' => 1
-                            ]
-                        ]
+                'cmd' => [
+                    $table => [
+                        $row['uid'] => [
+                            'undelete' => 1,
+                        ],
                     ],
-                    'redirect' => $redirectUrl
-                ])) . '" title="' . htmlspecialchars($this->languageService->getLL('undelete_and_edit')) . '">';
+                ],
+                'redirect' => $redirectUrl,
+            ])) . '" title="' . htmlspecialchars($this->languageService->getLL('undelete_and_edit')) . '">';
             $out .= $this->iconFactory->getIcon('actions-delete-edit', Icon::SIZE_SMALL)->render() . '</a>';
             $out .= '</div>';
         }
@@ -801,6 +799,7 @@ class QueryView
                         $fields['type'] = 'multiple';
                         break;
                     case 'select':
+                    case 'category':
                         $fields['type'] = 'multiple';
                         if ($fields['foreign_table']) {
                             $fields['type'] = 'relation';
@@ -810,7 +809,7 @@ class QueryView
                         }
                         break;
                     case 'group':
-                        if ($fields['internal_type'] === 'db') {
+                        if (($fields['internal_type'] ?? '') !== 'folder') {
                             $fields['type'] = 'relation';
                         }
                         break;
@@ -845,15 +844,18 @@ class QueryView
         switch ($fields['type']) {
             case 'date':
                 if ($fieldValue != -1) {
-                    $out = strftime('%d-%m-%Y', $fieldValue);
+                    // @todo Replace deprecated strftime in php 8.1. Suppress warning in v11.
+                    $out = @strftime('%d-%m-%Y', (int)$fieldValue);
                 }
                 break;
             case 'time':
                 if ($fieldValue != -1) {
                     if ($splitString === '<br />') {
-                        $out = strftime('%H:%M' . $splitString . '%d-%m-%Y', $fieldValue);
+                        // @todo Replace deprecated strftime in php 8.1. Suppress warning in v11.
+                        $out = @strftime('%H:%M' . $splitString . '%d-%m-%Y', (int)$fieldValue);
                     } else {
-                        $out = strftime('%H:%M %d-%m-%Y', $fieldValue);
+                        // @todo Replace deprecated strftime in php 8.1. Suppress warning in v11.
+                        $out = @strftime('%H:%M %d-%m-%Y', (int)$fieldValue);
                     }
                 }
                 break;
@@ -900,12 +902,12 @@ class QueryView
             $statement = $queryBuilder->select('uid')
                 ->from('pages')
                 ->where(
-                    $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($id, \PDO::PARAM_INT)),
+                    $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($id, Connection::PARAM_INT)),
                     $queryBuilder->expr()->eq('sys_language_uid', 0),
                     QueryHelper::stripLogicalOperatorPrefix($permsClause)
                 )
                 ->execute();
-            while ($row = $statement->fetch()) {
+            while ($row = $statement->fetchAssociative()) {
                 if ($begin <= 0) {
                     $theList .= ',' . $row['uid'];
                 }
@@ -978,24 +980,24 @@ class QueryView
                     }
                 }
             }
-            if (strpos($fieldSetup['allowed'], ',') !== false) {
+            if (str_contains($fieldSetup['allowed'], ',')) {
                 $from_table_Arr = explode(',', $fieldSetup['allowed']);
                 $useTablePrefix = 1;
                 if (!$fieldSetup['prepend_tname']) {
                     $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
                     $queryBuilder->getRestrictions()->removeAll()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
                     $statement = $queryBuilder->select($fieldName)->from($table)->execute();
-                    while ($row = $statement->fetch()) {
-                        if (strpos($row[$fieldName], ',') !== false) {
+                    while ($row = $statement->fetchAssociative()) {
+                        if (str_contains($row[$fieldName], ',')) {
                             $checkContent = explode(',', $row[$fieldName]);
                             foreach ($checkContent as $singleValue) {
-                                if (strpos($singleValue, '_') === false) {
+                                if (!str_contains($singleValue, '_')) {
                                     $dontPrefixFirstTable = 1;
                                 }
                             }
                         } else {
                             $singleValue = $row[$fieldName];
-                            if ($singleValue !== '' && strpos($singleValue, '_') === false) {
+                            if ($singleValue !== '' && !str_contains($singleValue, '_')) {
                                 $dontPrefixFirstTable = 1;
                             }
                         }
@@ -1049,10 +1051,7 @@ class QueryView
 
                     if (!$this->tableArray[$from_table]) {
                         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($from_table);
-                        $queryBuilder->getRestrictions()->removeAll();
-                        if (empty($this->settings['show_deleted'])) {
-                            $queryBuilder->getRestrictions()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-                        }
+                        $queryBuilder->getRestrictions()->removeAll()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
                         $selectFields = ['uid', $labelField];
                         if ($altLabelField) {
                             $selectFields[] = $altLabelField;
@@ -1060,7 +1059,7 @@ class QueryView
                         $queryBuilder->select(...$selectFields)
                             ->from($from_table)
                             ->orderBy('uid');
-                        if (!$this->backendUserAuthentication->isAdmin() && $GLOBALS['TYPO3_CONF_VARS']['BE']['lockBeUserToDBmounts']) {
+                        if (!$this->backendUserAuthentication->isAdmin()) {
                             $webMounts = $this->backendUserAuthentication->returnWebmounts();
                             $perms_clause = $this->backendUserAuthentication->getPagePermsClause(Permission::PAGE_SHOW);
                             $webMountPageTree = '';
@@ -1070,7 +1069,7 @@ class QueryView
                                     $webMountPageTreePrefix = ',';
                                 }
                                 $webMountPageTree .= $webMountPageTreePrefix
-                                    . $this->getTreeList($webMount, 999, $begin = 0, $perms_clause);
+                                    . $this->getTreeList($webMount, 999, 0, $perms_clause);
                             }
                             if ($from_table === 'pages') {
                                 $queryBuilder->where(
@@ -1097,7 +1096,7 @@ class QueryView
                         }
                         $statement = $queryBuilder->execute();
                         $this->tableArray[$from_table] = [];
-                        while ($row = $statement->fetch()) {
+                        while ($row = $statement->fetchAssociative()) {
                             $this->tableArray[$from_table][] = $row;
                         }
                     }

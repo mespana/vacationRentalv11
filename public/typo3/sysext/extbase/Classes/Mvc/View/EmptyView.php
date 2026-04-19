@@ -19,18 +19,23 @@ use TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext;
 
 /**
  * An empty view - a special case.
+ *
+ * @deprecated since v11, will be removed with 12.
  */
 class EmptyView implements ViewInterface
 {
+    public function __construct()
+    {
+        trigger_error('Class ' . __CLASS__ . ' has been deprecated in v11 and will be removed with v12.');
+    }
+
     /**
      * Dummy method to satisfy the ViewInterface
      *
      * @param \TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext $controllerContext
      * @internal
      */
-    public function setControllerContext(ControllerContext $controllerContext)
-    {
-    }
+    public function setControllerContext(ControllerContext $controllerContext) {}
 
     /**
      * Dummy method to satisfy the ViewInterface
@@ -58,11 +63,12 @@ class EmptyView implements ViewInterface
     /**
      * This view can be used in any case.
      *
-     * @param \TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext $controllerContext
      * @return bool TRUE
+     * @deprecated since TYPO3 v11, will be removed in v12. Legacy method, not part of ViewInterface anymore.
      */
-    public function canRender(ControllerContext $controllerContext)
+    public function canRender()
     {
+        trigger_error('Method ' . __METHOD__ . ' has been deprecated in v11 and will be removed with v12.', E_USER_DEPRECATED);
         return true;
     }
 
@@ -87,16 +93,12 @@ class EmptyView implements ViewInterface
      * @param string $methodName
      * @param array $arguments
      */
-    public function __call($methodName, array $arguments)
-    {
-    }
+    public function __call($methodName, array $arguments) {}
 
     /**
      * Initializes this view.
      *
      * Override this method for initializing your concrete view implementation.
      */
-    public function initializeView()
-    {
-    }
+    public function initializeView() {}
 }

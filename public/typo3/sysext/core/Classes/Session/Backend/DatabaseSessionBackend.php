@@ -17,7 +17,7 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Session\Backend;
 
-use Doctrine\DBAL\DBALException;
+use Doctrine\DBAL\Exception as DBALException;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
@@ -30,7 +30,7 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  * Class DatabaseSessionBackend
  *
  * This session backend requires the 'table' configuration option. If the backend is used to holds non-authenticated
- * sessions (default if 'TYPO3_MODE' is 'FE'), the 'ses_anonymous' configuration option must be set to true.
+ * sessions (default in frontend application), the 'ses_userid' configuration option must be set to `0`.
  */
 class DatabaseSessionBackend implements SessionBackendInterface, HashableSessionBackendInterface
 {
@@ -40,7 +40,7 @@ class DatabaseSessionBackend implements SessionBackendInterface, HashableSession
     protected $configuration = [];
 
     /**
-     * @var bool Indicates whether the sessions table has the ses_anonymous column
+     * @var bool Indicates whether the ses_userid is set to `0` in the sessions table
      */
     protected $hasAnonymousSessions = false;
 
@@ -79,8 +79,7 @@ class DatabaseSessionBackend implements SessionBackendInterface, HashableSession
     {
         // The sha1 hash ensures we have good length for the key.
         $key = sha1($GLOBALS['TYPO3_CONF_VARS']['SYS']['encryptionKey'] . 'core-session-backend');
-        // @todo md5 is used as be_sessions.ses_id field only supports 32 characters in stable branches
-        return hash_hmac('md5', $sessionId, $key);
+        return hash_hmac('sha256', $sessionId, $key);
     }
 
     /**
@@ -93,28 +92,15 @@ class DatabaseSessionBackend implements SessionBackendInterface, HashableSession
     public function get(string $sessionId): array
     {
         $query = $this->getQueryBuilder();
-
         $query->select('*')
             ->from($this->configuration['table'])
-            ->where($query->expr()->eq('ses_id', $query->createNamedParameter($this->hash($sessionId), \PDO::PARAM_STR)));
-
-        $result = $query->execute()->fetch();
-
+            ->where($query->expr()->eq('ses_id', $query->createNamedParameter($this->hash($sessionId), Connection::PARAM_STR)));
+        $result = $query->executeQuery()->fetchAssociative();
         if (!is_array($result)) {
-            // Check for a non-hashed-version, will be removed in TYPO3 v11
-            $query = $this->getQueryBuilder();
-
-            $result = $query->select('*')
-                ->from($this->configuration['table'])
-                ->where($query->expr()->eq('ses_id', $query->createNamedParameter($sessionId, \PDO::PARAM_STR)))
-                ->execute()
-                ->fetch();
-            if (!is_array($result)) {
-                throw new SessionNotFoundException(
-                    'The session with identifier ' . $sessionId . ' was not found ',
-                    1481885483
-                );
-            }
+            throw new SessionNotFoundException(
+                'The session with identifier ' . $sessionId . ' was not found ',
+                1481885483
+            );
         }
         return $result;
     }
@@ -131,12 +117,12 @@ class DatabaseSessionBackend implements SessionBackendInterface, HashableSession
         $query->delete($this->configuration['table'])
             ->where(
                 $query->expr()->orX(
-                    $query->expr()->eq('ses_id', $query->createNamedParameter($this->hash($sessionId), \PDO::PARAM_STR)),
-                    $query->expr()->eq('ses_id', $query->createNamedParameter($sessionId, \PDO::PARAM_STR))
+                    $query->expr()->eq('ses_id', $query->createNamedParameter($this->hash($sessionId), Connection::PARAM_STR)),
+                    $query->expr()->eq('ses_id', $query->createNamedParameter($sessionId, Connection::PARAM_STR))
                 )
             );
 
-        return (bool)$query->execute();
+        return (bool)$query->executeStatement();
     }
 
     /**
@@ -159,7 +145,7 @@ class DatabaseSessionBackend implements SessionBackendInterface, HashableSession
             $this->getConnection()->insert(
                 $this->configuration['table'],
                 $sessionData,
-                ['ses_data' => \PDO::PARAM_LOB]
+                ['ses_data' => Connection::PARAM_LOB]
             );
         } catch (DBALException $e) {
             throw new SessionNotCreatedException(
@@ -194,14 +180,7 @@ class DatabaseSessionBackend implements SessionBackendInterface, HashableSession
                 $this->configuration['table'],
                 $sessionData,
                 ['ses_id' => $hashedSessionId],
-                ['ses_data' => \PDO::PARAM_LOB]
-            );
-            // Migrate old session data as well to remove old entries and promote them to migrated entries
-            $this->getConnection()->update(
-                $this->configuration['table'],
-                $sessionData,
-                ['ses_id' => $sessionId],
-                ['ses_data' => \PDO::PARAM_LOB]
+                ['ses_data' => Connection::PARAM_LOB]
             );
         } catch (DBALException $e) {
             throw new SessionNotUpdatedException(
@@ -225,15 +204,15 @@ class DatabaseSessionBackend implements SessionBackendInterface, HashableSession
 
         $query->delete($this->configuration['table'])
             ->where($query->expr()->lt('ses_tstamp', (int)($GLOBALS['EXEC_TIME'] - (int)$maximumLifetime)))
-            ->andWhere($this->hasAnonymousSessions ? $query->expr()->eq('ses_anonymous', 0) : ' 1 = 1');
-        $query->execute();
+            ->andWhere($this->hasAnonymousSessions ? $query->expr()->neq('ses_userid', 0) : ' 1 = 1');
+        $query->executeStatement();
 
         if ($maximumAnonymousLifetime > 0 && $this->hasAnonymousSessions) {
             $query = $this->getQueryBuilder();
             $query->delete($this->configuration['table'])
                 ->where($query->expr()->lt('ses_tstamp', (int)($GLOBALS['EXEC_TIME'] - (int)$maximumAnonymousLifetime)))
-                ->andWhere($query->expr()->eq('ses_anonymous', 1));
-            $query->execute();
+                ->andWhere($query->expr()->eq('ses_userid', 0));
+            $query->executeStatement();
         }
     }
 
@@ -246,7 +225,7 @@ class DatabaseSessionBackend implements SessionBackendInterface, HashableSession
     {
         $query = $this->getQueryBuilder();
         $query->select('*')->from($this->configuration['table']);
-        return $query->execute()->fetchAll();
+        return $query->executeQuery()->fetchAllAssociative();
     }
 
     /**

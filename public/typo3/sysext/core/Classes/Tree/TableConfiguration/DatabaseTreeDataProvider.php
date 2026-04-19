@@ -20,6 +20,7 @@ use TYPO3\CMS\Backend\Tree\SortedTreeNodeCollection;
 use TYPO3\CMS\Backend\Tree\TreeNode;
 use TYPO3\CMS\Backend\Tree\TreeNodeCollection;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Expression\ExpressionBuilder;
 use TYPO3\CMS\Core\Database\RelationHandler;
@@ -34,12 +35,8 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvider
 {
-    /**
-     * @deprecated, will be removed in TYPO3 v11.0, use the EventDispatcher instead of Signal/Slot logic
-     */
-    const SIGNAL_PostProcessTreeData = 'PostProcessTreeData';
-    const MODE_CHILDREN = 1;
-    const MODE_PARENT = 2;
+    public const MODE_CHILDREN = 1;
+    public const MODE_PARENT = 2;
 
     /**
      * @var string
@@ -77,6 +74,11 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
     protected $rootUid = 0;
 
     /**
+     * @var int[]
+     */
+    protected array $startingPoints = [0];
+
+    /**
      * @var array
      */
     protected $idCache = [];
@@ -94,11 +96,6 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
      * @var array
      */
     protected $nodeSortValues = [];
-
-    /**
-     * @var array TCEforms compiled TSConfig array
-     */
-    protected $generatedTSConfig = [];
 
     /**
      * @var EventDispatcherInterface
@@ -193,16 +190,14 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
     /**
      * Gets the nodes
      *
-     * @param \TYPO3\CMS\Backend\Tree\TreeNode $node
+     * @param TreeNode $node
      */
-    public function getNodes(TreeNode $node)
-    {
-    }
+    public function getNodes(TreeNode $node) {}
 
     /**
      * Gets the root node
      *
-     * @return \TYPO3\CMS\Core\Tree\TableConfiguration\DatabaseTreeNode
+     * @return DatabaseTreeNode
      */
     public function getRoot()
     {
@@ -213,6 +208,7 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
      * Sets the root uid
      *
      * @param int $rootUid
+     * @deprecated since v11, will be removed in v12. Use setStartingPoints() instead.
      */
     public function setRootUid($rootUid)
     {
@@ -223,10 +219,31 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
      * Gets the root uid
      *
      * @return int
+     * @deprecated since v11, will be removed in v12. Use getStartingPoints() instead.
      */
     public function getRootUid()
     {
         return $this->rootUid;
+    }
+
+    /**
+     * Sets the root uids
+     *
+     * @param int[] $startingPoints
+     */
+    public function setStartingPoints(array $startingPoints): void
+    {
+        $this->startingPoints = $startingPoints;
+    }
+
+    /**
+     * Gets the root uids
+     *
+     * @return int[]
+     */
+    public function getStartingPoints(): array
+    {
+        return $this->startingPoints;
     }
 
     /**
@@ -250,16 +267,15 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
     }
 
     /**
-     * Builds a complete node including childs
+     * Builds a complete node including children
      *
-     * @param \TYPO3\CMS\Backend\Tree\TreeNode $basicNode
-     * @param \TYPO3\CMS\Core\Tree\TableConfiguration\DatabaseTreeNode|null $parent
+     * @param TreeNode $basicNode
+     * @param DatabaseTreeNode|null $parent
      * @param int $level
-     * @return \TYPO3\CMS\Core\Tree\TableConfiguration\DatabaseTreeNode Node object
+     * @return DatabaseTreeNode Node object
      */
-    protected function buildRepresentationForNode(TreeNode $basicNode, DatabaseTreeNode $parent = null, $level = 0)
+    protected function buildRepresentationForNode(TreeNode $basicNode, ?DatabaseTreeNode $parent = null, $level = 0)
     {
-        /** @var \TYPO3\CMS\Core\Tree\TableConfiguration\DatabaseTreeNode $node */
         $node = GeneralUtility::makeInstance(DatabaseTreeNode::class);
         $row = [];
         if ($basicNode->getId() == 0) {
@@ -267,20 +283,24 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
             $node->setExpanded(true);
             $node->setLabel($this->getLanguageService()->sL($GLOBALS['TCA'][$this->tableName]['ctrl']['title']));
         } else {
-            $row = BackendUtility::getRecordWSOL($this->tableName, (int)$basicNode->getId(), '*', '', false);
+            if ($basicNode->getAdditionalData() === []) {
+                $row = BackendUtility::getRecordWSOL($this->tableName, (int)$basicNode->getId(), '*', '', false) ?? [];
+            } else {
+                // @todo: This is part of the category tree performance hack
+                $row = $basicNode->getAdditionalData();
+            }
             $node->setLabel(BackendUtility::getRecordTitle($this->tableName, $row) ?: $basicNode->getId());
             $node->setSelected(GeneralUtility::inList($this->getSelectedList(), $basicNode->getId()));
             $node->setExpanded($this->isExpanded($basicNode));
         }
         $node->setId($basicNode->getId());
         $node->setSelectable(!GeneralUtility::inList($this->getNonSelectableLevelList(), (string)$level) && !in_array($basicNode->getId(), $this->getItemUnselectableList()));
-        $node->setSortValue($this->nodeSortValues[$basicNode->getId()]);
+        $node->setSortValue($this->nodeSortValues[$basicNode->getId()] ?? '');
         $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
         $node->setIcon($iconFactory->getIconForRecord($this->tableName, $row, Icon::SIZE_SMALL));
         $node->setParentNode($parent);
         if ($basicNode->hasChildNodes()) {
             $node->setHasChildren(true);
-            /** @var \TYPO3\CMS\Backend\Tree\SortedTreeNodeCollection $childNodes */
             $childNodes = GeneralUtility::makeInstance(SortedTreeNodeCollection::class);
             $tempNodes = [];
             foreach ($basicNode->getChildNodes() as $child) {
@@ -300,8 +320,8 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
     {
         parent::initializeTreeData();
         $this->nodeSortValues = array_flip($this->itemWhiteList);
-        $this->columnConfiguration = $GLOBALS['TCA'][$this->getTableName()]['columns'][$this->getLookupField()]['config'];
-        if (isset($this->columnConfiguration['foreign_table']) && $this->columnConfiguration['foreign_table'] != $this->getTableName()) {
+        $this->columnConfiguration = $GLOBALS['TCA'][$this->getTableName()]['columns'][$this->lookupField]['config'] ?? [];
+        if (isset($this->columnConfiguration['foreign_table']) && $this->columnConfiguration['foreign_table'] !== $this->getTableName()) {
             throw new \InvalidArgumentException('TCA Tree configuration is invalid: tree for different node-Tables is not implemented yet', 1290944650);
         }
         $this->treeData = GeneralUtility::makeInstance(TreeNode::class);
@@ -316,55 +336,80 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
      */
     protected function loadTreeData()
     {
-        $this->treeData->setId($this->getRootUid());
-        $this->treeData->setParentNode(null);
-        if ($this->levelMaximum >= 1) {
-            $childNodes = $this->getChildrenOf($this->treeData, 1);
-            if ($childNodes !== null) {
-                $this->treeData->setChildNodes($childNodes);
+        if ($this->getRootUid()) {
+            // @deprecated will be removed in v12
+            $startingPoints = [$this->getRootUid()];
+        } elseif ($this->getStartingPoints()) {
+            $startingPoints = $this->getStartingPoints();
+        } else {
+            $startingPoints = [0];
+        }
+
+        if (count($startingPoints) === 1) {
+            // Only one starting point is available, grab it and set it as root node
+            $startingPoint = current($startingPoints);
+            $this->treeData->setId($startingPoint);
+            $this->treeData->setParentNode(null);
+
+            if ($this->levelMaximum >= 1) {
+                $childNodes = $this->getChildrenOf($this->treeData, 1);
+                if ($childNodes !== null) {
+                    $this->treeData->setChildNodes($childNodes);
+                }
             }
+        } else {
+            // The current tree implementation disallows multiple elements on root level, thus we have to work around
+            // this with a separate TreeNodeCollection that gets attached to the root node with uid 0. This has the
+            // nasty side effect we cannot avoid the root node being rendered.
+
+            $treeNodeCollection = GeneralUtility::makeInstance(TreeNodeCollection::class);
+            foreach ($startingPoints as $startingPoint) {
+                $treeData = GeneralUtility::makeInstance(TreeNode::class);
+                $treeData->setId($startingPoint);
+
+                if ($this->levelMaximum >= 1) {
+                    $childNodes = $this->getChildrenOf($treeData, 1);
+                    if ($childNodes !== null) {
+                        $treeData->setChildNodes($childNodes);
+                    }
+                }
+                $treeNodeCollection->append($treeData);
+            }
+            $this->treeData->setId(0);
+            $this->treeData->setChildNodes($treeNodeCollection);
         }
     }
 
     /**
      * Gets node children
      *
-     * @param \TYPO3\CMS\Backend\Tree\TreeNode $node
+     * @param TreeNode $node
      * @param int $level
-     * @return \TYPO3\CMS\Backend\Tree\TreeNodeCollection|null
+     * @return TreeNodeCollection|null
      */
-    protected function getChildrenOf(TreeNode $node, $level)
+    protected function getChildrenOf(TreeNode $node, $level): ?TreeNodeCollection
     {
         $nodeData = null;
-        if ($node->getId() !== 0) {
-            $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-                ->getQueryBuilderForTable($this->getTableName());
-            $queryBuilder->getRestrictions()->removeAll();
-            $nodeData = $queryBuilder->select('*')
-                ->from($this->getTableName())
-                ->where(
-                    $queryBuilder->expr()->eq(
-                        'uid',
-                        $queryBuilder->createNamedParameter($node->getId(), \PDO::PARAM_INT)
-                    )
-                )
-                ->setMaxResults(1)
-                ->execute()
-                ->fetch();
+        if ($node->getId() !== 0 && $node->getId() !== '0') {
+            if (is_array($this->availableItems[(int)$node->getId()] ?? false)) {
+                // @todo: This is part of the category tree performance hack
+                $nodeData = $this->availableItems[(int)$node->getId()];
+            } else {
+                $nodeData = BackendUtility::getRecord($this->tableName, $node->getId(), '*', '', false);
+            }
         }
         if (empty($nodeData)) {
             $nodeData = [
                 'uid' => 0,
-                $this->getLookupField() => ''
+                $this->lookupField => '',
             ];
         }
         $storage = null;
         $children = $this->getRelatedRecords($nodeData);
         if (!empty($children)) {
-            /** @var \TYPO3\CMS\Backend\Tree\TreeNodeCollection $storage */
             $storage = GeneralUtility::makeInstance(TreeNodeCollection::class);
             foreach ($children as $child) {
-                $node = GeneralUtility::makeInstance(TreeNode::class);
+                $node = GeneralUtility::makeInstance(TreeNode::class, $this->availableItems[(int)$child] ?? []);
                 $node->setId($child);
                 if ($level < $this->levelMaximum) {
                     $children = $this->getChildrenOf($node, $level + 1);
@@ -409,27 +454,39 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
      */
     protected function getChildrenUidsFromParentRelation(array $row)
     {
-        $uid = $row['uid'];
-        switch ((string)$this->columnConfiguration['type']) {
-            case 'inline':
-
-            case 'select':
-                if ($this->columnConfiguration['MM']) {
-                    /** @var \TYPO3\CMS\Core\Database\RelationHandler $dbGroup */
-                    $dbGroup = GeneralUtility::makeInstance(RelationHandler::class);
-                    // Dummy field for setting "look from other site"
-                    $this->columnConfiguration['MM_oppositeField'] = 'children';
-                    $dbGroup->start($row[$this->getLookupField()], $this->getTableName(), $this->columnConfiguration['MM'], $uid, $this->getTableName(), $this->columnConfiguration);
-                    $relatedUids = $dbGroup->tableArray[$this->getTableName()];
-                } elseif ($this->columnConfiguration['foreign_field']) {
-                    $relatedUids = $this->listFieldQuery($this->columnConfiguration['foreign_field'], $uid);
+        $uid = (int)$row['uid'];
+        if (in_array($this->columnConfiguration['type'] ?? '', ['select', 'category', 'inline'], true)) {
+            if ($this->columnConfiguration['MM'] ?? null) {
+                $dbGroup = GeneralUtility::makeInstance(RelationHandler::class);
+                // Dummy field for setting "look from other site"
+                $this->columnConfiguration['MM_oppositeField'] = 'children';
+                $dbGroup->start($row[$this->lookupField], $this->getTableName(), $this->columnConfiguration['MM'], $uid, $this->getTableName(), $this->columnConfiguration);
+                $relatedUids = $dbGroup->tableArray[$this->getTableName()];
+            } elseif ($this->columnConfiguration['foreign_field'] ?? null) {
+                $relatedUids = $this->listFieldQuery($this->columnConfiguration['foreign_field'], $uid);
+            } else {
+                // Check available items
+                if ($this->availableItems !== [] && $this->columnConfiguration['type'] === 'category') {
+                    // @todo: This is part of the category tree performance hack
+                    $relatedUids = [];
+                    foreach ($this->availableItems as $item) {
+                        if ((int)$item[$this->lookupField] === $uid) {
+                            $relatedUids[$item['uid']] = $item['sorting'];
+                        }
+                    }
+                    if ($relatedUids !== []) {
+                        // Ensure sorting is kept
+                        asort($relatedUids);
+                        $relatedUids = array_keys($relatedUids);
+                    }
                 } else {
-                    $relatedUids = $this->listFieldQuery($this->getLookupField(), $uid);
+                    $relatedUids = $this->listFieldQuery($this->lookupField, $uid);
                 }
-                break;
-            default:
-                $relatedUids = $this->listFieldQuery($this->getLookupField(), $uid);
+            }
+        } else {
+            $relatedUids = $this->listFieldQuery($this->lookupField, $uid);
         }
+
         return $relatedUids;
     }
 
@@ -442,13 +499,14 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
     protected function getChildrenUidsFromChildrenRelation(array $row)
     {
         $relatedUids = [];
-        $uid = $row['uid'];
-        $value = $row[$this->getLookupField()];
+        $uid = (int)$row['uid'];
+        $value = $row[$this->lookupField];
         switch ((string)$this->columnConfiguration['type']) {
             case 'inline':
                 // Intentional fall-through
             case 'select':
-                if ($this->columnConfiguration['MM']) {
+            case 'category':
+                if ($this->columnConfiguration['MM'] ?? false) {
                     $dbGroup = GeneralUtility::makeInstance(RelationHandler::class);
                     $dbGroup->start(
                         $value,
@@ -459,7 +517,7 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
                         $this->columnConfiguration
                     );
                     $relatedUids = $dbGroup->tableArray[$this->getTableName()];
-                } elseif ($this->columnConfiguration['foreign_field']) {
+                } elseif ($this->columnConfiguration['foreign_field'] ?? false) {
                     $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
                         ->getQueryBuilderForTable($this->getTableName());
                     $queryBuilder->getRestrictions()->removeAll();
@@ -468,11 +526,11 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
                         ->where(
                             $queryBuilder->expr()->eq(
                                 $this->columnConfiguration['foreign_field'],
-                                $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                             )
                         )
-                        ->execute()
-                        ->fetchAll();
+                        ->executeQuery()
+                        ->fetchAllAssociative();
 
                     if (!empty($records)) {
                         $relatedUids = array_column($records, 'uid');
@@ -515,7 +573,7 @@ class DatabaseTreeDataProvider extends AbstractTableConfigurationTreeDataProvide
             );
         }
 
-        $records = $queryBuilder->execute()->fetchAll();
+        $records = $queryBuilder->executeQuery()->fetchAllAssociative();
         $uidArray = is_array($records) ? array_column($records, 'uid') : [];
 
         return $uidArray;

@@ -15,14 +15,17 @@
 
 namespace TYPO3\CMS\Core\Utility\File;
 
+use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
-use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
 use TYPO3\CMS\Core\Resource\DuplicationBehavior;
+use TYPO3\CMS\Core\Resource\Event\AfterFileCommandProcessedEvent;
 use TYPO3\CMS\Core\Resource\Exception;
 use TYPO3\CMS\Core\Resource\Exception\ExistingTargetFileNameException;
 use TYPO3\CMS\Core\Resource\Exception\ExistingTargetFolderException;
@@ -100,7 +103,7 @@ class ExtendedFileUtility extends BasicFileUtility
         'moveFolder' => false,
         'renameFolder' => false,
         'deleteFolder' => false,
-        'recursivedeleteFolder' => false
+        'recursivedeleteFolder' => false,
     ];
 
     /**
@@ -206,7 +209,7 @@ class ExtendedFileUtility extends BasicFileUtility
         $result = [];
         if (is_array($this->fileCmdMap)) {
             // Check if there were uploads expected, but no one made
-            if ($this->fileCmdMap['upload']) {
+            if ($this->fileCmdMap['upload'] ?? false) {
                 $uploads = $this->fileCmdMap['upload'];
                 foreach ($uploads as $upload) {
                     if (empty($_FILES['upload_' . $upload['data']]['name'])
@@ -225,9 +228,9 @@ class ExtendedFileUtility extends BasicFileUtility
             }
 
             // Check if there were new folder names expected, but non given
-            if ($this->fileCmdMap['newfolder']) {
+            if ($this->fileCmdMap['newfolder'] ?? false) {
                 foreach ($this->fileCmdMap['newfolder'] as $key => $cmdArr) {
-                    if (empty($cmdArr['data'])) {
+                    if ((string)($cmdArr['data'] ?? '') === '') {
                         unset($this->fileCmdMap['newfolder'][$key]);
                     }
                 }
@@ -242,40 +245,51 @@ class ExtendedFileUtility extends BasicFileUtility
                 // Traverse all action data. More than one file might be affected at the same time.
                 if (is_array($actionData)) {
                     $result[$action] = [];
-                    foreach ($actionData as $cmdArr) {
+                    // We reset the array keys of $actionData to keep track of the corresponding
+                    // result, while not changing the previous behaviour of $result[$action][].
+                    foreach (array_values($actionData) as $key => $cmdArr) {
                         // Clear file stats
                         clearstatcache();
                         // Branch out based on command:
                         switch ($action) {
                             case 'delete':
-                                $result[$action][] = $this->func_delete($cmdArr);
+                                $result[$action][$key] = $this->func_delete($cmdArr);
                                 break;
                             case 'copy':
-                                $result[$action][] = $this->func_copy($cmdArr);
+                                $result[$action][$key] = $this->func_copy($cmdArr);
                                 break;
                             case 'move':
-                                $result[$action][] = $this->func_move($cmdArr);
+                                $result[$action][$key] = $this->func_move($cmdArr);
                                 break;
                             case 'rename':
-                                $result[$action][] = $this->func_rename($cmdArr);
+                                $result[$action][$key] = $this->func_rename($cmdArr);
                                 break;
                             case 'newfolder':
-                                $result[$action][] = $this->func_newfolder($cmdArr);
+                                $result[$action][$key] = $this->func_newfolder($cmdArr);
                                 break;
                             case 'newfile':
-                                $result[$action][] = $this->func_newfile($cmdArr);
+                                $result[$action][$key] = $this->func_newfile($cmdArr);
                                 break;
                             case 'editfile':
-                                $result[$action][] = $this->func_edit($cmdArr);
+                                $result[$action][$key] = $this->func_edit($cmdArr);
                                 break;
                             case 'upload':
-                                $result[$action][] = $this->func_upload($cmdArr);
+                                $result[$action][$key] = $this->func_upload($cmdArr);
                                 break;
                             case 'replace':
-                                $result[$action][] = $this->replaceFile($cmdArr);
+                                $result[$action][$key] = $this->replaceFile($cmdArr);
                                 break;
                         }
+
+                        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_extfilefunc.php']['processData'])) {
+                            trigger_error(
+                                'The hook $TYPO3_CONF_VARS[SC_OPTIONS][t3lib/class.t3lib_extfilefunc.php][processData] is deprecated and will stop working in TYPO3 v12.0. Use the AfterFileCommandProcessedEvent instead.',
+                                E_USER_DEPRECATED
+                            );
+                        }
+
                         // Hook for post-processing the action
+                        // @deprecated will be removed in TYPO3 v12.0.
                         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_extfilefunc.php']['processData'] ?? [] as $className) {
                             $hookObject = GeneralUtility::makeInstance($className);
                             if (!$hookObject instanceof ExtendedFileUtilityProcessDataHookInterface) {
@@ -283,6 +297,10 @@ class ExtendedFileUtility extends BasicFileUtility
                             }
                             $hookObject->processData_postProcessAction($action, $cmdArr, $result[$action], $this);
                         }
+
+                        GeneralUtility::makeInstance(EventDispatcherInterface::class)->dispatch(
+                            new AfterFileCommandProcessedEvent([$action => $cmdArr], $result[$action][$key], (string)$this->existingFilesConflictMode)
+                        );
                     }
                 }
             }
@@ -327,19 +345,20 @@ class ExtendedFileUtility extends BasicFileUtility
      */
     protected function addMessageToFlashMessageQueue($localizationKey, array $replaceMarkers = [], $severity = FlashMessage::ERROR)
     {
-        if (TYPO3_MODE !== 'BE') {
-            return;
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend()
+        ) {
+            $label = $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/fileMessages.xlf:' . $localizationKey);
+            $message = vsprintf($label, $replaceMarkers);
+            $flashMessage = GeneralUtility::makeInstance(
+                FlashMessage::class,
+                $message,
+                '',
+                $severity,
+                true
+            );
+            $this->addFlashMessage($flashMessage);
         }
-        $label = $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/fileMessages.xlf:' . $localizationKey);
-        $message = vsprintf($label, $replaceMarkers);
-        $flashMessage = GeneralUtility::makeInstance(
-            FlashMessage::class,
-            $message,
-            '',
-            $severity,
-            true
-        );
-        $this->addFlashMessage($flashMessage);
     }
 
     /*************************************
@@ -380,30 +399,25 @@ class ExtendedFileUtility extends BasicFileUtility
             // check if the file still has references
             // Exclude sys_file_metadata records as these are no use references
             $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('sys_refindex');
-            $queryBuilder->getRestrictions()->removeAll()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
             $refIndexRecords = $queryBuilder
                 ->select('tablename', 'recuid', 'ref_uid')
                 ->from('sys_refindex')
                 ->where(
                     $queryBuilder->expr()->eq(
                         'ref_table',
-                        $queryBuilder->createNamedParameter('sys_file', \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter('sys_file', Connection::PARAM_STR)
                     ),
                     $queryBuilder->expr()->eq(
                         'ref_uid',
-                        $queryBuilder->createNamedParameter($fileObject->getUid(), \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($fileObject->getUid(), Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->neq(
                         'tablename',
-                        $queryBuilder->createNamedParameter('sys_file_metadata', \PDO::PARAM_STR)
-                    ),
-                    $queryBuilder->expr()->eq(
-                        'deleted',
-                        $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter('sys_file_metadata', Connection::PARAM_STR)
                     )
                 )
-                ->execute()
-                ->fetchAll();
+                ->executeQuery()
+                ->fetchAllAssociative();
             $deleteFile = true;
             if (!empty($refIndexRecords)) {
                 $shortcutContent = [];
@@ -481,7 +495,6 @@ class ExtendedFileUtility extends BasicFileUtility
                     $result = $fileObject->delete(true);
                     if ($result) {
                         // notify the user that the folder was deleted
-                        /** @var FlashMessage $flashMessage */
                         $flashMessage = GeneralUtility::makeInstance(
                             FlashMessage::class,
                             sprintf($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:message.description.folderDeleted'), $fileObject->getName()),
@@ -534,14 +547,13 @@ class ExtendedFileUtility extends BasicFileUtility
         }
 
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('sys_refindex');
-        $queryBuilder->getRestrictions()->removeAll()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
         $numberOfReferences = $queryBuilder
             ->count('hash')
             ->from('sys_refindex')
             ->where(
                 $queryBuilder->expr()->eq(
                     'ref_table',
-                    $queryBuilder->createNamedParameter('sys_file', \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter('sys_file', Connection::PARAM_STR)
                 ),
                 $queryBuilder->expr()->in(
                     'ref_uid',
@@ -549,17 +561,12 @@ class ExtendedFileUtility extends BasicFileUtility
                 ),
                 $queryBuilder->expr()->neq(
                     'tablename',
-                    $queryBuilder->createNamedParameter('sys_file_metadata', \PDO::PARAM_STR)
-                ),
-                $queryBuilder->expr()->eq(
-                    'deleted',
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter('sys_file_metadata', Connection::PARAM_STR)
                 )
-            )->execute()->fetchColumn(0);
+            )->executeQuery()->fetchOne();
 
         $hasReferences = $numberOfReferences > 0;
         if ($hasReferences) {
-            /** @var FlashMessage $flashMessage */
             $flashMessage = GeneralUtility::makeInstance(
                 FlashMessage::class,
                 $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:message.description.folderNotDeletedHasFilesWithReferences'),
@@ -590,11 +597,11 @@ class ExtendedFileUtility extends BasicFileUtility
             ->where(
                 $queryBuilder->expr()->eq(
                     'uid',
-                    $queryBuilder->createNamedParameter($referenceRecord['recuid'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($referenceRecord['recuid'], Connection::PARAM_INT)
                 )
             )
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
 
         return [
             'recuid' => $fileReference['uid_foreign'],
@@ -602,7 +609,7 @@ class ExtendedFileUtility extends BasicFileUtility
             'field' => $fileReference['fieldname'],
             'flexpointer' => '',
             'softref_key' => '',
-            'sorting' => $fileReference['sorting_foreign']
+            'sorting' => $fileReference['sorting_foreign'],
         ];
     }
 
@@ -620,7 +627,7 @@ class ExtendedFileUtility extends BasicFileUtility
         if (!is_object($object)) {
             throw new InvalidFileException('The item ' . $identifier . ' was not a file or directory!!', 1320122453);
         }
-        if ($object->getStorage()->getUid() === 0) {
+        if ($object->getStorage()->isFallbackStorage()) {
             throw new InsufficientFileAccessPermissionsException('You are not allowed to access files outside your storages', 1375889830);
         }
         return $object;
@@ -642,7 +649,7 @@ class ExtendedFileUtility extends BasicFileUtility
     protected function func_copy($cmds)
     {
         $sourceFileObject = $this->getFileObject($cmds['data']);
-        /** @var \TYPO3\CMS\Core\Resource\Folder $targetFolderObject */
+        /** @var Folder $targetFolderObject */
         $targetFolderObject = $this->getFileObject($cmds['target']);
         // Basic check
         if (!$targetFolderObject instanceof Folder) {
@@ -651,7 +658,7 @@ class ExtendedFileUtility extends BasicFileUtility
             return false;
         }
         // If this is TRUE, we append _XX to the file name if
-        $appendSuffixOnConflict = (string)$cmds['altName'];
+        $appendSuffixOnConflict = (string)($cmds['altName'] ?? '');
         $resultObject = null;
         $conflictMode = $appendSuffixOnConflict !== '' ? DuplicationBehavior::RENAME : DuplicationBehavior::CANCEL;
         // Copying the file
@@ -739,7 +746,7 @@ class ExtendedFileUtility extends BasicFileUtility
             $this->addMessageToFlashMessageQueue('FileUtility.DestinationWasNotADirectory', [$cmds['target']]);
             return false;
         }
-        $alternativeName = (string)$cmds['altName'];
+        $alternativeName = (string)($cmds['altName'] ?? '');
         $resultObject = null;
         // Moving the file
         if ($sourceFileObject instanceof File) {
@@ -900,7 +907,7 @@ class ExtendedFileUtility extends BasicFileUtility
      * + example "2:targetpath/targetfolder/"
      *
      * @param array $cmds Command details as described above
-     * @return \TYPO3\CMS\Core\Resource\Folder|false Returns the new foldername upon success
+     * @return Folder|false Returns the new foldername upon success
      */
     public function func_newfolder($cmds)
     {
@@ -1076,9 +1083,13 @@ class ExtendedFileUtility extends BasicFileUtility
                 'name' => [$uploadedFileData['name']],
                 'type' => [$uploadedFileData['type']],
                 'tmp_name' => [$uploadedFileData['tmp_name']],
-                'size' => [$uploadedFileData['size']]
+                'size' => [$uploadedFileData['size']],
             ];
         }
+        $uploadedFileData['name'] = array_map(
+            static fn(string $name) => \Normalizer::normalize($name),
+            $uploadedFileData['name']
+        );
         $resultObjects = [];
         $numberOfUploadedFilesForPosition = count($uploadedFileData['name']);
         // Loop through all uploaded files
@@ -1087,12 +1098,10 @@ class ExtendedFileUtility extends BasicFileUtility
                 'name' => $uploadedFileData['name'][$i],
                 'type' => $uploadedFileData['type'][$i],
                 'tmp_name' => $uploadedFileData['tmp_name'][$i],
-                'size' => $uploadedFileData['size'][$i]
+                'size' => $uploadedFileData['size'][$i],
             ];
             try {
-                /** @var File $fileObject */
                 $fileObject = $targetFolderObject->addUploadedFile($fileInfo, (string)$this->existingFilesConflictMode);
-                $fileObject = GeneralUtility::makeInstance(ResourceFactory::class)->getFileObjectByStorageAndIdentifier($targetFolderObject->getStorage()->getUid(), $fileObject->getIdentifier());
                 if ($this->existingFilesConflictMode->equals(DuplicationBehavior::REPLACE)) {
                     $this->getIndexer($fileObject->getStorage())->updateIndexEntry($fileObject);
                 }
@@ -1125,7 +1134,7 @@ class ExtendedFileUtility extends BasicFileUtility
                 $this->writeLog(SystemLogFileAction::UPLOAD, SystemLogErrorClassification::USER_ERROR, 101, 'No unique filename available in "%s"!', [$targetFolderObject->getIdentifier()]);
                 $this->addMessageToFlashMessageQueue('FileUtility.NoUniqueFilenameAvailableIn', [$targetFolderObject->getIdentifier()]);
             } catch (\RuntimeException $e) {
-                $this->writeLog(SystemLogFileAction::UPLOAD, SystemLogErrorClassification::USER_ERROR, 100, 'Uploaded file could not be moved! Write-permission problem in "%s"?', [$targetFolderObject->getIdentifier()]);
+                $this->writeLog(SystemLogFileAction::UPLOAD, SystemLogErrorClassification::USER_ERROR, 100, 'Uploaded file could not be moved. Write-permission problem in "%s"? Error: %s', [$targetFolderObject->getIdentifier(), $e->getMessage()]);
                 $this->addMessageToFlashMessageQueue('FileUtility.UploadedFileCouldNotBeMoved', [$targetFolderObject->getIdentifier()]);
             }
         }
@@ -1154,7 +1163,7 @@ class ExtendedFileUtility extends BasicFileUtility
             return false;
         }
 
-        $keepFileName = ($cmdArr['keepFilename'] == 1) ? true : false;
+        $keepFileName = (bool)($cmdArr['keepFilename'] ?? false);
         $resultObjects = [];
 
         try {
@@ -1212,10 +1221,8 @@ class ExtendedFileUtility extends BasicFileUtility
      */
     protected function addFlashMessage(FlashMessage $flashMessage)
     {
-        /** @var FlashMessageService $flashMessageService */
         $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
 
-        /** @var \TYPO3\CMS\Core\Messaging\FlashMessageQueue $defaultFlashMessageQueue */
         $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
         $defaultFlashMessageQueue->enqueue($flashMessage);
     }

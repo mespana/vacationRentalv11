@@ -18,6 +18,7 @@ namespace TYPO3\CMS\Core\TypoScript;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Context\Context;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
@@ -26,6 +27,7 @@ use TYPO3\CMS\Core\Exception;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\TypoScript\Parser\ConstantConfigurationParser;
 use TYPO3\CMS\Core\TypoScript\Parser\TypoScriptParser;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
@@ -55,7 +57,7 @@ class ExtendedTemplateService extends TemplateService
         // General configuration like metatags, link targets
         'advanced' => [],
         // Advanced functions, which are used very seldom.
-        'all' => []
+        'all' => [],
     ];
 
     /**
@@ -90,39 +92,12 @@ class ExtendedTemplateService extends TemplateService
     /**
      * @var int
      */
-    public $ext_lineNumberOffset = 0;
-
-    /**
-     * @var int
-     */
     public $ext_expandAllNotes = 0;
 
     /**
      * @var int
      */
     public $ext_noPMicons = 0;
-
-    /**
-     * @var string
-     */
-    public $ext_lineNumberOffset_mode = '';
-
-    /**
-     * Don't change
-     *
-     * @var int
-     */
-    public $ext_dontCheckIssetValues = 0;
-
-    /**
-     * @var int
-     */
-    public $ext_printAll = 0;
-
-    /**
-     * @var bool
-     */
-    public $doNotSortCategoriesBeforeMakingForm = false;
 
     /**
      * Ts analyzer
@@ -182,9 +157,10 @@ class ExtendedTemplateService extends TemplateService
     public $lastComment = '';
 
     /**
-     * @var array
+     * @var array<string, JavaScriptModuleInstruction>
      */
-    protected $inlineJavaScript = [];
+    protected $javaScriptInstructions = [];
+
     /**
      * @var \TYPO3\CMS\Core\TypoScript\Parser\ConstantConfigurationParser
      */
@@ -192,9 +168,9 @@ class ExtendedTemplateService extends TemplateService
 
     /**
      * @param Context|null $context
-     * @param \TYPO3\CMS\Core\TypoScript\Parser\ConstantConfigurationParser $constantParser
+     * @param \TYPO3\CMS\Core\TypoScript\Parser\ConstantConfigurationParser|null $constantParser
      */
-    public function __construct(Context $context = null, ConstantConfigurationParser $constantParser = null)
+    public function __construct(?Context $context = null, ?ConstantConfigurationParser $constantParser = null)
     {
         parent::__construct($context);
         $this->constantParser = $constantParser ?? GeneralUtility::makeInstance(ConstantConfigurationParser::class);
@@ -204,13 +180,11 @@ class ExtendedTemplateService extends TemplateService
     }
 
     /**
-     * Gets the inline JavaScript.
-     *
-     * @return array
+     * @return array<string, JavaScriptModuleInstruction>
      */
-    public function getInlineJavaScript()
+    public function getJavaScriptInstructions(): array
     {
-        return $this->inlineJavaScript;
+        return $this->javaScriptInstructions;
     }
 
     /**
@@ -264,7 +238,7 @@ class ExtendedTemplateService extends TemplateService
             case 'subst':
                 $all = preg_replace(
                     '/##[a-z0-9]{6}_B##(.*?)##[a-z0-9]{6}_M##(.*?)##[a-z0-9]{6}_E##/',
-                    '<strong class="text-success" data-toggle="tooltip" data-placement="top" data-title="$1" title="$1">$2</strong>',
+                    '<strong class="text-success" data-bs-toggle="tooltip" data-bs-placement="top" data-title="$1" title="$1">$2</strong>',
                     $all
                 );
                 break;
@@ -281,13 +255,10 @@ class ExtendedTemplateService extends TemplateService
      */
     public function generateConfig_constants()
     {
-        // These vars are also set later on...
-        $this->setup['sitetitle'] = $this->sitetitle;
         // Parse constants
         $constants = GeneralUtility::makeInstance(TypoScriptParser::class);
         // Register comments!
         $constants->regComments = true;
-        /** @var ConditionMatcher $matchObj */
         $matchObj = GeneralUtility::makeInstance(ConditionMatcher::class);
         // Matches ALL conditions in TypoScript
         $matchObj->setSimulateMatchResult(true);
@@ -312,21 +283,29 @@ class ExtendedTemplateService extends TemplateService
     /**
      * @param array $theSetup
      * @param string $theKey
-     * @return array
+     * @return array{0: array, 1: string}
      */
     public function ext_getSetup($theSetup, $theKey)
     {
+        $theKey = trim((string)$theKey);
+        if (empty($theKey)) {
+            // Early return the whole setup in case key is empty
+            return [(array)$theSetup, ''];
+        }
+        // 'a.b.c' --> ['a', 'b.c']
         $parts = explode('.', $theKey, 2);
-        if ((string)$parts[0] !== '' && is_array($theSetup[$parts[0] . '.'])) {
-            if (trim($parts[1]) !== '') {
-                return $this->ext_getSetup($theSetup[$parts[0] . '.'], trim($parts[1]));
+        $pathSegment = $parts[0] ?? '';
+        $pathRest = trim($parts[1] ?? '');
+        if ($pathSegment !== '' && is_array($theSetup[$pathSegment . '.'] ?? false)) {
+            if ($pathRest !== '') {
+                // Current path segment is a sub array, check it recursively by applying the rest of the key
+                return $this->ext_getSetup($theSetup[$pathSegment . '.'], $pathRest);
             }
-            return [$theSetup[$parts[0] . '.'], $theSetup[$parts[0]]];
+            // No further path to evaluate, return current setup and the value for the current path segment - if any
+            return [$theSetup[$pathSegment . '.'], $theSetup[$pathSegment] ?? ''];
         }
-        if (trim($theKey) !== '') {
-            return [[], $theSetup[$theKey]];
-        }
-        return [$theSetup, ''];
+        // Return the key value - if any - along with an empty setup since no sub array exists
+        return [[], $theSetup[$theKey] ?? ''];
     }
 
     /**
@@ -348,7 +327,6 @@ class ExtendedTemplateService extends TemplateService
         }
         $keyArr_num = [];
         $keyArr_alpha = [];
-        /** @var \TYPO3\CMS\Backend\Routing\UriBuilder $uriBuilder */
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         foreach ($arr as $key => $value) {
             // Don't do anything with comments / linenumber registrations...
@@ -356,9 +334,9 @@ class ExtendedTemplateService extends TemplateService
                 $key = preg_replace('/\\.$/', '', $key) ?? '';
                 if (substr($key, -1) !== '.') {
                     if (MathUtility::canBeInterpretedAsInteger($key)) {
-                        $keyArr_num[$key] = $arr[$key];
+                        $keyArr_num[$key] = $arr[$key] ?? '';
                     } else {
-                        $keyArr_alpha[$key] = $arr[$key];
+                        $keyArr_alpha[$key] = $arr[$key] ?? '';
                     }
                 }
             }
@@ -373,40 +351,34 @@ class ExtendedTemplateService extends TemplateService
             // This excludes all constants starting with '_' from being shown.
             if ($this->bType !== 'const' || $depth[0] !== '_') {
                 $goto = substr(md5($depth), 0, 6);
-                $deeper = is_array($arr[$key . '.']) && ($this->tsbrowser_depthKeys[$depth] || $this->ext_expandAllNotes);
-                $PM = is_array($arr[$key . '.']) && !$this->ext_noPMicons ? ($deeper ? 'minus' : 'plus') : 'join';
+                $deeper = is_array($arr[$key . '.'] ?? null) && (($this->tsbrowser_depthKeys[$depth] ?? false) || $this->ext_expandAllNotes);
+                $PM = is_array($arr[$key . '.'] ?? null) && !$this->ext_noPMicons ? ($deeper ? 'minus' : 'plus') : 'join';
                 $HTML .= $depthData . '<li><span class="list-tree-group">';
                 if ($PM !== 'join') {
                     $urlParameters = [
                         'id' => (int)GeneralUtility::_GP('id'),
-                        'tsbr[' . $depth . ']' => $deeper ? 0 : 1
+                        'tsbr[' . $depth . ']' => $deeper ? 0 : 1,
                     ];
-                    if (GeneralUtility::_GP('breakPointLN')) {
-                        $urlParameters['breakPointLN'] = GeneralUtility::_GP('breakPointLN');
-                    }
                     $aHref = (string)$uriBuilder->buildUriFromRoute('web_ts', $urlParameters) . '#' . $goto;
                     $HTML .= '<a class="list-tree-control' . ($PM === 'minus' ? ' list-tree-control-open' : ' list-tree-control-closed') . '" name="' . $goto . '" href="' . htmlspecialchars($aHref) . '"><i class="fa"></i></a>';
                 }
                 $label = $key;
                 // Read only...
-                if (($depth === 'types' || $depth === 'resources' || $depth === 'sitetitle') && $this->bType === 'setup') {
+                if (($depth === 'types') && $this->bType === 'setup') {
                     $label = '<span style="color: #666666;">' . $label . '</span>';
                 } else {
                     if ($this->linkObjects) {
                         $urlParameters = [
                             'id' => (int)GeneralUtility::_GP('id'),
-                            'sObj' => $depth
+                            'sObj' => $depth,
                         ];
-                        if (GeneralUtility::_GP('breakPointLN')) {
-                            $urlParameters['breakPointLN'] = GeneralUtility::_GP('breakPointLN');
-                        }
                         $aHref = (string)$uriBuilder->buildUriFromRoute('web_ts', $urlParameters);
                         if ($this->bType !== 'const') {
-                            $ln = is_array($arr[$key . '.ln..']) ? 'Defined in: ' . $this->lineNumberToScript($arr[$key . '.ln..']) : 'N/A';
+                            $ln = is_array($arr[$key . '.ln..'] ?? null) ? 'Defined in: ' . $this->lineNumberToScript($arr[$key . '.ln..']) : 'N/A';
                         } else {
                             $ln = '';
                         }
-                        if ($this->tsbrowser_searchKeys[$depth] & 4) {
+                        if (($this->tsbrowser_searchKeys[$depth] ?? 0) & 4) {
                             // The key has matched the search string
                             $label = '<strong class="text-danger">' . $label . '</strong>';
                         }
@@ -417,7 +389,7 @@ class ExtendedTemplateService extends TemplateService
                 if (isset($arr[$key])) {
                     $theValue = $arr[$key];
                     // The value has matched the search string
-                    if ($this->tsbrowser_searchKeys[$depth] & 2) {
+                    if (($this->tsbrowser_searchKeys[$depth] ?? 0) & 2) {
                         $HTML .= ' = <span class="list-tree-value text-danger">' . htmlspecialchars($theValue) . '</span>';
                     } else {
                         $HTML .= ' = <span class="list-tree-value">' . htmlspecialchars($theValue) . '</span>';
@@ -440,7 +412,7 @@ class ExtendedTemplateService extends TemplateService
                 }
                 $HTML .= '</span>';
                 if ($deeper) {
-                    $HTML .= $this->ext_getObjTree($arr[$key . '.'], $depth, $depthData, '', $arr[$key], $alphaSort);
+                    $HTML .= $this->ext_getObjTree($arr[$key . '.'] ?? [], $depth, $depthData, '', $arr[$key] ?? '', $alphaSort);
                 }
             }
         }
@@ -521,15 +493,14 @@ class ExtendedTemplateService extends TemplateService
         }
         foreach ($keyArr as $key => $value) {
             $depth = $depth_in . $key;
-            $deeper = is_array($arr[$key . '.']);
             if ($this->regexMode) {
                 // The value has matched
-                if (preg_match($searchPattern, $arr[$key])) {
-                    $this->tsbrowser_searchKeys[$depth] += 2;
+                if (($arr[$key] ?? false) && preg_match($searchPattern, $arr[$key])) {
+                    $this->tsbrowser_searchKeys[$depth] = ($this->tsbrowser_searchKeys[$depth] ?? 0) + 2;
                 }
                 // The key has matched
                 if (preg_match($searchPattern, $key)) {
-                    $this->tsbrowser_searchKeys[$depth] += 4;
+                    $this->tsbrowser_searchKeys[$depth] = ($this->tsbrowser_searchKeys[$depth] ?? 0) + 4;
                 }
                 // Just open this subtree if the parent key has matched the search
                 if (preg_match($searchPattern, $depth_in)) {
@@ -537,22 +508,22 @@ class ExtendedTemplateService extends TemplateService
                 }
             } else {
                 // The value has matched
-                if (stripos($arr[$key], $searchString) !== false) {
-                    $this->tsbrowser_searchKeys[$depth] += 2;
+                if (($arr[$key] ?? false) && stripos($arr[$key], $searchString) !== false) {
+                    $this->tsbrowser_searchKeys[$depth] = ($this->tsbrowser_searchKeys[$depth] ?? 0) + 2;
                 }
                 // The key has matches
                 if (stripos($key, $searchString) !== false) {
-                    $this->tsbrowser_searchKeys[$depth] += 4;
+                    $this->tsbrowser_searchKeys[$depth] = ($this->tsbrowser_searchKeys[$depth] ?? 0) + 4;
                 }
                 // Just open this subtree if the parent key has matched the search
                 if (stripos($depth_in, $searchString) !== false) {
                     $this->tsbrowser_searchKeys[$depth] = 1;
                 }
             }
-            if ($deeper) {
+            if (is_array($arr[$key . '.'] ?? null)) {
                 $cS = count($this->tsbrowser_searchKeys);
                 $keyArray = $this->ext_getSearchKeys($arr[$key . '.'], $depth, $searchString, $keyArray);
-                if ($cS != count($this->tsbrowser_searchKeys)) {
+                if ($cS !== count($this->tsbrowser_searchKeys)) {
                     $keyArray[$depth] = 1;
                 }
             }
@@ -594,14 +565,12 @@ class ExtendedTemplateService extends TemplateService
         }
         $a = 0;
         $c = count($keyArr);
-        /** @var \TYPO3\CMS\Backend\Routing\UriBuilder $uriBuilder */
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        /** @var IconFactory $iconFactory */
         $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
         foreach ($keyArr as $key => $value) {
             $HTML = '';
             $a++;
-            $deeper = is_array($arr[$key . '.']);
+            $deeper = is_array($arr[$key . '.'] ?? false);
             $row = $arr[$key];
             $LN = $a == $c ? 'blank' : 'line';
             $BTM = $a == $c ? 'top' : '';
@@ -614,7 +583,7 @@ class ExtendedTemplateService extends TemplateService
             if (in_array($row['templateID'], $this->clearList_const) || in_array($row['templateID'], $this->clearList_setup)) {
                 $urlParameters = [
                     'id' => (int)GeneralUtility::_GP('id'),
-                    'template' => $row['templateID']
+                    'template' => $row['templateID'],
                 ];
                 $aHref = (string)$uriBuilder->buildUriFromRoute('web_ts', $urlParameters);
                 $A_B = '<a href="' . htmlspecialchars($aHref) . '">';
@@ -665,115 +634,11 @@ class ExtendedTemplateService extends TemplateService
             unset($this->clearList_setup_temp[$row['templateID']]);
             unset($this->clearList_const_temp[$row['templateID']]);
             $this->templateTitles[$row['templateID']] = $row['title'];
-            if ($row['templateID'] == $this->hierarchyInfo[$pointer - 1]['templateParent']) {
+            if ($row['templateID'] == ($this->hierarchyInfo[$pointer - 1]['templateParent'] ?? '')) {
                 $depthDataArr[$row['templateID'] . '.'] = $this->ext_process_hierarchyInfo([], $pointer);
             }
         }
         return $depthDataArr;
-    }
-
-    /**
-     * Get formatted HTML output for TypoScript either with Syntaxhighlighting or in plain mode
-     *
-     * @param array $config Array with simple strings of typoscript code.
-     * @param bool $lineNumbers Prepend linNumbers to each line.
-     * @param bool $comments Enable including comments in output.
-     * @param bool $crop Enable cropping of long lines.
-     * @param bool $syntaxHL Enrich output with syntaxhighlighting.
-     * @param int $syntaxHLBlockmode
-     * @return string
-     */
-    public function ext_outputTS(
-        array $config,
-        $lineNumbers = false,
-        $comments = false,
-        $crop = false,
-        $syntaxHL = false,
-        $syntaxHLBlockmode = 0
-    ) {
-        $all = '';
-        foreach ($config as $str) {
-            $all .= '[GLOBAL]' . LF . $str;
-        }
-        if ($syntaxHL) {
-            $tsparser = GeneralUtility::makeInstance(TypoScriptParser::class);
-            $tsparser->lineNumberOffset = $this->ext_lineNumberOffset + 1;
-            $tsparser->parentObject = $this;
-            return $tsparser->doSyntaxHighlight($all, $lineNumbers ? [$this->ext_lineNumberOffset + 1] : '', $syntaxHLBlockmode);
-        }
-        return $this->ext_formatTS($all, $lineNumbers, $comments, $crop);
-    }
-
-    /**
-     * Returns a new string of max. $chars length
-     * If the string is longer, it will be truncated and prepended with '...'
-     * $chars must be an integer of at least 4
-     *
-     * @param string $string
-     * @param int $chars
-     * @return string
-     */
-    public function ext_fixed_lgd($string, $chars)
-    {
-        if ($chars >= 4) {
-            if (strlen($string) > $chars) {
-                if (strlen($string) > 24 && preg_match('/^##[a-z0-9]{6}_B##$/', substr($string, 0, 12))) {
-                    $string = GeneralUtility::fixed_lgd_cs(substr($string, 12, -12), $chars - 3);
-                    $marker = substr(md5($string), 0, 6);
-                    return '##' . $marker . '_B##' . $string . '##' . $marker . '_E##';
-                }
-                return GeneralUtility::fixed_lgd_cs($string, $chars - 3);
-            }
-        }
-        return $string;
-    }
-
-    /**
-     * @param int $lineNumber Line Number
-     * @param string $str
-     * @return string
-     */
-    public function ext_lnBreakPointWrap($lineNumber, $str)
-    {
-        return '<a href="#" id="line-' . $lineNumber . '" onClick="return brPoint(' . $lineNumber . ','
-            . ($this->ext_lineNumberOffset_mode === 'setup' ? 1 : 0) . ');">' . $str . '</a>';
-    }
-
-    /**
-     * @param string $input
-     * @param bool $ln
-     * @param bool $comments
-     * @param bool $crop
-     * @return string
-     */
-    public function ext_formatTS($input, $ln, $comments = true, $crop = false)
-    {
-        $cArr = explode(LF, $input);
-        $n = ceil(log10(count($cArr) + $this->ext_lineNumberOffset));
-        $lineNum = '';
-        foreach ($cArr as $k => $v) {
-            $lln = $k + $this->ext_lineNumberOffset + 1;
-            if ($ln) {
-                $lineNum = $this->ext_lnBreakPointWrap($lln, str_replace(' ', '&nbsp;', sprintf('% ' . $n . 'd', $lln))) . ':   ';
-            }
-            $v = htmlspecialchars($v);
-            if ($crop) {
-                $v = $this->ext_fixed_lgd($v, $ln ? 71 : 77);
-            }
-            $cArr[$k] = $lineNum . str_replace(' ', '&nbsp;', $v);
-            $firstChar = substr(trim($v), 0, 1);
-            if ($firstChar === '[') {
-                $cArr[$k] = '<strong class="text-success">' . $cArr[$k] . '</strong>';
-            } elseif ($firstChar === '/' || $firstChar === '#') {
-                if ($comments) {
-                    $cArr[$k] = '<span class="text-muted">' . $cArr[$k] . '</span>';
-                } else {
-                    unset($cArr[$k]);
-                }
-            }
-        }
-        $output = implode('<br />', $cArr) . '<br />';
-        return $output;
     }
 
     /**
@@ -796,10 +661,10 @@ class ExtendedTemplateService extends TemplateService
             ->setMaxResults(1);
         if ($templateUid) {
             $queryBuilder->andWhere(
-                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($templateUid, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($templateUid, Connection::PARAM_INT))
             );
         }
-        $row = $queryBuilder->execute()->fetch();
+        $row = $queryBuilder->executeQuery()->fetchAssociative();
         BackendUtility::workspaceOL('sys_template', $row);
 
         return $row;
@@ -816,9 +681,9 @@ class ExtendedTemplateService extends TemplateService
         if (empty($pid)) {
             return [];
         }
-        $result = $this->getTemplateQueryBuilder($pid)->execute();
+        $result = $this->getTemplateQueryBuilder($pid)->executeQuery();
         $outRes = [];
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             BackendUtility::workspaceOL('sys_template', $row);
             if (is_array($row)) {
                 $outRes[] = $row;
@@ -841,12 +706,12 @@ class ExtendedTemplateService extends TemplateService
         $queryBuilder->getRestrictions()
             ->removeAll()
             ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-            ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $GLOBALS['BE_USER']->workspace));
+            ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->context->getAspect('workspace')->get('id')));
 
         $queryBuilder->select('*')
             ->from('sys_template')
             ->where(
-                $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT))
             );
         if (!empty($GLOBALS['TCA']['sys_template']['ctrl']['sortby'])) {
             $queryBuilder->orderBy($GLOBALS['TCA']['sys_template']['ctrl']['sortby']);
@@ -909,7 +774,7 @@ class ExtendedTemplateService extends TemplateService
                 $p = trim(substr($type, $m));
                 $reg = [];
                 preg_match('/\\[(.*)\\]/', $p, $reg);
-                $p = trim($reg[1]);
+                $p = trim($reg[1] ?? '');
                 if ($p) {
                     $retArr['paramstr'] = $p;
                     switch ($retArr['type']) {
@@ -956,26 +821,28 @@ class ExtendedTemplateService extends TemplateService
      *
      * @param array $theConstants
      * @param string $category
-     * @return string
+     * @return array
      */
-    public function ext_printFields($theConstants, $category)
+    public function ext_printFields($theConstants, $category): array
     {
         reset($theConstants);
-        $output = '';
+        $groupedOutput = [];
         $subcat = '';
-        if (is_array($this->categories[$category])) {
-            if (!$this->doNotSortCategoriesBeforeMakingForm) {
-                asort($this->categories[$category]);
-            }
-            /** @var IconFactory $iconFactory */
+        if (!empty($this->categories[$category]) && is_array($this->categories[$category])) {
+            asort($this->categories[$category]);
             $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
+            $categoryLoop = 0;
             foreach ($this->categories[$category] as $name => $type) {
                 $params = $theConstants[$name];
                 if (is_array($params)) {
-                    if ($subcat != $params['subcat_name']) {
-                        $subcat = $params['subcat_name'];
-                        $subcat_name = $params['subcat_name'] ? $this->constantParser->getSubCategories()[$params['subcat_name']][0] : 'Others';
-                        $output .= '<h3>' . $subcat_name . '</h3>';
+                    if ($subcat !== (string)($params['subcat_name'] ?? '')) {
+                        $categoryLoop++;
+                        $subcat = (string)($params['subcat_name'] ?? '');
+                        $subcat_name = $subcat ? (string)($this->constantParser->getSubCategories()[$subcat][0] ?? '') : 'Others';
+                        $groupedOutput[$categoryLoop] = [
+                            'label' => $subcat_name,
+                            'fields' => [],
+                        ];
                     }
                     $label = $this->getLanguageService()->sL($params['label']);
                     $label_parts = explode(':', $label, 2);
@@ -988,8 +855,8 @@ class ExtendedTemplateService extends TemplateService
                     }
                     $typeDat = $this->ext_getTypeData($params['type']);
                     $p_field = '';
-                    $raname = substr(md5($params['name']), 0, 10);
-                    $aname = '\'' . $raname . '\'';
+                    $fragmentName = substr(md5($params['name']), 0, 10);
+                    $fragmentNameEscaped = htmlspecialchars($fragmentName);
                     [$fN, $fV, $params, $idName] = $this->ext_fNandV($params);
                     $idName = htmlspecialchars($idName);
                     $hint = '';
@@ -997,7 +864,7 @@ class ExtendedTemplateService extends TemplateService
                         case 'int':
                         case 'int+':
                             $additionalAttributes = '';
-                            if ($typeDat['paramstr']) {
+                            if ($typeDat['paramstr'] ?? false) {
                                 $hint = ' Range: ' . $typeDat['paramstr'];
                             } elseif ($typeDat['type'] === 'int+') {
                                 $hint = ' Range: 0 - ';
@@ -1015,34 +882,33 @@ class ExtendedTemplateService extends TemplateService
 
                             $p_field =
                                 '<input class="form-control" id="' . $idName . '" type="number"'
-                                . ' name="' . $fN . '" value="' . $fV . '" onChange="uFormUrl(' . $aname . ')"' . $additionalAttributes . ' />';
+                                . ' name="' . $fN . '" value="' . $fV . '" data-form-update-fragment="' . $fragmentNameEscaped . '" ' . $additionalAttributes . ' />';
                             break;
                         case 'color':
                             $p_field = '
                                 <input class="form-control formengine-colorpickerelement t3js-color-picker" type="text" id="input-' . $idName . '" rel="' . $idName .
-                                '" name="' . $fN . '" value="' . $fV . '" onChange="uFormUrl(' . $aname . ')" />';
+                                '" name="' . $fN . '" value="' . $fV . '" data-form-update-fragment="' . $fragmentNameEscaped . '"/>';
 
-                            if (empty($this->inlineJavaScript[$typeDat['type']])) {
-                                $this->inlineJavaScript[$typeDat['type']] = 'require([\'TYPO3/CMS/Backend/ColorPicker\'], function(ColorPicker){ColorPicker.initialize()});';
-                            }
+                            $this->javaScriptInstructions['color'] ??= JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/ColorPicker')
+                                ->invoke('initialize');
                             break;
                         case 'wrap':
                             $wArr = explode('|', $fV);
                             $p_field = '<div class="input-group">
-                                            <input class="form-control form-control-adapt" type="text" id="' . $idName . '" name="' . $fN . '" value="' . $wArr[0] . '" onChange="uFormUrl(' . $aname . ')" />
+                                            <input class="form-control form-control-adapt" type="text" id="' . $idName . '" name="' . $fN . '" value="' . $wArr[0] . '" data-form-update-fragment="' . $fragmentNameEscaped . '" />
                                             <span class="input-group-addon input-group-icon">|</span>
-                                            <input class="form-control form-control-adapt" type="text" name="W' . $fN . '" value="' . $wArr[1] . '" onChange="uFormUrl(' . $aname . ')" />
+                                            <input class="form-control form-control-adapt" type="text" name="W' . $fN . '" value="' . $wArr[1] . '" data-form-update-fragment="' . $fragmentNameEscaped . '" />
                                          </div>';
                             break;
                         case 'offset':
                             $wArr = explode(',', $fV);
                             $labels = GeneralUtility::trimExplode(',', $typeDat['paramstr']);
-                            $p_field = '<span class="input-group-addon input-group-icon">' . ($labels[0] ?: 'x') . '</span><input type="text" class="form-control form-control-adapt" name="' . $fN . '" value="' . $wArr[0] . '" onChange="uFormUrl(' . $aname . ')" />';
-                            $p_field .= '<span class="input-group-addon input-group-icon">' . ($labels[1] ?: 'y') . '</span><input type="text" name="W' . $fN . '" value="' . $wArr[1] . '" class="form-control form-control-adapt" onChange="uFormUrl(' . $aname . ')" />';
+                            $p_field = '<span class="input-group-addon input-group-icon">' . ($labels[0] ?: 'x') . '</span><input type="text" class="form-control form-control-adapt" name="' . $fN . '" value="' . $wArr[0] . '" data-form-update-fragment="' . $fragmentNameEscaped . '" />';
+                            $p_field .= '<span class="input-group-addon input-group-icon">' . ($labels[1] ?: 'y') . '</span><input type="text" name="W' . $fN . '" value="' . $wArr[1] . '" class="form-control form-control-adapt" data-form-update-fragment="' . $fragmentNameEscaped . '" />';
                             $labelsCount = count($labels);
                             for ($aa = 2; $aa < $labelsCount; $aa++) {
                                 if ($labels[$aa]) {
-                                    $p_field .= '<span class="input-group-addon input-group-icon">' . $labels[$aa] . '</span><input type="text" name="W' . $aa . $fN . '" value="' . $wArr[$aa] . '" class="form-control form-control-adapt" onChange="uFormUrl(' . $aname . ')" />';
+                                    $p_field .= '<span class="input-group-addon input-group-icon">' . $labels[$aa] . '</span><input type="text" name="W' . $aa . $fN . '" value="' . $wArr[$aa] . '" class="form-control form-control-adapt" data-form-update-fragment="' . $fragmentNameEscaped . '" />';
                                 } else {
                                     $p_field .= '<input type="hidden" name="W' . $aa . $fN . '" value="' . $wArr[$aa] . '" />';
                                 }
@@ -1063,7 +929,7 @@ class ExtendedTemplateService extends TemplateService
                                     }
                                     $p_field .= '<option value="' . htmlspecialchars($val) . '"' . $sel . '>' . $this->getLanguageService()->sL($label) . '</option>';
                                 }
-                                $p_field = '<select class="form-control" id="' . $idName . '" name="' . $fN . '" onChange="uFormUrl(' . $aname . ')">' . $p_field . '</select>';
+                                $p_field = '<select class="form-select" id="' . $idName . '" name="' . $fN . '" data-form-update-fragment="' . $fragmentNameEscaped . '">' . $p_field . '</select>';
                             }
                             break;
                         case 'boolean':
@@ -1071,7 +937,7 @@ class ExtendedTemplateService extends TemplateService
                             $p_field =
                                 '<input type="hidden" name="' . $fN . '" value="0" />'
                                 . '<label class="btn btn-default btn-checkbox">'
-                                . '<input id="' . $idName . '" type="checkbox" name="' . $fN . '" value="' . ($typeDat['paramstr'] ?: 1) . '" ' . $sel . ' onClick="uFormUrl(' . $aname . ')" />'
+                                . '<input id="' . $idName . '" type="checkbox" name="' . $fN . '" value="' . (($typeDat['paramstr'] ?? false) ?: 1) . '" ' . $sel . ' data-form-update-fragment="' . $fragmentNameEscaped . '" />'
                                 . '<span class="t3-icon fa"></span>'
                                 . '</label>';
                             break;
@@ -1080,7 +946,7 @@ class ExtendedTemplateService extends TemplateService
                             $p_field =
                                 '<input type="hidden" name="' . $fN . '" value="" />'
                                 . '<label class="btn btn-default btn-checkbox">'
-                                . '<input id="' . $idName . '" type="checkbox" name="' . $fN . '" value="1" ' . $sel . ' onClick="uFormUrl(' . $aname . ')" />'
+                                . '<input id="' . $idName . '" type="checkbox" name="' . $fN . '" value="1" ' . $sel . ' data-form-update-fragment="' . $fragmentNameEscaped . '" />'
                                 . '<span class="t3-icon fa"></span>'
                                 . '</label>';
                             break;
@@ -1096,7 +962,7 @@ class ExtendedTemplateService extends TemplateService
                                 $p_field .= '<option value=""></option>';
                                 $p_field .= '<option value="' . htmlspecialchars($val) . '" selected>' . $val . '</option>';
                             }
-                            $p_field = '<select class="form-select" id="' . $idName . '" name="' . $fN . '" onChange="uFormUrl(' . $aname . ')">' . $p_field . '</select>';
+                            $p_field = '<select class="form-select" id="' . $idName . '" name="' . $fN . '" data-form-update-fragment="' . $fragmentNameEscaped . '">' . $p_field . '</select>';
                             break;
                         case 'user':
                             $userFunction = $typeDat['paramstr'];
@@ -1104,85 +970,67 @@ class ExtendedTemplateService extends TemplateService
                             $p_field = GeneralUtility::callUserFunction($userFunction, $userFunctionParams, $this);
                             break;
                         default:
-                            $p_field = '<input class="form-control" id="' . $idName . '" type="text" name="' . $fN . '" value="' . $fV . '"'
-                                . ' onChange="uFormUrl(' . $aname . ')" />';
+                            $p_field = '<input class="form-control" id="' . $idName . '" type="text" name="' . $fN . '" value="' . $fV . '" data-form-update-fragment="' . $fragmentNameEscaped . '" />';
                     }
                     // Define default names and IDs
                     $userTyposcriptID = 'userTS-' . $idName;
                     $defaultTyposcriptID = 'defaultTS-' . $idName;
-                    $checkboxName = 'check[' . $params['name'] . ']';
-                    $checkboxID = 'check-' . $idName;
                     $userTyposcriptStyle = '';
-                    $deleteIconHTML = '';
-                    $constantCheckbox = '';
-                    $constantDefaultRow = '';
-                    if (!$this->ext_dontCheckIssetValues) {
-                        // Set the default styling options
-                        if (isset($this->objReg[$params['name']])) {
-                            $checkboxValue = 'checked';
-                            $defaultTyposcriptStyle = 'style="display:none;"';
-                        } else {
-                            $checkboxValue = '';
-                            $userTyposcriptStyle = 'style="display:none;"';
-                            $defaultTyposcriptStyle = '';
-                        }
-                        $deleteTitle = htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.deleteTitle'));
-                        $deleteIcon = $iconFactory->getIcon('actions-edit-undo', Icon::SIZE_SMALL)->render();
-                        $deleteIconHTML =
-                            '<button type="button" class="btn btn-default t3js-toggle" data-toggle="undo" rel="' . $idName . '">'
-                                . '<span title="' . $deleteTitle . '">'
-                                    . $deleteIcon
-                                . '</span>'
-                            . '</button>';
-                        $editTitle = htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.editTitle'));
-                        $editIcon = $iconFactory->getIcon('actions-open', Icon::SIZE_SMALL)->render();
-                        $editIconHTML =
-                            '<button type="button" class="btn btn-default t3js-toggle" data-toggle="edit"  rel="' . $idName . '">'
-                                . '<span title="' . $editTitle . '">'
-                                    . $editIcon
-                                . '</span>'
-                            . '</button>';
-                        $constantCheckbox = '<input type="hidden" name="' . $checkboxName . '" id="' . $checkboxID . '" value="' . $checkboxValue . '"/>';
-                        // If there's no default value for the field, use a static label.
-                        if (!$params['default_value']) {
-                            $params['default_value'] = '[Empty]';
-                        }
-                        $constantDefaultRow =
-                            '<div class="input-group defaultTS" id="' . $defaultTyposcriptID . '" ' . $defaultTyposcriptStyle . '>'
-                                . '<span class="input-group-btn">' . $editIconHTML . '</span>'
-                                . '<input class="form-control" type="text" placeholder="' . htmlspecialchars($params['default_value']) . '" readonly>'
-                            . '</div>';
+                    // Set the default styling options
+                    if (isset($this->objReg[$params['name']])) {
+                        $checkboxValue = 'checked';
+                        $defaultTyposcriptStyle = 'style="display:none;"';
+                    } else {
+                        $checkboxValue = '';
+                        $userTyposcriptStyle = 'style="display:none;"';
+                        $defaultTyposcriptStyle = '';
                     }
+                    $deleteIconHTML =
+                        '<button type="button" class="btn btn-default t3js-toggle" data-bs-toggle="undo" rel="' . $idName . '">'
+                            . '<span title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.deleteTitle')) . '">'
+                                . $iconFactory->getIcon('actions-edit-undo', Icon::SIZE_SMALL)->render()
+                            . '</span>'
+                        . '</button>';
+                    $editIconHTML =
+                        '<button type="button" class="btn btn-default t3js-toggle" data-bs-toggle="edit"  rel="' . $idName . '">'
+                            . '<span title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.editTitle')) . '">'
+                                . $iconFactory->getIcon('actions-open', Icon::SIZE_SMALL)->render()
+                            . '</span>'
+                        . '</button>';
+                    $constantCheckbox = '<input type="hidden" name="check[' . $params['name'] . ']" id="check-' . $idName . '" value="' . $checkboxValue . '"/>';
+                    // If there's no default value for the field, use a static label.
+                    if (!$params['default_value']) {
+                        $params['default_value'] = '[Empty]';
+                    }
+                    $constantDefaultRow =
+                        '<div class="input-group defaultTS" id="' . $defaultTyposcriptID . '" ' . $defaultTyposcriptStyle . '>'
+                            . '<span class="input-group-btn">' . $editIconHTML . '</span>'
+                            . '<input class="form-control" type="text" placeholder="' . htmlspecialchars($params['default_value']) . '" readonly>'
+                        . '</div>';
                     $constantEditRow =
                         '<div class="input-group userTS" id="' . $userTyposcriptID . '" ' . $userTyposcriptStyle . '>'
                             . '<span class="input-group-btn">' . $deleteIconHTML . '</span>'
                             . $p_field
                         . '</div>';
-                    $constantLabel = '<label class="t3js-formengine-label"><span>' . htmlspecialchars($head) . '</span></label>';
-                    $constantName = '<span class="help-block">[' . $params['name'] . ']</span>';
-                    $constantDescription = $body ? '<p class="help-block">' . htmlspecialchars($body) . '</p>' : '';
-                    $constantData = '';
-                    if ($hint !== '') {
-                        $constantData .= '<span class="help-block">' . $hint . '</span>';
-                    }
-                    $constantData .=
+                    $constantData =
                         $constantCheckbox
                         . $constantEditRow
                         . $constantDefaultRow;
 
-                    $output .=
-                        '<fieldset class="form-section">'
-                            . '<a name="' . $raname . '"></a>'
-                            . '<div class="form-group">'
-                                . $constantLabel . $constantName . $constantDescription . $constantData
-                            . '</div>'
-                        . '</fieldset>';
+                    $groupedOutput[$categoryLoop]['items'][] = [
+                        'identifier' => $fragmentName,
+                        'label' => $head,
+                        'name' => $params['name'],
+                        'description' => $body,
+                        'hint' => $hint,
+                        'data' => $constantData,
+                    ];
                 } else {
                     debug('Error. Constant did not exist. Should not happen.');
                 }
             }
         }
-        return '<div class="tstemplate-constanteditor">' . $output . '</div>';
+        return $groupedOutput;
     }
 
     /***************************
@@ -1193,7 +1041,7 @@ class ExtendedTemplateService extends TemplateService
     /**
      * @param string $constants
      */
-    public function ext_regObjectPositions($constants)
+    public function ext_regObjectPositions(string $constants): void
     {
         // This runs through the lines of the constants-field of the active template and registers the constants-names
         // and line positions in an array, $this->objReg
@@ -1317,24 +1165,24 @@ class ExtendedTemplateService extends TemplateService
      */
     public function ext_procesInput($http_post_vars, $http_post_files, $theConstants, $tplRow)
     {
-        $data = $http_post_vars['data'];
-        $check = $http_post_vars['check'];
-        $Wdata = $http_post_vars['Wdata'];
-        $W2data = $http_post_vars['W2data'];
-        $W3data = $http_post_vars['W3data'];
-        $W4data = $http_post_vars['W4data'];
-        $W5data = $http_post_vars['W5data'];
+        $data = $http_post_vars['data'] ?? null;
+        $check = $http_post_vars['check'] ?? [];
+        $Wdata = $http_post_vars['Wdata'] ?? [];
+        $W2data = $http_post_vars['W2data'] ?? [];
+        $W3data = $http_post_vars['W3data'] ?? [];
+        $W4data = $http_post_vars['W4data'] ?? [];
+        $W5data = $http_post_vars['W5data'] ?? [];
         if (is_array($data)) {
             foreach ($data as $key => $var) {
                 if (isset($theConstants[$key])) {
                     // If checkbox is set, update the value
-                    if ($this->ext_dontCheckIssetValues || isset($check[$key])) {
+                    if (isset($check[$key])) {
                         // Exploding with linebreak, just to make sure that no multiline input is given!
                         [$var] = explode(LF, $var);
                         $typeDat = $this->ext_getTypeData($theConstants[$key]['type']);
                         switch ($typeDat['type']) {
                             case 'int':
-                                if ($typeDat['paramstr']) {
+                                if ($typeDat['paramstr'] ?? false) {
                                     $var = MathUtility::forceIntegerInRange((int)$var, $typeDat['params'][0], $typeDat['params'][1]);
                                 } else {
                                     $var = (int)$var;
@@ -1394,11 +1242,11 @@ class ExtendedTemplateService extends TemplateService
                                 break;
                             case 'boolean':
                                 if ($var) {
-                                    $var = $typeDat['paramstr'] ?: 1;
+                                    $var = ($typeDat['paramstr'] ?? false) ?: 1;
                                 }
                                 break;
                         }
-                        if ($this->ext_printAll || (string)$theConstants[$key]['value'] !== (string)$var) {
+                        if ((string)($theConstants[$key]['value'] ?? '') !== (string)$var) {
                             // Put value in, if changed.
                             $this->ext_putValueInConf($key, $var);
                         }
@@ -1412,12 +1260,10 @@ class ExtendedTemplateService extends TemplateService
         }
         // Remaining keys in $check indicates fields that are just clicked "on" to be edited.
         // Therefore we get the default value and puts that in the template as a start...
-        if (!$this->ext_dontCheckIssetValues && is_array($check)) {
-            foreach ($check as $key => $var) {
-                if (isset($theConstants[$key])) {
-                    $dValue = $theConstants[$key]['default_value'];
-                    $this->ext_putValueInConf($key, $dValue);
-                }
+        foreach ($check ?? [] as $key => $var) {
+            if (isset($theConstants[$key])) {
+                $dValue = $theConstants[$key]['default_value'];
+                $this->ext_putValueInConf($key, $dValue);
             }
         }
     }

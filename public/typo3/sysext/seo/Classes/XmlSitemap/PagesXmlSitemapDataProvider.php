@@ -32,7 +32,7 @@ use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
  */
 class PagesXmlSitemapDataProvider extends AbstractXmlSitemapDataProvider
 {
-    public function __construct(ServerRequestInterface $request, string $key, array $config = [], ContentObjectRenderer $cObj = null)
+    public function __construct(ServerRequestInterface $request, string $key, array $config = [], ?ContentObjectRenderer $cObj = null)
     {
         parent::__construct($request, $key, $config, $cObj);
 
@@ -70,19 +70,25 @@ class PagesXmlSitemapDataProvider extends AbstractXmlSitemapDataProvider
             $rootPageId = $site->getRootPageId();
         }
 
+        $excludePagesRecursive = GeneralUtility::intExplode(',', $this->config['excludePagesRecursive'] ?? '', true);
+        $excludePagesRecursiveWhereClause = '';
+        if ($excludePagesRecursive !== []) {
+            $excludePagesRecursiveWhereClause = sprintf('uid NOT IN (%s)', implode(',', $excludePagesRecursive));
+        }
+
         $cObj = GeneralUtility::makeInstance(ContentObjectRenderer::class);
-        $treeList = $cObj->getTreeList(-$rootPageId, 99);
+        $treeList = $cObj->getTreeList(-$rootPageId, 99, 0, false, '', $excludePagesRecursiveWhereClause);
         $treeListArray = GeneralUtility::intExplode(',', $treeList);
 
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getQueryBuilderForTable('pages');
 
         $constraints = [
-            $queryBuilder->expr()->in('uid', $treeListArray)
+            $queryBuilder->expr()->in('uid', $treeListArray),
         ];
 
         if (!empty($this->config['additionalWhere'])) {
-            $constraints[] = QueryHelper::stripLogicalOperatorPrefix($this->config['additionalWhere']);
+            $constraints[] = QueryHelper::quoteDatabaseIdentifiers($queryBuilder->getConnection(), QueryHelper::stripLogicalOperatorPrefix($this->config['additionalWhere']));
         }
 
         if (!empty($this->config['excludedDoktypes'])) {
@@ -95,8 +101,8 @@ class PagesXmlSitemapDataProvider extends AbstractXmlSitemapDataProvider
             ->from('pages')
             ->where(...$constraints)
             ->orderBy('uid', 'ASC')
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         return $pages;
     }

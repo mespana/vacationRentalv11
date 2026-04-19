@@ -84,13 +84,13 @@ class DownloadExtensionViewHelper extends AbstractFormViewHelper
 			</li>';
         }
         $pathSelector .= '</ul>';
-        /** @var UriBuilder $uriBuilder */
-        $uriBuilder = $this->renderingContext->getControllerContext()->getUriBuilder();
+        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
+        $uriBuilder->setRequest($this->renderingContext->getRequest());
         $action = 'checkDependencies';
         $uriBuilder->reset();
         $uriBuilder->setFormat('json');
         $uri = $uriBuilder->uriFor($action, [
-            'extension' => (int)$extension->getUid()
+            'extension' => (int)$extension->getUid(),
         ], 'Download');
         $this->tag->addAttribute('data-href', $uri);
 
@@ -133,7 +133,7 @@ class DownloadExtensionViewHelper extends AbstractFormViewHelper
      */
     protected function getDefaultFieldNamePrefix()
     {
-        $request = $this->renderingContext->getControllerContext()->getRequest();
+        $request = $this->renderingContext->getRequest();
         if ($this->hasArgument('extensionName')) {
             $extensionName = $this->arguments['extensionName'];
         } else {

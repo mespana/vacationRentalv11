@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\View;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\View;
 
 use TYPO3Fluid\Fluid\Core\Cache\FluidCacheInterface;
 use TYPO3Fluid\Fluid\Core\Parser\ParsedTemplateInterface;
@@ -22,15 +23,14 @@ use TYPO3Fluid\Fluid\ViewHelpers\SectionViewHelper;
  *
  * Contains the fundamental methods which any Fluid based template view needs.
  */
-abstract class AbstractTemplateView extends AbstractView
+abstract class AbstractTemplateView extends AbstractView implements TemplateAwareViewInterface
 {
-
     /**
      * Constants defining possible rendering types
      */
-    const RENDERING_TEMPLATE = 1;
-    const RENDERING_PARTIAL = 2;
-    const RENDERING_LAYOUT = 3;
+    public const RENDERING_TEMPLATE = 1;
+    public const RENDERING_PARTIAL = 2;
+    public const RENDERING_LAYOUT = 3;
 
     /**
      * The initial rendering context for this template view.
@@ -52,9 +52,9 @@ abstract class AbstractTemplateView extends AbstractView
     /**
      * Constructor
      *
-     * @param null|RenderingContextInterface $context
+     * @param RenderingContextInterface|null $context
      */
-    public function __construct(RenderingContextInterface $context = null)
+    public function __construct(?RenderingContextInterface $context = null)
     {
         if (!$context) {
             $context = new RenderingContext();
@@ -68,6 +68,8 @@ abstract class AbstractTemplateView extends AbstractView
      * Initialize the RenderingContext. This method can be overridden in your
      * View implementation to manipulate the rendering context *before* it is
      * passed during rendering.
+     *
+     * @deprecated Will be removed in v4. Migration path is to call the rendering context directly via self::getRenderingContext()->getViewHelperVariableContainer()->setView()
      */
     public function initializeRenderingContext()
     {
@@ -78,7 +80,7 @@ abstract class AbstractTemplateView extends AbstractView
      * Sets the cache to use in RenderingContext.
      *
      * @param FluidCacheInterface $cache
-     * @return void
+     * @deprecated Will be removed in v4. Migration path is to call the rendering context directly via self::getRenderingContext()->setCache()
      */
     public function setCache(FluidCacheInterface $cache)
     {
@@ -89,6 +91,7 @@ abstract class AbstractTemplateView extends AbstractView
      * Gets the TemplatePaths instance from RenderingContext
      *
      * @return TemplatePaths
+     * @deprecated Will be removed in v4. Migration path is to call the rendering context directly via self::getRenderingContext()->getTemplatePaths()
      */
     public function getTemplatePaths()
     {
@@ -99,6 +102,7 @@ abstract class AbstractTemplateView extends AbstractView
      * Gets the ViewHelperResolver instance from RenderingContext
      *
      * @return ViewHelperResolver
+     * @deprecated Will be removed in v4. Migration path is to call the rendering context directly via self::getRenderingContext()->getViewHelperResolver()
      */
     public function getViewHelperResolver()
     {
@@ -119,12 +123,11 @@ abstract class AbstractTemplateView extends AbstractView
      * Injects a fresh rendering context
      *
      * @param RenderingContextInterface $renderingContext
-     * @return void
      */
     public function setRenderingContext(RenderingContextInterface $renderingContext)
     {
         $this->baseRenderingContext = $renderingContext;
-        $this->initializeRenderingContext();
+        $this->baseRenderingContext->getViewHelperVariableContainer()->setView($this);
     }
 
     /**
@@ -190,9 +193,9 @@ abstract class AbstractTemplateView extends AbstractView
             try {
                 $parsedLayout = $templateParser->getOrParseAndStoreTemplate(
                     $templatePaths->getLayoutIdentifier($layoutName),
-                    function($parent, TemplatePaths $paths) use ($layoutName) {
+                    function ($parent, TemplatePaths $paths) use ($layoutName) {
                         return $paths->getLayoutSource($layoutName);
-                    }
+                    },
                 );
             } catch (PassthroughSourceException $error) {
                 return $error->getSource();
@@ -210,8 +213,8 @@ abstract class AbstractTemplateView extends AbstractView
      *
      * @param string $sectionName Name of section to render
      * @param array $variables The variables to use
-     * @param boolean $ignoreUnknown Ignore an unknown section and just return an empty string
-     * @return string rendered template for the section
+     * @param bool $ignoreUnknown Ignore an unknown section and just return an empty string
+     * @return mixed rendered template for the section
      * @throws InvalidSectionException
      */
     public function renderSection($sectionName, array $variables = [], $ignoreUnknown = false)
@@ -246,15 +249,14 @@ abstract class AbstractTemplateView extends AbstractView
         }
 
         if ($parsedTemplate->isCompiled()) {
-            $methodNameOfSection = 'section_' . sha1($sectionName);
+            $methodNameOfSection = 'section_' . hash('xxh3', (string)$sectionName);
             if (!method_exists($parsedTemplate, $methodNameOfSection)) {
                 if ($ignoreUnknown) {
                     return '';
-                } else {
-                    return $renderingContext->getErrorHandler()->handleViewError(
-                        new InvalidSectionException('Section "' . $sectionName . '" does not exist.')
-                    );
                 }
+                return $renderingContext->getErrorHandler()->handleViewError(
+                    new InvalidSectionException('Section "' . $sectionName . '" does not exist.'),
+                );
             }
             $this->startRendering($renderingTypeOnNextLevel, $parsedTemplate, $renderingContext);
             $output = $parsedTemplate->$methodNameOfSection($renderingContext);
@@ -266,16 +268,16 @@ abstract class AbstractTemplateView extends AbstractView
                     return '';
                 }
                 return $renderingContext->getErrorHandler()->handleViewError(
-                    new InvalidSectionException('Section "' . $sectionName . '" does not exist.')
+                    new InvalidSectionException('Section "' . $sectionName . '" does not exist.'),
                 );
             }
-            /** @var $section ViewHelperNode */
+            /** @var ViewHelperNode $section */
             $section = $sections[$sectionName];
 
             $renderingContext->getViewHelperVariableContainer()->add(
                 SectionViewHelper::class,
                 'isCurrentlyRenderingSection',
-                true
+                true,
             );
 
             $this->startRendering($renderingTypeOnNextLevel, $parsedTemplate, $renderingContext);
@@ -290,12 +292,12 @@ abstract class AbstractTemplateView extends AbstractView
      * Renders a partial.
      *
      * @param string $partialName
-     * @param string $sectionName
+     * @param string|null $sectionName
      * @param array $variables
-     * @param boolean $ignoreUnknown Ignore an unknown section and just return an empty string
-     * @return string
+     * @param bool $ignoreUnknown Ignore an unknown section and just return an empty string
+     * @return mixed
      */
-    public function renderPartial($partialName, $sectionName, array $variables, $ignoreUnknown = false)
+    public function renderPartial($partialName, $sectionName = null, array $variables = [], $ignoreUnknown = false)
     {
         $templatePaths = $this->baseRenderingContext->getTemplatePaths();
         $renderingContext = clone $this->getCurrentRenderingContext();
@@ -304,7 +306,7 @@ abstract class AbstractTemplateView extends AbstractView
                 $templatePaths->getPartialIdentifier($partialName),
                 function ($parent, TemplatePaths $paths) use ($partialName) {
                     return $paths->getPartialSource($partialName);
-                }
+                },
             );
         } catch (PassthroughSourceException $error) {
             return $error->getSource();
@@ -335,21 +337,18 @@ abstract class AbstractTemplateView extends AbstractView
     /**
      * Start a new nested rendering. Pushes the given information onto the $renderingStack.
      *
-     * @param integer $type one of the RENDERING_* constants
+     * @param int $type one of the RENDERING_* constants
      * @param ParsedTemplateInterface $template
      * @param RenderingContextInterface $context
-     * @return void
      */
     protected function startRendering($type, ParsedTemplateInterface $template, RenderingContextInterface $context)
     {
-        array_push($this->renderingStack, ['type' => $type, 'parsedTemplate' => $template, 'renderingContext' => $context]);
+        $this->renderingStack[] = ['type' => $type, 'parsedTemplate' => $template, 'renderingContext' => $context];
     }
 
     /**
      * Stops the current rendering. Removes one element from the $renderingStack. Make sure to always call this
      * method pair-wise with startRendering().
-     *
-     * @return void
      */
     protected function stopRendering()
     {
@@ -360,7 +359,7 @@ abstract class AbstractTemplateView extends AbstractView
     /**
      * Get the current rendering type.
      *
-     * @return integer one of RENDERING_* constants
+     * @return int one of RENDERING_* constants
      */
     protected function getCurrentRenderingType()
     {
@@ -387,9 +386,9 @@ abstract class AbstractTemplateView extends AbstractView
         $actionName = $renderingContext->getControllerAction();
         $parsedTemplate = $templateParser->getOrParseAndStoreTemplate(
             $templatePaths->getTemplateIdentifier($controllerName, $actionName),
-            function($parent, TemplatePaths $paths) use ($controllerName, $actionName, $renderingContext) {
+            function ($parent, TemplatePaths $paths) use ($controllerName, $actionName) {
                 return $paths->getTemplateSource($controllerName, $actionName);
-            }
+            },
         );
         if ($parsedTemplate->isCompiled()) {
             $parsedTemplate->addCompiledNamespaces($this->baseRenderingContext);

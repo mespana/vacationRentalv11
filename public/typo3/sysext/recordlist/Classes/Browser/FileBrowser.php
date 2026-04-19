@@ -15,16 +15,14 @@
 
 namespace TYPO3\CMS\Recordlist\Browser;
 
-use TYPO3\CMS\Backend\Routing\UriBuilder;
-use TYPO3\CMS\Backend\Tree\View\ElementBrowserFolderTreeView;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Resource\Exception;
 use TYPO3\CMS\Core\Resource\File;
 use TYPO3\CMS\Core\Resource\FileInterface;
-use TYPO3\CMS\Core\Resource\FileRepository;
 use TYPO3\CMS\Core\Resource\Filter\FileExtensionFilter;
 use TYPO3\CMS\Core\Resource\Folder;
+use TYPO3\CMS\Core\Resource\FolderInterface;
 use TYPO3\CMS\Core\Resource\ProcessedFile;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
 use TYPO3\CMS\Core\Resource\Search\FileSearchDemand;
@@ -33,6 +31,7 @@ use TYPO3\CMS\Core\Utility\HttpUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Recordlist\Tree\View\LinkParameterProviderInterface;
 use TYPO3\CMS\Recordlist\View\FolderUtilityRenderer;
+use TYPO3\CMS\Recordlist\View\RecordSearchBoxComponent;
 
 /**
  * Browser for files
@@ -51,26 +50,14 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
     protected $expandFolder;
 
     /**
-     * @var Folder
+     * @var FolderInterface
      */
     protected $selectedFolder;
-
-    /**
-     * Holds information about files
-     *
-     * @var mixed[][]
-     */
-    protected $elements = [];
 
     /**
      * @var string
      */
     protected $searchWord;
-
-    /**
-     * @var FileRepository
-     */
-    protected $fileRepository;
 
     /**
      * @var array
@@ -84,7 +71,8 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
     {
         parent::initialize();
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/BrowseFiles');
-        $this->fileRepository = GeneralUtility::makeInstance(FileRepository::class);
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Tree/FileStorageBrowser');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/MultiRecordSelection');
 
         $thumbnailConfig = $this->getBackendUser()->getTSConfig()['options.']['file_list.']['thumbnail.'] ?? [];
         if (isset($thumbnailConfig['width']) && MathUtility::canBeInterpretedAsInteger($thumbnailConfig['width'])) {
@@ -101,15 +89,15 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
     protected function initVariables()
     {
         parent::initVariables();
-        $this->expandFolder = GeneralUtility::_GP('expandFolder');
-        $this->searchWord = (string)GeneralUtility::_GP('searchWord');
+        $this->expandFolder = $this->getRequest()->getParsedBody()['expandFolder'] ?? $this->getRequest()->getQueryParams()['expandFolder'] ?? null;
+        $this->searchWord = $this->getRequest()->getParsedBody()['search_field'] ?? $this->getRequest()->getQueryParams()['search_field'] ?? '';
     }
 
     /**
      * Session data for this class can be set from outside with this method.
      *
      * @param mixed[] $data Session data array
-     * @return array[] Session data and boolean which indicates that data needs to be stored in session because it's changed
+     * @return array<int, array|bool> Session data and boolean which indicates that data needs to be stored in session because it's changed
      */
     public function processSessionData($data)
     {
@@ -117,7 +105,7 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
             $data['expandFolder'] = $this->expandFolder;
             $store = true;
         } else {
-            $this->expandFolder = $data['expandFolder'];
+            $this->expandFolder = $data['expandFolder'] ?? null;
             $store = false;
         }
         return [$data, $store];
@@ -128,7 +116,6 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
      */
     public function render()
     {
-        $_MCONF = [];
         $backendUser = $this->getBackendUser();
 
         // The key number 3 of the bparams contains the "allowed" string. Disallowed is not passed to
@@ -140,7 +127,6 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
             $filterObject->setAllowedFileExtensions($allowedFileExtensions);
             // Set file extension filters on all storages
             $storages = $backendUser->getFileStorages();
-            /** @var \TYPO3\CMS\Core\Resource\ResourceStorage $storage */
             foreach ($storages as $storage) {
                 $storage->addFileAndFolderNameFilter([$filterObject, 'filterFileList']);
             }
@@ -170,7 +156,9 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
         if (!$this->selectedFolder) {
             try {
                 [, $pid, $table,, $field] = explode('-', explode('|', $this->bparams)[4]);
-                $this->selectedFolder = $backendUser->getDefaultUploadFolder($pid, $table, $field);
+                if (($defaultUploadFolder = $backendUser->getDefaultUploadFolder($pid, $table, $field)) instanceof FolderInterface) {
+                    $this->selectedFolder = $defaultUploadFolder;
+                }
             } catch (\Exception $e) {
                 // The configured default user folder does not exist
             }
@@ -190,46 +178,53 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
         if (!$noThumbs) {
             // MENU-ITEMS, fetching the setting for thumbnails from File>List module:
             $_MOD_MENU = ['displayThumbs' => ''];
-            $_MCONF['name'] = 'file_list';
-            $_MOD_SETTINGS = BackendUtility::getModuleData($_MOD_MENU, GeneralUtility::_GP('SET'), $_MCONF['name']);
+            $_MOD_SETTINGS = BackendUtility::getModuleData($_MOD_MENU, GeneralUtility::_GP('SET'), 'file_list');
         }
-        $displayThumbs = $_MOD_SETTINGS['displayThumbs'] ?? false;
+        $displayThumbs = $_MOD_SETTINGS['displayThumbs'] ?? true;
         $noThumbs = $noThumbs ?: !$displayThumbs;
-        $folderTree = GeneralUtility::makeInstance(ElementBrowserFolderTreeView::class);
-        $folderTree->setLinkParameterProvider($this);
-        $tree = $folderTree->getBrowsableTree();
         if ($this->selectedFolder) {
             $files = $this->renderFilesInFolder($this->selectedFolder, $allowedFileExtensions, $noThumbs);
         } else {
             $files = '';
         }
+        $contentOnly = (bool)($this->getRequest()->getQueryParams()['contentOnly'] ?? false);
 
         $this->setBodyTagParameters();
         $this->moduleTemplate->setTitle($this->getLanguageService()->getLL('fileSelector'));
         $view = $this->moduleTemplate->getView();
         $view->assignMultiple([
             'treeEnabled' => true,
-            'tree' => $tree,
-            'content' => $files . $uploadForm . $createFolder
+            'treeType' => 'folder',
+            'activeFolder' => $this->selectedFolder,
+            'initialNavigationWidth' => $this->getBackendUser()->uc['selector']['navigation']['width'] ?? 250,
+            'content' => $files . $uploadForm . $createFolder,
+            'contentOnly' => $contentOnly,
         ]);
+        if ($contentOnly) {
+            return $view->render();
+        }
         return $this->moduleTemplate->renderContent();
     }
 
     /**
      * For TYPO3 Element Browser: Expand folder of files.
      *
-     * @param Folder $folder The folder path to expand
+     * @param FolderInterface $folder The folder path to expand
      * @param array $extensionList List of fileextensions to show
      * @param bool $noThumbs Whether to show thumbnails or not. If set, no thumbnails are shown.
      * @return string HTML output
      */
-    public function renderFilesInFolder(Folder $folder, array $extensionList = [], $noThumbs = false)
+    public function renderFilesInFolder(FolderInterface $folder, array $extensionList = [], $noThumbs = false)
     {
         if (!$folder->checkActionPermission('read')) {
             return '';
         }
         $lang = $this->getLanguageService();
         $titleLen = (int)$this->getBackendUser()->uc['titleLen'];
+
+        // Create the header of current folder:
+        $folderIcon = $this->iconFactory->getIconForResource($folder, Icon::SIZE_SMALL);
+        $header = '<h4 class="text-truncate p-0 mb-1">' . $folderIcon . ' ' . htmlspecialchars($folder->getStorage()->getName() . ': ' . $folder->getReadablePath()) . '</h4>';
 
         if ($this->searchWord !== '') {
             $searchDemand = FileSearchDemand::createForSearchTerm($this->searchWord)->withRecursive();
@@ -238,30 +233,66 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
             $extensionList = !empty($extensionList) && $extensionList[0] === '*' ? [] : $extensionList;
             $files = $this->getFilesInFolder($folder, $extensionList);
         }
-        $filesCount = count($files);
 
+        // Prepare search box, since the component should always be displayed, even if no files are available
+        $searchBox = GeneralUtility::makeInstance(RecordSearchBoxComponent::class)
+            ->setSearchWord($this->searchWord)
+            ->render($this->getScriptUrl() . HttpUtility::buildQueryString($this->getUrlParameters([]), '&'));
+        $searchBox = '<div class="mt-4 mb-4">' . $searchBox . '</div>';
+
+        if (!count($files)) {
+            // No files found. Either due to an active search or simply because the folder is empty.
+            if ($this->searchWord !== '') {
+                $message = sprintf(
+                    $lang->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang_browse_links.xlf:no_files_search'),
+                    $folder->getStorage()->getName() . ':' . $folder->getReadablePath(),
+                    $this->searchWord
+                );
+            } else {
+                $message = sprintf(
+                    $lang->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang_browse_links.xlf:no_files'),
+                    $folder->getStorage()->getName() . ':' . $folder->getReadablePath()
+                );
+            }
+
+            return $header
+                . '<div class="shadow-sm bg-info bg-gradient p-3 mb-4 mt-4">' .
+                    htmlspecialchars($message)
+                . '</div>' .
+                $searchBox;
+        }
         $lines = [];
 
-        // Create the header of current folder:
-        $folderIcon = $this->iconFactory->getIconForResource($folder, Icon::SIZE_SMALL);
-
-        $lines[] = '
-			<tr>
-				<th class="col-title nowrap">' . $folderIcon . ' ' . htmlspecialchars(GeneralUtility::fixed_lgd_cs($folder->getStorage()->getName() . ':' . $folder->getReadablePath(), $titleLen)) . '</th>
-				<th class="col-control nowrap"></th>
-				<th class="col-clipboard nowrap">
-					<a href="#" class="btn btn-default disabled" id="t3js-importSelection" title="' . htmlspecialchars($lang->getLL('importSelection')) . '">' . $this->iconFactory->getIcon('actions-document-import-t3d', Icon::SIZE_SMALL) . '</a>
-					<a href="#" class="btn btn-default" id="t3js-toggleSelection" title="' . htmlspecialchars($lang->getLL('toggleSelection')) . '">' . $this->iconFactory->getIcon('actions-document-select', Icon::SIZE_SMALL) . '</a>
-				</th>
-				<th class="nowrap">&nbsp;</th>
-			</tr>';
-
-        if ($filesCount === 0) {
-            $lines[] = '
-				<tr>
-					<td colspan="4">No files found.</td>
-				</tr>';
-        }
+        $tableHeader = '
+            <thead>
+                <tr>
+                    <th colspan="3" class="nowrap">
+                        <div class="btn-group dropdown position-static me-1">
+                            <button type="button" class="btn btn-borderless dropdown-toggle t3js-multi-record-selection-check-actions-toggle" data-bs-toggle="dropdown" data-bs-boundary="window" aria-expanded="false">
+                                ' . $this->iconFactory->getIcon('content-special-div', Icon::SIZE_SMALL) . '
+                            </button>
+                            <ul class="dropdown-menu t3js-multi-record-selection-check-actions">
+                                <li>
+                                    <button type="button" class="btn btn-link dropdown-item disabled" data-multi-record-selection-check-action="check-all" title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.checkAll')) . '">' .
+                                        $this->iconFactory->getIcon('actions-check-square', Icon::SIZE_SMALL) . ' ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.checkAll')) .
+                                    '</button>
+                                </li>
+                                <li>
+                                    <button type="button" class="btn btn-link dropdown-item disabled" data-multi-record-selection-check-action="check-none" title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.uncheckAll')) . '">' .
+                                        $this->iconFactory->getIcon('actions-square', Icon::SIZE_SMALL) . ' ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.uncheckAll')) .
+                                    '</button>
+                                </li>
+                                <li>
+                                    <button type="button" class="btn btn-link dropdown-item" data-multi-record-selection-check-action="toggle" title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.toggleSelection')) . '">' .
+                                        $this->iconFactory->getIcon('actions-document-select', Icon::SIZE_SMALL) . ' ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.toggleSelection')) .
+                                    '</button>
+                                </li>
+                            </ul>
+                        </div>
+                    </th>
+                    <th class="col-control nowrap"></th>
+                </tr>
+            </thead>';
 
         foreach ($files as $fileObject) {
             // Thumbnail/size generation:
@@ -271,16 +302,15 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
                     ProcessedFile::CONTEXT_IMAGEPREVIEW,
                     $this->thumbnailConfiguration
                 );
-                $imageUrl = $processedFile->getPublicUrl(true);
+                $imageUrl = $processedFile->getPublicUrl();
                 $imgInfo = [
                     $fileObject->getProperty('width'),
-                    $fileObject->getProperty('height')
+                    $fileObject->getProperty('height'),
                 ];
                 $pDim = $imgInfo[0] . 'x' . $imgInfo[1] . ' pixels';
-                $clickIcon = '<img src="' . $imageUrl . '"'
+                $clickIcon = '<img src="' . htmlspecialchars($imageUrl) . '"'
                     . ' width="' . $processedFile->getProperty('width') . '"'
-                    . ' height="' . $processedFile->getProperty('height') . '"'
-                    . ' hspace="5" vspace="5" border="1" />';
+                    . ' height="' . $processedFile->getProperty('height') . '" class="me-1" />';
             } else {
                 $clickIcon = '';
                 $pDim = '';
@@ -288,88 +318,82 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
             // Create file icon:
             $size = ' (' . GeneralUtility::formatSize($fileObject->getSize(), $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:byteSizeUnits')) . ($pDim ? ', ' . $pDim : '') . ')';
             $icon = '<span title="id=' . htmlspecialchars($fileObject->getUid()) . '">' . $this->iconFactory->getIconForResource($fileObject, Icon::SIZE_SMALL) . '</span>';
-            // Create links for adding the file:
-            $filesIndex = count($this->elements);
-            $this->elements['file_' . $filesIndex] = [
-                'type' => 'file',
-                'table' => 'sys_file',
-                'uid' => $fileObject->getUid(),
-                'fileName' => $fileObject->getName(),
-                'filePath' => $fileObject->getUid(),
-                'fileExt' => $fileObject->getExtension(),
-                'fileIcon' => $icon
-            ];
             if ($this->fileIsSelectableInFileList($fileObject, $imgInfo)) {
-                $ATag = '<a href="#" class="btn btn-default" title="' . htmlspecialchars($fileObject->getName()) . '" data-file-index="' . $filesIndex . '" data-close="0">';
+                $ATag = '<a href="#" class="btn btn-default" title="' . htmlspecialchars($fileObject->getName()) . '" data-file-name="' . htmlspecialchars($fileObject->getName()) . '" data-file-uid="' . $fileObject->getUid() . '" data-close="0">';
                 $ATag .= '<span title="' . htmlspecialchars($lang->getLL('addToList')) . '">' . $this->iconFactory->getIcon('actions-add', Icon::SIZE_SMALL)->render() . '</span>';
-                $ATag_alt = '<a href="#" title="' . htmlspecialchars($fileObject->getName()) . $size . '" data-file-index="' . $filesIndex . '" data-close="1">';
+                $ATag_alt = '<a href="#" title="' . htmlspecialchars($fileObject->getName()) . $size . '" data-file-name="' . htmlspecialchars($fileObject->getName()) . '" data-file-uid="' . $fileObject->getUid() . '" data-close="1">';
                 $ATag_e = '</a>';
-                $bulkCheckBox = '<label class="btn btn-default btn-checkbox"><input type="checkbox" class="typo3-bulk-item" name="file_' . $filesIndex . '" value="0" /><span class="t3-icon fa"></span></label>';
+                $bulkCheckBox = '
+                    <span class="form-check form-toggle">
+                        <input type="checkbox" data-file-name="' . htmlspecialchars($fileObject->getName()) . '" data-file-uid="' . $fileObject->getUid() . '" name="file_' . $fileObject->getUid() . '" value="0" autocomplete="off" class="form-check-input t3js-multi-record-selection-check"  />
+                    </span>';
             } else {
                 $ATag = '';
                 $ATag_alt = '';
                 $ATag_e = '';
                 $bulkCheckBox = '';
             }
-            /** @var \TYPO3\CMS\Backend\Routing\UriBuilder $uriBuilder */
-            $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
             // Create link to showing details about the file in a window:
-            $Ahref = (string)$uriBuilder->buildUriFromRoute('show_item', [
+            $Ahref = (string)$this->uriBuilder->buildUriFromRoute('show_item', [
                 'type' => 'file',
                 'table' => '_FILE',
                 'uid' => $fileObject->getCombinedIdentifier(),
-                'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')
+                'returnUrl' => $this->getRequest()->getAttribute('normalizedParams')->getRequestUri(),
             ]);
 
             // Combine the stuff:
             $filenameAndIcon = $ATag_alt . $icon . htmlspecialchars(GeneralUtility::fixed_lgd_cs($fileObject->getName(), $titleLen)) . $ATag_e;
             // Show element:
             $lines[] = '
-					<tr class="file_list_normal">
-						<td class="col-title nowrap">' . $filenameAndIcon . '&nbsp;</td>
+					<tr>
+						<td>' . $bulkCheckBox . '</td>
+						<td class="col-title nowrap">' . $filenameAndIcon . '</td>
+						<td class="nowrap">' . ($pDim ? $ATag_alt . $clickIcon . $ATag_e . $pDim : '') . '</td>
 						<td class="col-control">
 							<div class="btn-group">' . $ATag . $ATag_e . '
 							<a href="' . htmlspecialchars($Ahref) . '" class="btn btn-default" title="' . htmlspecialchars($lang->getLL('info')) . '">' . $this->iconFactory->getIcon('actions-document-info', Icon::SIZE_SMALL) . '</a>
 						</td>
-						<td class="col-clipboard" valign="top">' . $bulkCheckBox . '</td>
-						<td class="nowrap">&nbsp;' . $pDim . '</td>
 					</tr>';
-            if ($pDim) {
-                $lines[] = '
-					<tr>
-						<td class="filelistThumbnail" colspan="4">' . $ATag_alt . $clickIcon . $ATag_e . '</td>
-					</tr>';
-            }
         }
 
         $markup = [];
-        $markup[] = '<h3>' . htmlspecialchars($lang->getLL('files')) . ' ' . $filesCount . ':</h3>';
-        $markup[] = GeneralUtility::makeInstance(FolderUtilityRenderer::class, $this)->getFileSearchField($this->searchWord);
+        $markup[] = $searchBox;
         $markup[] = '<div id="filelist">';
-        $markup[] = '   ' . $this->getBulkSelector($filesCount);
-        $markup[] = '   <!-- Filelisting -->';
-        $markup[] = '   <div class="table-fit">';
-        $markup[] = '       <table class="table table-striped table-hover" id="typo3-filelist">';
-        $markup[] = '           ' . implode('', $lines);
-        $markup[] = '       </table>';
+        $markup[] = '  <div class="row row-cols-auto justify-content-between gx-0 list-header multi-record-selection-actions-wrapper">';
+        $markup[] = '      <div class="col-auto">';
+        $markup[] = '          <div class="row row-cols-auto align-items-center g-2 t3js-multi-record-selection-actions hidden">';
+        $markup[] = '              <div class="col">';
+        $markup[] = '                  <strong>' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.selection')) . '</strong>';
+        $markup[] = '              </div>';
+        $markup[] = '              <div class="col">';
+        $markup[] = '                  <button type="button" class="btn btn-default btn-sm" data-multi-record-selection-action="import" title="' . htmlspecialchars($lang->getLL('importSelection')) . '">';
+        $markup[] = '                      ' . $this->iconFactory->getIcon('actions-document-import-t3d', Icon::SIZE_SMALL) . ' ' . htmlspecialchars($lang->getLL('importSelection'));
+        $markup[] = '                  </button>';
+        $markup[] = '              </div>';
+        $markup[] = '          </div>';
+        $markup[] = '      </div>';
+        $markup[] = '      ' . $this->getThumbnailSelector();
         $markup[] = '   </div>';
+        $markup[] = '   <table class="table table-sm table-responsive table-striped table-hover" id="typo3-filelist" data-list-container="files">';
+        $markup[] = '       ' . $tableHeader;
+        $markup[] = '       <tbody data-multi-record-selection-row-selection="true">';
+        $markup[] = '         ' . implode('', $lines);
+        $markup[] = '       </tbody>';
+        $markup[] = '   </table>';
         $markup[] = ' </div>';
-        $content = implode('', $markup);
-
-        return $content;
+        return $header . implode('', $markup);
     }
 
     /**
      * Get a list of Files in a folder filtered by extension
      *
-     * @param Folder $folder
+     * @param FolderInterface $folder
      * @param array $extensionList
      * @return File[]
      */
-    protected function getFilesInFolder(Folder $folder, array $extensionList)
+    protected function getFilesInFolder(FolderInterface $folder, array $extensionList)
     {
         if (!empty($extensionList)) {
-            /** @var FileExtensionFilter $filter */
             $filter = GeneralUtility::makeInstance(FileExtensionFilter::class);
             $filter->setAllowedFileExtensions($extensionList);
             $folder->setFileAndFolderNameFilters([[$filter, 'filterFileList']]);
@@ -378,44 +402,33 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
     }
 
     /**
-     * Get the HTML data required for a bulk selection of files of the TYPO3 Element Browser.
+     * Get the HTML for the thumbnail selector, if enabled
      *
-     * @param int $filesCount Number of files currently displayed
-     * @return string HTML data required for a bulk selection of files - if $filesCount is 0, nothing is returned
+     * @return string HTML data required for the thumbnail selector
      */
-    protected function getBulkSelector($filesCount)
+    protected function getThumbnailSelector(): string
     {
-        $_MCONF = [];
-        if (!$filesCount) {
+        // Getting flag for showing/not showing thumbnails:
+        if (!$this->selectedFolder || ($this->getBackendUser()->getTSConfig()['options.']['noThumbsInEB'] ?? false)) {
             return '';
         }
 
         $lang = $this->getLanguageService();
-        $out = '';
 
-        // Getting flag for showing/not showing thumbnails:
-        $noThumbsInEB = $this->getBackendUser()->getTSConfig()['options.']['noThumbsInEB'] ?? false;
-        if (!$noThumbsInEB && $this->selectedFolder) {
-            // MENU-ITEMS, fetching the setting for thumbnails from File>List module:
-            $_MOD_MENU = ['displayThumbs' => ''];
-            $_MCONF['name'] = 'file_list';
-            $_MOD_SETTINGS = BackendUtility::getModuleData($_MOD_MENU, GeneralUtility::_GP('SET'), $_MCONF['name']);
-            $addParams = HttpUtility::buildQueryString($this->getUrlParameters(['identifier' => $this->selectedFolder->getCombinedIdentifier()]), '&');
-            $thumbNailCheck = '<div class="checkbox" style="padding:5px 0 15px 0"><label for="checkDisplayThumbs">'
-                . BackendUtility::getFuncCheck(
-                    '',
-                    'SET[displayThumbs]',
-                    $_MOD_SETTINGS['displayThumbs'],
-                    $this->thisScript,
-                    $addParams,
-                    'id="checkDisplayThumbs"'
-                )
-                . htmlspecialchars($lang->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang_browse_links.xlf:displayThumbs')) . '</label></div>';
-            $out .= $thumbNailCheck;
-        } else {
-            $out .= '<div style="padding-top: 15px;"></div>';
-        }
-        return $out;
+        // MENU-ITEMS, fetching the setting for thumbnails from File>List module:
+        $_MOD_MENU = ['displayThumbs' => ''];
+        $currentValue = BackendUtility::getModuleData($_MOD_MENU, GeneralUtility::_GP('SET'), 'file_list')['displayThumbs'] ?? true;
+        $addParams = HttpUtility::buildQueryString($this->getUrlParameters(['identifier' => $this->selectedFolder->getCombinedIdentifier()]), '&');
+
+        return '
+            <div class="col-auto">
+                <div class="form-check form-switch">
+                    ' . BackendUtility::getFuncCheck('', 'SET[displayThumbs]', $currentValue, $this->thisScript, $addParams, 'id="checkDisplayThumbs"') . '
+                    <label for="checkDisplayThumbs" class="form-check-label">
+                        ' . htmlspecialchars($lang->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang_browse_links.xlf:displayThumbs')) . '
+                    </label>
+                </div>
+            </div>';
     }
 
     /**
@@ -433,17 +446,6 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
     }
 
     /**
-     * @return string[] Array of body-tag attributes
-     */
-    protected function getBodyTagAttributes()
-    {
-        return [
-            'data-mode' => 'file',
-            'data-elements' => json_encode($this->elements)
-        ];
-    }
-
-    /**
      * @param array $values Array of values to include into the parameters
      * @return string[] Array of parameters which have to be added to URLs
      */
@@ -452,7 +454,7 @@ class FileBrowser extends AbstractElementBrowser implements ElementBrowserInterf
         return [
             'mode' => 'file',
             'expandFolder' => $values['identifier'] ?? $this->expandFolder,
-            'bparams' => $this->bparams
+            'bparams' => $this->bparams,
         ];
     }
 

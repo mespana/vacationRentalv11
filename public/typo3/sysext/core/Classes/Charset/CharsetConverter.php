@@ -79,7 +79,7 @@ class CharsetConverter implements SingletonInterface
      * @var array
      */
     protected $twoByteSets = [
-        'ucs-2' => 1
+        'ucs-2' => 1,
     ];
 
     /**
@@ -91,7 +91,7 @@ class CharsetConverter implements SingletonInterface
         'gb2312' => 1, // Chinese, simplified.
         'big5' => 1, // Chinese, traditional.
         'euc-kr' => 1, // Korean
-        'shift_jis' => 1
+        'shift_jis' => 1,
     ];
 
     /********************************************
@@ -116,7 +116,7 @@ class CharsetConverter implements SingletonInterface
         if ($toCharset === 'utf-8') {
             // Returns FALSE for unsupported charsets
             $convertedString = mb_convert_encoding($inputString, $toCharset, $fromCharset);
-            if (false !== $convertedString) {
+            if ($convertedString !== false) {
                 return $convertedString;
             }
         }
@@ -399,7 +399,7 @@ class CharsetConverter implements SingletonInterface
         } else {
             $int = $ord;
         }
-        return $hex ? 'x' . dechex($int) : $int;
+        return $hex ? 'x' . dechex((int)$int) : $int;
     }
 
     /********************************************

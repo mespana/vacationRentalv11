@@ -22,6 +22,7 @@ use Doctrine\DBAL\Schema\Column;
 use Doctrine\DBAL\Schema\Table;
 use Symfony\Component\Console\Output\Output;
 use Symfony\Component\Console\Output\StreamOutput;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Schema\SchemaMigrator;
 use TYPO3\CMS\Core\Database\Schema\SqlReader;
@@ -162,7 +163,7 @@ class UpgradeWizardsService
         foreach ($databaseDifferences as $schemaDiff) {
             foreach ($schemaDiff->newTables as $newTable) {
                 /** @var Table $newTable */
-                if (!is_array($adds['tables'])) {
+                if (!is_array($adds['tables'] ?? false)) {
                     $adds['tables'] = [];
                 }
                 $adds['tables'][] = [
@@ -172,7 +173,7 @@ class UpgradeWizardsService
             foreach ($schemaDiff->changedTables as $changedTable) {
                 foreach ($changedTable->addedColumns as $addedColumn) {
                     /** @var Column $addedColumn */
-                    if (!is_array($adds['columns'])) {
+                    if (!is_array($adds['columns'] ?? false)) {
                         $adds['columns'] = [];
                     }
                     $adds['columns'][] = [
@@ -182,7 +183,7 @@ class UpgradeWizardsService
                 }
                 foreach ($changedTable->addedIndexes as $addedIndex) {
                     /** $var Index $addedIndex */
-                    if (!is_array($adds['indexes'])) {
+                    if (!is_array($adds['indexes'] ?? false)) {
                         $adds['indexes'] = [];
                     }
                     $adds['indexes'][] = [
@@ -214,7 +215,6 @@ class UpgradeWizardsService
      */
     public function isDatabaseCharsetUtf8(): bool
     {
-        /** @var \TYPO3\CMS\Core\Database\Connection $connection */
         $connection = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getConnectionByName(ConnectionPool::DEFAULT_CONNECTION_NAME);
 
@@ -230,13 +230,13 @@ class UpgradeWizardsService
                 ->where(
                     $queryBuilder->expr()->eq(
                         'SCHEMA_NAME',
-                        $queryBuilder->createNamedParameter($connection->getDatabase(), \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter($connection->getDatabase(), Connection::PARAM_STR)
                     )
                 )
                 ->setMaxResults(1)
-                ->execute()
-                ->fetchColumn();
-            // check if database charset is utf-8, also allows utf8mb4
+                ->executeQuery()
+                ->fetchOne();
+            // check if database charset is utf-8, also allows utf8mb3 and utf8mb4
             $charsetOk = strpos($charset, 'utf8') === 0;
         }
         return $charsetOk;
@@ -321,8 +321,9 @@ class UpgradeWizardsService
             $markup = [];
             $radioAttributes = [
                 'type' => 'radio',
+                'class' => 'btn-check',
                 'name' => 'install[values][' . $updateObject->getIdentifier() . '][install]',
-                'value' => '0'
+                'value' => '0',
             ];
             $markup[] = '<div class="panel panel-danger">';
             $markup[] = '   <div class="panel-heading">';
@@ -330,12 +331,16 @@ class UpgradeWizardsService
             $markup[] = '    </div>';
             $markup[] = '    <div class="panel-body">';
             $markup[] = '        <p>' . nl2br(htmlspecialchars($updateObject->getConfirmation()->getMessage())) . '</p>';
-            $markup[] = '        <div class="btn-group" data-toggle="buttons">';
+            $markup[] = '        <div class="btn-group">';
             if (!$updateObject->getConfirmation()->isRequired()) {
-                $markup[] = '        <label class="btn btn-default active"><input ' . GeneralUtility::implodeAttributes($radioAttributes, true) . ' checked="checked" />' . $updateObject->getConfirmation()->getDeny() . '</label>';
+                $denyChecked = $updateObject->getConfirmation()->getDefaultValue() === false ? ' checked' : '';
+                $markup[] = '        <input ' . GeneralUtility::implodeAttributes($radioAttributes, true) . $denyChecked . ' id="upgrade-wizard-deny">';
+                $markup[] = '        <label class="btn btn-default" for="upgrade-wizard-deny">' . $updateObject->getConfirmation()->getDeny() . '</label>';
             }
             $radioAttributes['value'] = '1';
-            $markup[] = '            <label class="btn btn-default"><input ' . GeneralUtility::implodeAttributes($radioAttributes, true) . ' />' . $updateObject->getConfirmation()->getConfirm() . '</label>';
+            $confirmChecked = $updateObject->getConfirmation()->getDefaultValue() === true ? ' checked' : '';
+            $markup[] = '            <input ' . GeneralUtility::implodeAttributes($radioAttributes, true) . $confirmChecked . ' id="upgrade-wizard-confirm">';
+            $markup[] = '            <label class="btn btn-default" for="upgrade-wizard-confirm">' . $updateObject->getConfirmation()->getConfirm() . '</label>';
             $markup[] = '        </div>';
             $markup[] = '    </div>';
             $markup[] = '</div>';
@@ -462,8 +467,17 @@ class UpgradeWizardsService
      */
     protected function assertIdentifierIsValid(string $identifier): void
     {
-        if ($identifier === '' || (!isset($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['ext/install']['update'][$identifier]) && !is_subclass_of($identifier, RowUpdaterInterface::class))) {
-            throw new \RuntimeException('No valid wizard identifier given', 1502721731);
+        if ($identifier === '') {
+            throw new \RuntimeException('Empty upgrade wizard identifier given', 1650579934);
+        }
+        if (
+            !isset($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['ext/install']['update'][$identifier])
+            && !is_subclass_of($identifier, RowUpdaterInterface::class)
+        ) {
+            throw new \RuntimeException(
+                'The upgrade wizard identifier "' . $identifier . '" must either be found in $GLOBALS[\'TYPO3_CONF_VARS\'][\'SC_OPTIONS\'][\'ext/install\'][\'update\'] or it must implement TYPO3\CMS\Install\Updates\RowUpdater\RowUpdaterInterface',
+                1650546252
+            );
         }
     }
 }

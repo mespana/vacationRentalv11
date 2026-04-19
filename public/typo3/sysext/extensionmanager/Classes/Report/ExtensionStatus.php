@@ -15,11 +15,12 @@
 
 namespace TYPO3\CMS\Extensionmanager\Report;
 
+use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Localization\LanguageServiceFactory;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
 use TYPO3\CMS\Extensionmanager\Domain\Model\Extension;
-use TYPO3\CMS\Extensionmanager\Domain\Repository\RepositoryRepository;
+use TYPO3\CMS\Extensionmanager\Remote\RemoteRegistry;
 use TYPO3\CMS\Extensionmanager\Utility\ListUtility;
 use TYPO3\CMS\Reports\Status;
 use TYPO3\CMS\Reports\StatusProviderInterface;
@@ -46,14 +47,9 @@ class ExtensionStatus implements StatusProviderInterface
     protected $error = '';
 
     /**
-     * @var ObjectManager
+     * @var RemoteRegistry
      */
-    protected $objectManager;
-
-    /**
-     * @var RepositoryRepository
-     */
-    protected $repositoryRepository;
+    protected $remoteRegistry;
 
     /**
      * @var ListUtility
@@ -66,26 +62,29 @@ class ExtensionStatus implements StatusProviderInterface
     protected $languageService;
 
     /**
-     * Default constructor
+     * @param RemoteRegistry|null  $remoteRegistry
      */
-    public function __construct()
+    public function __construct(?RemoteRegistry $remoteRegistry = null)
     {
-        $this->objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-        $this->repositoryRepository = $this->objectManager->get(RepositoryRepository::class);
-        $this->listUtility = $this->objectManager->get(ListUtility::class);
-        $this->languageService = $this->objectManager->get(LanguageService::class);
+        $this->remoteRegistry = $remoteRegistry ?? GeneralUtility::makeInstance(RemoteRegistry::class);
+        $this->listUtility = GeneralUtility::makeInstance(ListUtility::class);
+
+        $this->languageService = GeneralUtility::makeInstance(LanguageServiceFactory::class)->createFromUserPreferences($GLOBALS['BE_USER'] ?? null);
         $this->languageService->includeLLFile('EXT:extensionmanager/Resources/Private/Language/locallang.xlf');
     }
 
     /**
      * Determines extension manager status
      *
-     * @return array List of statuses
+     * @return array<string, Status|array> List of statuses
      */
     public function getStatus()
     {
         $status = [];
-        $status['mainRepositoryStatus'] = $this->getMainRepositoryStatus();
+
+        if (!Environment::isComposerMode()) {
+            $status['mainRepositoryStatus'] = $this->getMainRepositoryStatus();
+        }
 
         $extensionStatus = $this->getSecurityStatusOfExtensions();
         $status['extensionsSecurityStatusInstalled'] = $extensionStatus->loaded ?? [];
@@ -103,14 +102,11 @@ class ExtensionStatus implements StatusProviderInterface
      */
     protected function getMainRepositoryStatus()
     {
-        /** @var \TYPO3\CMS\Extensionmanager\Domain\Model\Repository $mainRepository */
-        $mainRepository = $this->repositoryRepository->findOneTypo3OrgRepository();
-
-        if ($mainRepository === null) {
+        if (!$this->remoteRegistry->hasDefaultRemote()) {
             $value = $this->languageService->getLL('report.status.mainRepository.notFound.value');
             $message = $this->languageService->getLL('report.status.mainRepository.notFound.message');
             $severity = Status::ERROR;
-        } elseif ($mainRepository->getLastUpdate()->getTimestamp() < $GLOBALS['EXEC_TIME'] - 24 * 60 * 60 * 7) {
+        } elseif ($this->remoteRegistry->getDefaultRemote()->needsUpdate()) {
             $value = $this->languageService->getLL('report.status.mainRepository.notUpToDate.value');
             $message = $this->languageService->getLL('report.status.mainRepository.notUpToDate.message');
             $severity = Status::NOTICE;
@@ -120,8 +116,7 @@ class ExtensionStatus implements StatusProviderInterface
             $severity = Status::OK;
         }
 
-        /** @var Status $status */
-        $status = $this->objectManager->get(
+        $status = GeneralUtility::makeInstance(
             Status::class,
             $this->languageService->getLL('report.status.mainRepository.title'),
             $value,
@@ -149,7 +144,6 @@ class ExtensionStatus implements StatusProviderInterface
                 array_key_exists('terObject', $information)
                 && $information['terObject'] instanceof Extension
             ) {
-                /** @var \TYPO3\CMS\Extensionmanager\Domain\Model\Extension $terObject */
                 $terObject = $information['terObject'];
                 $insecureStatus = $terObject->getReviewState();
                 if ($insecureStatus === -1) {
@@ -211,7 +205,7 @@ class ExtensionStatus implements StatusProviderInterface
             );
             $severity = Status::ERROR;
         }
-        $result->loaded = $this->objectManager->get(
+        $result->loaded = GeneralUtility::makeInstance(
             Status::class,
             $this->languageService->getLL('report.status.loadedExtensions.title'),
             $value,
@@ -242,7 +236,7 @@ class ExtensionStatus implements StatusProviderInterface
             );
             $severity = Status::WARNING;
         }
-        $result->existing = $this->objectManager->get(
+        $result->existing = GeneralUtility::makeInstance(
             Status::class,
             $this->languageService->getLL('report.status.existingExtensions.title'),
             $value,
@@ -273,7 +267,7 @@ class ExtensionStatus implements StatusProviderInterface
             );
             $severity = Status::WARNING;
         }
-        $result->loadedoutdated = $this->objectManager->get(
+        $result->loadedoutdated = GeneralUtility::makeInstance(
             Status::class,
             $this->languageService->getLL('report.status.loadedOutdatedExtensions.title'),
             $value,
@@ -304,7 +298,7 @@ class ExtensionStatus implements StatusProviderInterface
             );
             $severity = Status::WARNING;
         }
-        $result->existingoutdated = $this->objectManager->get(
+        $result->existingoutdated = GeneralUtility::makeInstance(
             Status::class,
             $this->languageService->getLL('report.status.existingOutdatedExtensions.title'),
             $value,

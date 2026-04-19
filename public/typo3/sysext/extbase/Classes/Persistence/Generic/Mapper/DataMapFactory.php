@@ -18,17 +18,14 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Extbase\Persistence\Generic\Mapper;
 
 use TYPO3\CMS\Core\Cache\CacheManager;
-use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
 use TYPO3\CMS\Core\DataHandling\TableColumnSubType;
 use TYPO3\CMS\Core\DataHandling\TableColumnType;
-use TYPO3\CMS\Core\Information\Typo3Version;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
 use TYPO3\CMS\Extbase\Persistence\ClassesConfiguration;
-use TYPO3\CMS\Extbase\Persistence\ClassesConfigurationFactory;
 use TYPO3\CMS\Extbase\Persistence\Generic\Exception\InvalidClassException;
 use TYPO3\CMS\Extbase\Persistence\Generic\Exception\UnsupportedRelationException;
 use TYPO3\CMS\Extbase\Reflection\ClassSchema\Exception\NoSuchPropertyException;
@@ -51,17 +48,12 @@ class DataMapFactory implements SingletonInterface
     protected $configurationManager;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
-     */
-    protected $objectManager;
-
-    /**
      * @var \TYPO3\CMS\Core\Cache\CacheManager
      */
     protected $cacheManager;
 
     /**
-     * @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface
+     * @var FrontendInterface
      */
     protected $dataMapCache;
 
@@ -77,26 +69,21 @@ class DataMapFactory implements SingletonInterface
      */
     private $classesConfiguration;
 
-    /**
-     * @param \TYPO3\CMS\Extbase\Reflection\ReflectionService $reflectionService
-     * @param \TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface $configurationManager
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     * @param \TYPO3\CMS\Core\Cache\CacheManager $cacheManager
-     */
+    protected string $baseCacheIdentifier;
+
     public function __construct(
         ReflectionService $reflectionService,
         ConfigurationManagerInterface $configurationManager,
-        ObjectManagerInterface $objectManager,
         CacheManager $cacheManager,
-        ClassesConfigurationFactory $classesConfigurationFactory
+        ClassesConfiguration $classesConfiguration,
+        string $baseCacheIdentifier
     ) {
         $this->reflectionService = $reflectionService;
         $this->configurationManager = $configurationManager;
-        $this->objectManager = $objectManager;
         $this->cacheManager = $cacheManager;
-
         $this->dataMapCache = $this->cacheManager->getCache('extbase');
-        $this->classesConfiguration = $classesConfigurationFactory->createClassesConfiguration();
+        $this->classesConfiguration = $classesConfiguration;
+        $this->baseCacheIdentifier = $baseCacheIdentifier;
     }
 
     /**
@@ -113,8 +100,8 @@ class DataMapFactory implements SingletonInterface
         if (isset($this->dataMaps[$className])) {
             return $this->dataMaps[$className];
         }
-        $cacheIdentifierClassName = str_replace('\\', '', $className);
-        $cacheIdentifier = 'DataMap_' . $cacheIdentifierClassName . '_' . sha1((string)(new Typo3Version()) . Environment::getProjectPath());
+        $cacheIdentifierClassName = str_replace('\\', '', $className) . '_';
+        $cacheIdentifier = 'DataMap_' . $cacheIdentifierClassName . $this->baseCacheIdentifier;
         $dataMap = $this->dataMapCache->get($cacheIdentifier);
         if ($dataMap === false) {
             $dataMap = $this->buildDataMapInternal($className);
@@ -158,8 +145,7 @@ class DataMapFactory implements SingletonInterface
                 $fieldNameToPropertyNameMapping[$propertyDefinition['fieldName']] = $propertyName;
             }
         }
-        /** @var \TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMap $dataMap */
-        $dataMap = $this->objectManager->get(DataMap::class, $className, $tableName, $recordType, $subclasses);
+        $dataMap = GeneralUtility::makeInstance(DataMap::class, $className, $tableName, $recordType, $subclasses);
         $dataMap = $this->addMetaDataColumnNames($dataMap, $tableName);
 
         foreach ($this->getColumnsDefinition($tableName) as $columnName => $columnDefinition) {
@@ -225,7 +211,7 @@ class DataMapFactory implements SingletonInterface
      */
     protected function getColumnsDefinition(string $tableName): array
     {
-        return is_array($GLOBALS['TCA'][$tableName]['columns']) ? $GLOBALS['TCA'][$tableName]['columns'] : [];
+        return is_array($GLOBALS['TCA'][$tableName]['columns'] ?? null) ? $GLOBALS['TCA'][$tableName]['columns'] : [];
     }
 
     /**
@@ -235,7 +221,10 @@ class DataMapFactory implements SingletonInterface
      */
     protected function addMetaDataColumnNames(DataMap $dataMap, string $tableName): DataMap
     {
-        $controlSection = $GLOBALS['TCA'][$tableName]['ctrl'];
+        $controlSection = $GLOBALS['TCA'][$tableName]['ctrl'] ?? null;
+        if ($controlSection === null) {
+            return $dataMap;
+        }
         $dataMap->setPageIdColumnName('pid');
         if (isset($controlSection['tstamp'])) {
             $dataMap->setModificationDateColumnName($controlSection['tstamp']);
@@ -296,7 +285,10 @@ class DataMapFactory implements SingletonInterface
 
         $tableColumnType = $columnConfiguration['type'] ?? null;
         $columnMap->setType(TableColumnType::cast($tableColumnType));
-        $tableColumnSubType = $columnConfiguration['internal_type'] ?? null;
+        $tableColumnSubType = null;
+        if ($tableColumnType === 'group') {
+            $tableColumnSubType = $columnConfiguration['internal_type'] ?? 'db';
+        }
         $columnMap->setInternalType(TableColumnSubType::cast($tableColumnSubType));
 
         return $columnMap;
@@ -352,7 +344,7 @@ class DataMapFactory implements SingletonInterface
      * @param array|null $columnConfiguration The column configuration from $TCA
      * @return ColumnMap
      */
-    protected function setFieldEvaluations(ColumnMap $columnMap, array $columnConfiguration = null): ColumnMap
+    protected function setFieldEvaluations(ColumnMap $columnMap, ?array $columnConfiguration = null): ColumnMap
     {
         // todo: this method should only be called with proper arguments which means that the TCA integrity check should
         // todo: take place outside this method.
@@ -377,18 +369,21 @@ class DataMapFactory implements SingletonInterface
      * @param array|null $columnConfiguration The column configuration from $TCA
      * @return ColumnMap
      */
-    protected function setOneToOneRelation(ColumnMap $columnMap, array $columnConfiguration = null): ColumnMap
+    protected function setOneToOneRelation(ColumnMap $columnMap, ?array $columnConfiguration = null): ColumnMap
     {
         // todo: this method should only be called with proper arguments which means that the TCA integrity check should
         // todo: take place outside this method.
 
         $columnMap->setTypeOfRelation(ColumnMap::RELATION_HAS_ONE);
-        $columnMap->setChildTableName($columnConfiguration['foreign_table']);
+        // check if foreign_table is set, which usually won't be the case for type "group" fields
+        if (!empty($columnConfiguration['foreign_table'])) {
+            $columnMap->setChildTableName($columnConfiguration['foreign_table']);
+        }
         // todo: don't update column map if value(s) isn't/aren't set.
         $columnMap->setChildSortByFieldName($columnConfiguration['foreign_sortby'] ?? null);
         $columnMap->setParentKeyFieldName($columnConfiguration['foreign_field'] ?? null);
         $columnMap->setParentTableFieldName($columnConfiguration['foreign_table_field'] ?? null);
-        if (is_array($columnConfiguration['foreign_match_fields'])) {
+        if (isset($columnConfiguration['foreign_match_fields']) && is_array($columnConfiguration['foreign_match_fields'])) {
             $columnMap->setRelationTableMatchFields($columnConfiguration['foreign_match_fields']);
         }
         return $columnMap;
@@ -402,18 +397,22 @@ class DataMapFactory implements SingletonInterface
      * @param array|null $columnConfiguration The column configuration from $TCA
      * @return ColumnMap
      */
-    protected function setOneToManyRelation(ColumnMap $columnMap, array $columnConfiguration = null): ColumnMap
+    public function setOneToManyRelation(ColumnMap $columnMap, ?array $columnConfiguration = null): ColumnMap
     {
         // todo: this method should only be called with proper arguments which means that the TCA integrity check should
         // todo: take place outside this method.
 
         $columnMap->setTypeOfRelation(ColumnMap::RELATION_HAS_MANY);
-        $columnMap->setChildTableName($columnConfiguration['foreign_table']);
+        // check if foreign_table is set, which usually won't be the case for type "group" fields
+        if (!empty($columnConfiguration['foreign_table'])) {
+            $columnMap->setChildTableName($columnConfiguration['foreign_table']);
+        }
         // todo: don't update column map if value(s) isn't/aren't set.
         $columnMap->setChildSortByFieldName($columnConfiguration['foreign_sortby'] ?? null);
+        $columnMap->setChildTableDefaultSortings($columnConfiguration['foreign_default_sortby'] ?? null);
         $columnMap->setParentKeyFieldName($columnConfiguration['foreign_field'] ?? null);
         $columnMap->setParentTableFieldName($columnConfiguration['foreign_table_field'] ?? null);
-        if (is_array($columnConfiguration['foreign_match_fields'] ?? null)) {
+        if (isset($columnConfiguration['foreign_match_fields']) && is_array($columnConfiguration['foreign_match_fields'])) {
             $columnMap->setRelationTableMatchFields($columnConfiguration['foreign_match_fields']);
         }
         return $columnMap;
@@ -428,14 +427,17 @@ class DataMapFactory implements SingletonInterface
      * @throws \TYPO3\CMS\Extbase\Persistence\Generic\Exception\UnsupportedRelationException
      * @return ColumnMap
      */
-    protected function setManyToManyRelation(ColumnMap $columnMap, array $columnConfiguration = null): ColumnMap
+    protected function setManyToManyRelation(ColumnMap $columnMap, ?array $columnConfiguration = null): ColumnMap
     {
         // todo: this method should only be called with proper arguments which means that the TCA integrity check should
         // todo: take place outside this method.
 
         if (isset($columnConfiguration['MM'])) {
             $columnMap->setTypeOfRelation(ColumnMap::RELATION_HAS_AND_BELONGS_TO_MANY);
-            $columnMap->setChildTableName($columnConfiguration['foreign_table']);
+            // check if foreign_table is set, which usually won't be the case for type "group" fields
+            if (!empty($columnConfiguration['foreign_table'])) {
+                $columnMap->setChildTableName($columnConfiguration['foreign_table']);
+            }
             // todo: don't update column map if value(s) isn't/aren't set.
             $columnMap->setRelationTableName($columnConfiguration['MM']);
             if (isset($columnConfiguration['MM_match_fields']) && is_array($columnConfiguration['MM_match_fields'])) {
@@ -477,6 +479,6 @@ class DataMapFactory implements SingletonInterface
      */
     protected function createColumnMap(string $columnName, string $propertyName): ColumnMap
     {
-        return $this->objectManager->get(ColumnMap::class, $columnName, $propertyName);
+        return GeneralUtility::makeInstance(ColumnMap::class, $columnName, $propertyName);
     }
 }

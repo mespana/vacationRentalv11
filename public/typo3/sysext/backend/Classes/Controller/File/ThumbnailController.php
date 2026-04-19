@@ -92,7 +92,7 @@ class ThumbnailController
     protected function generateThumbnail($fileId, array $configuration): ResponseInterface
     {
         $file = GeneralUtility::makeInstance(ResourceFactory::class)->getFileObject($fileId);
-        if ($file === null || $file->isMissing()) {
+        if ($file->isMissing()) {
             return $this->generateNotFoundResponse();
         }
 
@@ -111,7 +111,7 @@ class ThumbnailController
         );
         if ($processedImage->isImage()) {
             return new RedirectResponse(
-                GeneralUtility::locationHeaderUrl($processedImage->getPublicUrl(true) ?? '')
+                GeneralUtility::locationHeaderUrl($processedImage->getPublicUrl() ?? '')
             );
         }
 
@@ -121,7 +121,7 @@ class ThumbnailController
         $file = GeneralUtility::getFileAbsFileName($fileName);
         if (file_exists($file)) {
             return new RedirectResponse(
-                GeneralUtility::locationHeaderUrl(PathUtility::getAbsoluteWebPath($file))
+                GeneralUtility::locationHeaderUrl(PathUtility::getPublicResourceWebPath($fileName))
             );
         }
 

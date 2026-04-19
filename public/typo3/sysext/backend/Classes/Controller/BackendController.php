@@ -19,19 +19,19 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Domain\Repository\Module\BackendModuleRepository;
 use TYPO3\CMS\Backend\Module\ModuleLoader;
+use TYPO3\CMS\Backend\Routing\Router;
+use TYPO3\CMS\Backend\Routing\RouteRedirect;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
-use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Backend\Toolbar\ToolbarItemInterface;
-use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Configuration\ExtensionConfiguration;
 use TYPO3\CMS\Core\Http\HtmlResponse;
 use TYPO3\CMS\Core\Http\JsonResponse;
-use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Information\Typo3Version;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Page\PageRenderer;
-use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Type\File\ImageInfo;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
@@ -63,79 +63,63 @@ class BackendController
      */
     protected $partialPath = 'EXT:backend/Resources/Private/Partials/';
 
-    /**
-     * @var BackendModuleRepository
-     */
-    protected $backendModuleRepository;
-
-    /**
-     * @var PageRenderer
-     */
-    protected $pageRenderer;
-
-    /**
-     * @var IconFactory
-     */
-    protected $iconFactory;
-
-    /**
-     * @var Typo3Version
-     */
-    protected $typo3Version;
-
-    /**
-     * @var UriBuilder
-     */
-    protected $uriBuilder;
+    protected BackendModuleRepository $backendModuleRepository;
+    protected PageRenderer $pageRenderer;
+    protected Typo3Version $typo3Version;
+    protected UriBuilder $uriBuilder;
+    protected ModuleLoader $moduleLoader;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
 
     /**
      * @var \SplObjectStorage
      */
     protected $moduleStorage;
 
-    /**
-     * @var ModuleLoader
-     */
-    protected $moduleLoader;
-
-    /**
-     * Constructor
-     */
-    public function __construct()
-    {
+    public function __construct(
+        Typo3Version $typo3Version,
+        UriBuilder $uriBuilder,
+        PageRenderer $pageRenderer,
+        ModuleLoader $moduleLoader,
+        BackendModuleRepository $backendModuleRepository,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
+        $javaScriptRenderer = $pageRenderer->getJavaScriptRenderer();
         $this->getLanguageService()->includeLLFile('EXT:core/Resources/Private/Language/locallang_misc.xlf');
-        $this->backendModuleRepository = GeneralUtility::makeInstance(BackendModuleRepository::class);
-        $this->iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        $this->typo3Version = GeneralUtility::makeInstance(Typo3Version::class);
-        $this->pageRenderer = GeneralUtility::makeInstance(PageRenderer::class);
-        $this->moduleLoader = GeneralUtility::makeInstance(ModuleLoader::class);
+        $this->backendModuleRepository = $backendModuleRepository;
+        $this->uriBuilder = $uriBuilder;
+        $this->typo3Version = $typo3Version;
+        $this->pageRenderer = $pageRenderer;
+        $this->moduleLoader = $moduleLoader;
         $this->moduleLoader->observeWorkspaces = true;
         $this->moduleLoader->load($GLOBALS['TBE_MODULES']);
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
 
         // Add default BE javascript
-        $this->pageRenderer->addJsFile('EXT:backend/Resources/Public/JavaScript/md5.js');
         $this->pageRenderer->addJsFile('EXT:backend/Resources/Public/JavaScript/backend.js');
-        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/LoginRefresh', 'function(LoginRefresh) {
-			LoginRefresh.setIntervalTime(' . MathUtility::forceIntegerInRange((int)$GLOBALS['TYPO3_CONF_VARS']['BE']['sessionTimeout'] - 60, 60) . ');
-			LoginRefresh.setLoginFramesetUrl(' . GeneralUtility::quoteJSvalue((string)$this->uriBuilder->buildUriFromRoute('login_frameset')) . ');
-			LoginRefresh.setLogoutUrl(' . GeneralUtility::quoteJSvalue((string)$this->uriBuilder->buildUriFromRoute('logout')) . ');
-			LoginRefresh.initialize();
-		}');
-
-        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/BroadcastService', 'function(service) { service.listen(); }');
+        $javaScriptRenderer->addJavaScriptModuleInstruction(
+            JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/LoginRefresh')
+                ->invoke('initialize', [
+                    'intervalTime' => MathUtility::forceIntegerInRange((int)$GLOBALS['TYPO3_CONF_VARS']['BE']['sessionTimeout'] - 60, 60),
+                    'loginFramesetUrl' => (string)$this->uriBuilder->buildUriFromRoute('login_frameset'),
+                    'logoutUrl' => (string)$this->uriBuilder->buildUriFromRoute('logout'),
+                ])
+        );
+        $javaScriptRenderer->addJavaScriptModuleInstruction(
+            JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/BroadcastService')->invoke('listen')
+        );
+        // load the storage API and fill the UC into the PersistentStorage, so no additional AJAX call is needed
+        $javaScriptRenderer->addJavaScriptModuleInstruction(
+            JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/Storage/Persistent')
+                ->invoke('load', $this->getBackendUser()->uc)
+        );
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Module/Router');
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ModuleMenu');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Storage/ModuleStateStorage');
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Toolbar');
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Notification');
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Modal');
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/InfoWindow');
-        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ContextMenu');
-
-        // load the storage API and fill the UC into the PersistentStorage, so no additional AJAX call is needed
-        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Storage/Persistent', 'function(PersistentStorage) {
-            PersistentStorage.load(' . json_encode($this->getBackendUser()->uc) . ');
-        }');
-
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Viewport/ResizableNavigation');
         $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/DebugConsole');
 
         $this->pageRenderer->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/locallang_core.xlf');
@@ -145,14 +129,14 @@ class BackendController
         $this->pageRenderer->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/debugger.xlf');
         $this->pageRenderer->addInlineLanguageLabelFile('EXT:core/Resources/Private/Language/wizard.xlf');
 
-        $this->pageRenderer->addInlineSetting('ContextHelp', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('help_cshmanual'));
+        $this->pageRenderer->addInlineSetting('ContextHelp', 'popupUrl', (string)$this->uriBuilder->buildUriFromRoute('help_cshmanual_popup'));
         $this->pageRenderer->addInlineSetting('ShowItem', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('show_item'));
         $this->pageRenderer->addInlineSetting('RecordHistory', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('record_history'));
         $this->pageRenderer->addInlineSetting('NewRecord', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('db_new'));
         $this->pageRenderer->addInlineSetting('FormEngine', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('record_edit'));
         $this->pageRenderer->addInlineSetting('RecordCommit', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('tce_db'));
         $this->pageRenderer->addInlineSetting('FileCommit', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('tce_file'));
-        $this->pageRenderer->addInlineSetting('WebLayout', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('web_layout'));
+        $this->pageRenderer->addInlineSetting('Clipboard', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('clipboard_process'));
 
         $this->initializeToolbarItems();
         $this->executeHook('constructPostProcess');
@@ -204,15 +188,21 @@ class BackendController
     {
         $this->executeHook('renderPreProcess');
 
+        $moduleMenuCollapsed = $this->getCollapseStateOfMenu();
+        $hasModules = count($this->moduleStorage) > 0;
+        $bodyTag = '<body class="scaffold t3js-scaffold' . (!$moduleMenuCollapsed && $hasModules ? ' scaffold-modulemenu-expanded' : '') . '">';
+
         // Prepare the scaffolding, at this point extension may still add javascript and css
-        $moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
+        $moduleTemplate = $this->moduleTemplateFactory->create($request);
         $view = $moduleTemplate->getView();
         $view->setPartialRootPaths([GeneralUtility::getFileAbsFileName('EXT:backend/Resources/Private/Partials')]);
         $view->setTemplatePathAndFilename(GeneralUtility::getFileAbsFileName($this->templatePath . 'Backend/Main.html'));
-        $view->assign('moduleMenuCollapsed', $this->getCollapseStateOfMenu());
+        $moduleTemplate->setBodyTag($bodyTag);
         $view->assign('moduleMenu', $this->generateModuleMenu());
         $view->assign('topbar', $this->renderTopbar());
-        $view->assign('hasModules', count($this->moduleStorage) > 0);
+        $view->assign('hasModules', $hasModules);
+        $view->assign('startupModule', $this->getStartupModule($request));
+        $view->assign('stateTracker', (string)$this->uriBuilder->buildUriFromRoute('state-tracker'));
 
         if (!empty($this->css)) {
             $this->pageRenderer->addCssInlineBlock('BackendInlineCSS', $this->css);
@@ -223,6 +213,8 @@ class BackendController
         $typo3Version = 'TYPO3 CMS ' . $this->typo3Version->getVersion();
         $title = $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'] ? $GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'] . ' [' . $typo3Version . ']' : $typo3Version;
         $moduleTemplate->setTitle($title);
+        $view->assign('sitename', $title);
+        $view->assign('sitenameFirstInBackendTitle', ($this->getBackendUser()->uc['backendTitleFormat'] ?? '') === 'sitenameFirst');
 
         // Renders the backend scaffolding
         $content = $moduleTemplate->renderContent();
@@ -256,18 +248,17 @@ class BackendController
         } else {
             // set width/height for custom logo
             $imageInfo = GeneralUtility::makeInstance(ImageInfo::class, $logoPath);
-            $logoWidth = $imageInfo->getWidth() ?? '22';
-            $logoHeight = $imageInfo->getHeight() ?? '22';
+            $logoWidth = $imageInfo->getWidth() ?: 22;
+            $logoHeight = $imageInfo->getHeight() ?: 22;
 
             // High-resolution?
-            if (strpos($logoPath, '@2x.') !== false) {
+            if (str_contains($logoPath, '@2x.')) {
                 $logoWidth /= 2;
                 $logoHeight /= 2;
             }
         }
 
         $view->assign('hasModules', count($this->moduleStorage) > 0);
-        $view->assign('modulesHaveNavigationComponent', $this->backendModuleRepository->modulesHaveNavigationComponent());
         $view->assign('logoUrl', PathUtility::getAbsoluteWebPath($logoPath));
         $view->assign('logoWidth', $logoWidth);
         $view->assign('logoHeight', $logoHeight);
@@ -325,7 +316,7 @@ class BackendController
                 $toolbar[] = '<li ' . GeneralUtility::implodeAttributes($liAttributes, true) . '>';
 
                 if ($hasDropDown) {
-                    $toolbar[] = '<a href="#" class="toolbar-item-link dropdown-toggle" data-toggle="dropdown">';
+                    $toolbar[] = '<a href="#" class="toolbar-item-link dropdown-toggle" data-bs-toggle="dropdown" data-bs-offset="0,-2">';
                     $toolbar[] = $toolbarItem->getItem();
                     $toolbar[] = '</a>';
                     $toolbar[] = '<div class="dropdown-menu" role="menu">';
@@ -349,148 +340,78 @@ class BackendController
     {
         $beUser = $this->getBackendUser();
         // Needed for FormEngine manipulation (date picker)
-        $dateFormat = ($GLOBALS['TYPO3_CONF_VARS']['SYS']['USdateFormat'] ? ['MM-DD-YYYY', 'HH:mm MM-DD-YYYY'] : ['DD-MM-YYYY', 'HH:mm DD-MM-YYYY']);
+        $dateFormat = ($GLOBALS['TYPO3_CONF_VARS']['SYS']['USdateFormat'] ? ['MM-DD-Y', 'HH:mm MM-DD-Y'] : ['DD-MM-Y', 'HH:mm DD-MM-Y']);
         $this->pageRenderer->addInlineSetting('DateTimePicker', 'DateFormat', $dateFormat);
 
-        // If another page module was specified, replace the default Page module with the new one
-        $newPageModule = trim($beUser->getTSConfig()['options.']['overridePageModule'] ?? '');
-        $pageModule = BackendUtility::isModuleSetInTBE_MODULES($newPageModule) ? $newPageModule : 'web_layout';
-        $pageModuleUrl = '';
-        if (!$beUser->check('modules', $pageModule)) {
-            $pageModule = '';
-        } else {
-            $pageModuleUrl = (string)$this->uriBuilder->buildUriFromRoute($pageModule);
-        }
         $t3Configuration = [
             'username' => htmlspecialchars($beUser->user['username']),
-            'pageModule' => $pageModule,
-            'pageModuleUrl' => $pageModuleUrl,
-            'inWorkspace' => $beUser->workspace !== 0,
-            'showRefreshLoginPopup' => (bool)($GLOBALS['TYPO3_CONF_VARS']['BE']['showRefreshLoginPopup'] ?? false)
+            'showRefreshLoginPopup' => (bool)($GLOBALS['TYPO3_CONF_VARS']['BE']['showRefreshLoginPopup'] ?? false),
         ];
-
-        $this->pageRenderer->addJsInlineCode(
-            'BackendConfiguration',
-            '
-        TYPO3.configuration = ' . json_encode($t3Configuration) . ';
-        /**
-         * Frameset Module object
-         *
-         * Used in main modules with a frameset for submodules to keep the ID between modules
-         * Typically that is set by something like this in a Web>* sub module:
-         *		if (top.fsMod) top.fsMod.recentIds["web"] = "\'.(int)$this->id.\'";
-         * 		if (top.fsMod) top.fsMod.recentIds["file"] = "...(file reference/string)...";
-         */
-        var fsMod = {
-            recentIds: [],					// used by frameset modules to track the most recent used id for list frame.
-            navFrameHighlightedID: [],		// used by navigation frames to track which row id was highlighted last time
-            currentBank: "0"
-        };
-
-        top.goToModule = function(modName, cMR_flag, addGetVars) {
-            TYPO3.ModuleMenu.App.showModule(modName, addGetVars);
-        }
-        ' . $this->setStartupModule($request)
-          . $this->handlePageEditing($request),
-            false
+        $this->pageRenderer->getJavaScriptRenderer()->addGlobalAssignment(
+            ['TYPO3' => ['configuration' => $t3Configuration]]
         );
     }
 
     /**
-     * Checking if the "&edit" variable was sent so we can open it for editing the page.
-     */
-    protected function handlePageEditing(ServerRequestInterface $request): string
-    {
-        $beUser = $this->getBackendUser();
-        $userTsConfig = $this->getBackendUser()->getTSConfig();
-        // EDIT page
-        $editId = preg_replace('/[^[:alnum:]_]/', '', $request->getQueryParams()['edit'] ?? '') ?? '';
-        if ($editId) {
-            // Looking up the page to edit, checking permissions:
-            $where = ' AND (' . $beUser->getPagePermsClause(Permission::PAGE_EDIT) . ' OR ' . $beUser->getPagePermsClause(Permission::CONTENT_EDIT) . ')';
-            $editRecord = null;
-            if (MathUtility::canBeInterpretedAsInteger($editId)) {
-                $editRecord = BackendUtility::getRecordWSOL('pages', (int)$editId, '*', $where);
-            }
-            // If the page was accessible, then let the user edit it.
-            if (is_array($editRecord) && $beUser->isInWebMount($editRecord)) {
-                // Checking page edit parameter:
-                if (!($userTsConfig['options.']['bookmark_onEditId_dontSetPageTree'] ?? false)) {
-                    $bookmarkKeepExpanded = (bool)($userTsConfig['options.']['bookmark_onEditId_keepExistingExpanded'] ?? false);
-                    // Expanding page tree:
-                    BackendUtility::openPageTree((int)$editRecord['pid'], !$bookmarkKeepExpanded);
-                }
-                // Setting JS code to open editing:
-                return '
-		// Load page to edit:
-	window.setTimeout("top.loadEditId(' . (int)$editRecord['uid'] . ');", 500);
-			';
-            }
-            return '
-            // Warning about page editing:
-            require(["TYPO3/CMS/Backend/Modal", "TYPO3/CMS/Backend/Severity"], function(Modal, Severity) {
-                Modal.show("", ' . GeneralUtility::quoteJSvalue(sprintf($this->getLanguageService()->getLL('noEditPage'), (string)$editId)) . ', Severity.notice, [{
-                    text: ' . GeneralUtility::quoteJSvalue($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:close')) . ',
-                    active: true,
-                    btnClass: "btn-info",
-                    name: "cancel",
-                    trigger: function () {
-                        Modal.currentModal.trigger("modal-dismiss");
-                    }
-                }])
-            });';
-        }
-        return '';
-    }
-
-    /**
-     * Sets the startup module from either GETvars module and modParams or user configuration.
+     * Sets the startup module from either "redirect" GET parameters or user configuration.
      *
      * @param ServerRequestInterface $request
-     * @return string the JavaScript code for the startup module
+     * @return array
      */
-    protected function setStartupModule(ServerRequestInterface $request)
+    protected function getStartupModule(ServerRequestInterface $request): array
     {
-        $startModule = preg_replace('/[^[:alnum:]_]/', '', $request->getQueryParams()['module'] ?? '');
-        $startModuleParameters = '';
-        if (!$startModule) {
-            $beUser = $this->getBackendUser();
-            // start module on first login, will be removed once used the first time
-            if (isset($beUser->uc['startModuleOnFirstLogin'])) {
-                $startModule = $beUser->uc['startModuleOnFirstLogin'];
-                unset($beUser->uc['startModuleOnFirstLogin']);
-                $beUser->writeUC();
-            } elseif ($this->moduleLoader->checkMod($beUser->uc['startModule']) !== 'notFound') {
-                $startModule = $beUser->uc['startModule'];
-            } else {
-                $startModule = $this->determineFirstAvailableBackendModule();
+        $startModule = null;
+        $moduleParameters = [];
+        try {
+            $redirect = RouteRedirect::createFromRequest($request);
+            if ($request->getMethod() === 'GET' && $redirect !== null) {
+                // Only redirect to existing non-ajax routes with no restriction to a specific method
+                $redirect->resolve(GeneralUtility::makeInstance(Router::class));
+                $startModule = $redirect->getName();
+                $moduleParameters = $redirect->getParameters();
             }
+        } finally {
+            // No valid redirect, check for the start module
+            if (!$startModule) {
+                $beUser = $this->getBackendUser();
+                // start module on first login, will be removed once used the first time
+                if (isset($beUser->uc['startModuleOnFirstLogin'])) {
+                    $startModule = $beUser->uc['startModuleOnFirstLogin'];
+                    unset($beUser->uc['startModuleOnFirstLogin']);
+                    $beUser->writeUC();
+                } elseif (is_array($this->moduleLoader->checkMod($beUser->uc['startModule'] ?? ''))) {
+                    $startModule = $beUser->uc['startModule'];
+                } else {
+                    $startModule = $this->determineFirstAvailableBackendModule();
+                }
 
-            // check if the start module has additional parameters, so a redirect to a specific
-            // action is possible
-            if (strpos($startModule, '->') !== false) {
-                [$startModule, $startModuleParameters] = explode('->', $startModule, 2);
+                // check if the start module has additional parameters, so a redirect to a specific
+                // action is possible
+                if (str_contains($startModule, '->')) {
+                    [$startModule, $startModuleParameters] = explode('->', $startModule, 2);
+                    // if no GET parameters are set, check if there are parameters given from the UC
+                    if (!$moduleParameters && $startModuleParameters) {
+                        $moduleParameters = $startModuleParameters;
+                    }
+                }
             }
         }
-
-        $moduleParameters = $request->getQueryParams()['modParams'] ?? '';
-        // if no GET parameters are set, check if there are parameters given from the UC
-        if (!$moduleParameters && $startModuleParameters) {
-            $moduleParameters = $startModuleParameters;
-        }
-
         if ($startModule) {
-            return '
-					// start in module:
-				top.startInModule = [' . GeneralUtility::quoteJSvalue($startModule) . ', ' . GeneralUtility::quoteJSvalue($moduleParameters) . '];
-			';
+            if (is_array($moduleParameters)) {
+                $parameters = $moduleParameters;
+            } else {
+                $parameters = [];
+                parse_str($moduleParameters, $parameters);
+            }
+            $deepLink = $this->uriBuilder->buildUriFromRoute($startModule, $parameters);
+            return [$startModule, (string)$deepLink];
         }
-        return '';
+        return [null, null];
     }
 
     protected function determineFirstAvailableBackendModule(): string
     {
-        foreach ($this->moduleLoader->modules as $mainMod => $modData) {
+        foreach ($this->moduleLoader->getModules() as $modData) {
             $hasSubmodules = !empty($modData['sub']) && is_array($modData['sub']);
             $isStandalone = $modData['standalone'] ?? false;
             if ($isStandalone) {

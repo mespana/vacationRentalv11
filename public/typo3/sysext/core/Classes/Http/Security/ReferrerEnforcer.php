@@ -55,7 +55,7 @@ class ReferrerEnforcer
         $this->requestDir = $this->resolveRequestDir($request);
     }
 
-    public function handle(array $options = null): ?ResponseInterface
+    public function handle(?array $options = null): ?ResponseInterface
     {
         $referrerType = $this->resolveReferrerType();
         // valid referrer, no more actions required
@@ -73,9 +73,11 @@ class ReferrerEnforcer
                 || ($referrerType & self::TYPE_REFERRER_SAME_SITE && in_array('refresh-same-site', $flags, true))
             )
         ) {
+            $refreshParameter = 'referrer-refresh=' . (time() + $expiration);
             $refreshUri = $this->request->getUri();
+            $query = $refreshUri->getQuery();
             $refreshUri = $refreshUri->withQuery(
-                $refreshUri->getQuery() . '&referrer-refresh=' . (time() + $expiration)
+                $query !== '' ? $query . '&' . $refreshParameter : $refreshParameter
             );
             $scriptUri = $this->resolveAbsoluteWebPath(
                 'EXT:core/Resources/Public/JavaScript/ReferrerRefresh.js'
@@ -109,9 +111,7 @@ class ReferrerEnforcer
 
     protected function resolveAbsoluteWebPath(string $target): string
     {
-        return PathUtility::getAbsoluteWebPath(
-            GeneralUtility::getFileAbsFileName($target)
-        );
+        return PathUtility::getPublicResourceWebPath($target);
     }
 
     protected function resolveReferrerType(): int

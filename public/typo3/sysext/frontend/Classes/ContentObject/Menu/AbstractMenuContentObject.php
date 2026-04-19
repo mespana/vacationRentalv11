@@ -15,22 +15,24 @@
 
 namespace TYPO3\CMS\Frontend\ContentObject\Menu;
 
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Log\LogLevel;
 use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\LanguageAspect;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
-use TYPO3\CMS\Core\Database\RelationHandler;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
-use TYPO3\CMS\Core\Exception\SiteNotFoundException;
-use TYPO3\CMS\Core\Site\Entity\NullSite;
-use TYPO3\CMS\Core\Site\Entity\SiteInterface;
-use TYPO3\CMS\Core\Site\SiteFinder;
+use TYPO3\CMS\Core\Page\DefaultJavaScriptAssetTrait;
+use TYPO3\CMS\Core\Site\Entity\Site;
 use TYPO3\CMS\Core\TimeTracker\TimeTracker;
+use TYPO3\CMS\Core\Type\Bitmask\PageTranslationVisibility;
 use TYPO3\CMS\Core\TypoScript\TemplateService;
 use TYPO3\CMS\Core\TypoScript\TypoScriptService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
+use TYPO3\CMS\Frontend\ContentObject\Exception\ContentRenderingException;
 use TYPO3\CMS\Frontend\ContentObject\Menu\Exception\NoSuchMenuTypeException;
 use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
 use TYPO3\CMS\Frontend\Typolink\PageLinkBuilder;
@@ -44,6 +46,8 @@ use TYPO3\CMS\Frontend\Typolink\PageLinkBuilder;
  */
 abstract class AbstractMenuContentObject
 {
+    use DefaultJavaScriptAssetTrait;
+
     /**
      * tells you which menu number this is. This is important when getting data from the setup
      *
@@ -173,12 +177,14 @@ abstract class AbstractMenuContentObject
      */
     protected $WMcObj;
 
+    protected ?ServerRequestInterface $request = null;
+
     /**
      * Can be set to contain menu item arrays for sub-levels.
      *
-     * @var string
+     * @var array
      */
-    protected $alternativeMenuTempArray = '';
+    protected $alternativeMenuTempArray = [];
 
     /**
      * Array key of the parentMenuItem in the parentMenuArr, if this menu is a subMenu.
@@ -205,7 +211,7 @@ abstract class AbstractMenuContentObject
         'USR',
         'SPC',
         'USERDEF1',
-        'USERDEF2'
+        'USERDEF2',
     ];
 
     /**
@@ -217,46 +223,36 @@ abstract class AbstractMenuContentObject
      * @param array $conf The TypoScript configuration for the HMENU cObject
      * @param int $menuNumber Menu number; 1,2,3. Should probably be 1
      * @param string $objSuffix Submenu Object suffix. This offers submenus a way to use alternative configuration for specific positions in the menu; By default "1 = TMENU" would use "1." for the TMENU configuration, but if this string is set to eg. "a" then "1a." would be used for configuration instead (while "1 = " is still used for the overall object definition of "TMENU")
+     * @param ServerRequestInterface|null $request
      * @return bool Returns TRUE on success
      * @see \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer::HMENU()
      */
-    public function start($tmpl, $sys_page, $id, $conf, $menuNumber, $objSuffix = '')
+    public function start($tmpl, $sys_page, $id, $conf, $menuNumber, $objSuffix = '', ?ServerRequestInterface $request = null)
     {
         $tsfe = $this->getTypoScriptFrontendController();
         $this->conf = $conf;
         $this->menuNumber = $menuNumber;
         $this->mconf = $conf[$this->menuNumber . $objSuffix . '.'];
+        $this->request = $request;
         $this->WMcObj = GeneralUtility::makeInstance(ContentObjectRenderer::class);
         // Sets the internal vars. $tmpl MUST be the template-object. $sys_page MUST be the PageRepository object
         if ($this->conf[$this->menuNumber . $objSuffix] && is_object($tmpl) && is_object($sys_page)) {
             $this->tmpl = $tmpl;
             $this->sys_page = $sys_page;
             // alwaysActivePIDlist initialized:
-            if (trim($this->conf['alwaysActivePIDlist']) || isset($this->conf['alwaysActivePIDlist.'])) {
-                if (isset($this->conf['alwaysActivePIDlist.'])) {
-                    $this->conf['alwaysActivePIDlist'] = $this->parent_cObj->stdWrap(
-                        $this->conf['alwaysActivePIDlist'],
-                        $this->conf['alwaysActivePIDlist.']
-                    );
-                }
+            $this->conf['alwaysActivePIDlist'] = (string)$this->parent_cObj->stdWrapValue('alwaysActivePIDlist', $this->conf ?? []);
+            if (trim($this->conf['alwaysActivePIDlist'])) {
                 $this->alwaysActivePIDlist = GeneralUtility::intExplode(',', $this->conf['alwaysActivePIDlist']);
             }
             // includeNotInMenu initialized:
-            $includeNotInMenu = $this->conf['includeNotInMenu'];
-            $includeNotInMenuConf = $this->conf['includeNotInMenu.'] ?? null;
-            $this->conf['includeNotInMenu'] = is_array($includeNotInMenuConf)
-                ? $this->parent_cObj->stdWrap($includeNotInMenu, $includeNotInMenuConf)
-                : $includeNotInMenu;
+            $this->conf['includeNotInMenu'] = $this->parent_cObj->stdWrapValue('includeNotInMenu', $this->conf, false);
             // exclude doktypes that should not be shown in menu (e.g. backend user section)
             if ($this->conf['excludeDoktypes'] ?? false) {
-                $this->excludedDoktypes = GeneralUtility::intExplode(',', $this->conf['excludeDoktypes']);
+                $this->excludedDoktypes = GeneralUtility::intExplode(',', (string)($this->conf['excludeDoktypes']));
             }
             // EntryLevel
             $this->entryLevel = $this->parent_cObj->getKey(
-                isset($conf['entryLevel.']) ? $this->parent_cObj->stdWrap(
-                    $conf['entryLevel'],
-                    $conf['entryLevel.']
-                ) : $conf['entryLevel'],
+                $this->parent_cObj->stdWrapValue('entryLevel', $this->conf ?? []),
                 $this->tmpl->rootLine
             );
             // Set parent page: If $id not stated with start() then the base-id will be found from rootLine[$this->entryLevel]
@@ -265,7 +261,8 @@ abstract class AbstractMenuContentObject
                 $this->id = (int)$id;
             } else {
                 // This is a BRAND NEW menu, first level. So we take ID from rootline and also find MP_array (mount points)
-                $this->id = (int)$this->tmpl->rootLine[$this->entryLevel]['uid'];
+                $this->id = (int)($this->tmpl->rootLine[$this->entryLevel]['uid'] ?? 0);
+
                 // Traverse rootline to build MP_array of pages BEFORE the entryLevel
                 // (MP var for ->id is picked up in the next part of the code...)
                 foreach ($this->tmpl->rootLine as $entryLevel => $levelRec) {
@@ -273,12 +270,14 @@ abstract class AbstractMenuContentObject
                     if (($levelRec['_MP_PARAM'] ?? false) && ($levelRec['_MOUNT_OL'] ?? false)) {
                         $this->MP_array[] = $levelRec['_MP_PARAM'];
                     }
+
                     // Break when entry level is reached:
                     if ($entryLevel >= $this->entryLevel) {
                         break;
                     }
+
                     // For normal mount points, set the variable for next level.
-                    if ($levelRec['_MP_PARAM'] && !$levelRec['_MOUNT_OL']) {
+                    if (!empty($levelRec['_MP_PARAM']) && empty($levelRec['_MOUNT_OL'])) {
                         $this->MP_array[] = $levelRec['_MP_PARAM'];
                     }
                 }
@@ -320,13 +319,10 @@ abstract class AbstractMenuContentObject
             // Set $directoryLevel so the following evaluation of the nextActive will not return
             // an invalid value if .special=directory was set
             $directoryLevel = 0;
-            if ($this->conf['special'] === 'directory') {
-                $value = isset($this->conf['special.']['value.']) ? $this->parent_cObj->stdWrap(
-                    $this->conf['special.']['value'],
-                    $this->conf['special.']['value.']
-                ) : $this->conf['special.']['value'];
+            if (($this->conf['special'] ?? '') === 'directory') {
+                $value = $this->parent_cObj->stdWrapValue('value', $this->conf['special.'] ?? [], null);
                 if ($value === '') {
-                    $value = $tsfe->page['uid'];
+                    $value = (string)$tsfe->id;
                 }
                 $directoryLevel = (int)$tsfe->tmpl->getRootlineLevel($value);
             }
@@ -336,7 +332,7 @@ abstract class AbstractMenuContentObject
             $currentLevel = $startLevel + $this->menuNumber;
             if (is_array($this->tmpl->rootLine[$currentLevel] ?? null)) {
                 $nextMParray = $this->MP_array;
-                if (empty($nextMParray) && !$this->tmpl->rootLine[$currentLevel]['_MOUNT_OL'] && $currentLevel > 0) {
+                if (empty($nextMParray) && !($this->tmpl->rootLine[$currentLevel]['_MOUNT_OL'] ?? false) && $currentLevel > 0) {
                     // Make sure to slide-down any mount point information (_MP_PARAM) to children records in the rootline
                     // otherwise automatic expansion will not work
                     $parentRecord = $this->tmpl->rootLine[$currentLevel - 1];
@@ -345,7 +341,7 @@ abstract class AbstractMenuContentObject
                     }
                 }
                 // In overlay mode, add next level MPvars as well:
-                if ($this->tmpl->rootLine[$currentLevel]['_MOUNT_OL']) {
+                if ($this->tmpl->rootLine[$currentLevel]['_MOUNT_OL'] ?? false) {
                     $nextMParray[] = $this->tmpl->rootLine[$currentLevel]['_MP_PARAM'];
                 }
                 $this->nextActive = $this->tmpl->rootLine[$currentLevel]['uid'] .
@@ -359,7 +355,7 @@ abstract class AbstractMenuContentObject
             }
             return true;
         }
-        $this->getTimeTracker()->setTSlogMessage('ERROR in menu', 3);
+        $this->getTimeTracker()->setTSlogMessage('ERROR in menu', LogLevel::ERROR);
         return false;
     }
 
@@ -375,6 +371,7 @@ abstract class AbstractMenuContentObject
             return;
         }
 
+        $frontendController = $this->getTypoScriptFrontendController();
         // Initializing showAccessRestrictedPages
         $SAVED_where_groupAccess = '';
         if ($this->mconf['showAccessRestrictedPages'] ?? false) {
@@ -402,7 +399,7 @@ abstract class AbstractMenuContentObject
         // Fill in the menuArr with elements that should go into the menu:
         $this->menuArr = [];
         foreach ($menuItems as $data) {
-            $isSpacerPage = (int)$data['doktype'] === PageRepository::DOKTYPE_SPACER || $data['ITEM_STATE'] === 'SPC';
+            $isSpacerPage = (int)($data['doktype'] ?? 0) === PageRepository::DOKTYPE_SPACER || ($data['ITEM_STATE'] ?? '') === 'SPC';
             // if item is a spacer, $spacer is set
             if ($this->filterMenuPages($data, $banUidArray, $isSpacerPage)) {
                 $c_b++;
@@ -422,7 +419,7 @@ abstract class AbstractMenuContentObject
             while ($c < $minItems) {
                 $this->menuArr[$c] = [
                     'title' => '...',
-                    'uid' => $this->getTypoScriptFrontendController()->id
+                    'uid' => $frontendController->id,
                 ];
                 $c++;
             }
@@ -432,7 +429,7 @@ abstract class AbstractMenuContentObject
             $this->menuArr = $this->userProcess('itemArrayProcFunc', $this->menuArr);
         }
         // Setting number of menu items
-        $this->getTypoScriptFrontendController()->register['count_menuItems'] = count($this->menuArr);
+        $frontendController->register['count_menuItems'] = count($this->menuArr);
         $this->hash = md5(
             json_encode($this->menuArr) .
             json_encode($this->mconf) .
@@ -443,7 +440,7 @@ abstract class AbstractMenuContentObject
         if ($this->conf['cache_period'] ?? false) {
             $cacheTimeout = $this->conf['cache_period'];
         } else {
-            $cacheTimeout = $this->getTypoScriptFrontendController()->get_cache_timeout();
+            $cacheTimeout = $frontendController->get_cache_timeout();
         }
         $cache = $this->getCache();
         $cachedData = $cache->get($this->hash);
@@ -465,9 +462,7 @@ abstract class AbstractMenuContentObject
      *
      * Subclasses should overwrite this method.
      */
-    public function generate()
-    {
-    }
+    public function generate() {}
 
     /**
      * @return string The HTML for the menu
@@ -506,17 +501,12 @@ abstract class AbstractMenuContentObject
         $alternativeSortingField = trim($this->mconf['alternativeSortingField'] ?? '') ?: 'sorting';
 
         // Additional where clause, usually starts with AND (as usual with all additionalWhere functionality in TS)
-        $additionalWhere = $this->mconf['additionalWhere'] ?? '';
-        if (isset($this->mconf['additionalWhere.'])) {
-            $additionalWhere = $this->parent_cObj->stdWrap($additionalWhere, $this->mconf['additionalWhere.']);
-        }
+        $additionalWhere = $this->parent_cObj->stdWrapValue('additionalWhere', $this->mconf ?? []);
         $additionalWhere .= $this->getDoktypeExcludeWhere();
 
         // ... only for the FIRST level of a HMENU
-        if ($this->menuNumber == 1 && $this->conf['special']) {
-            $value = isset($this->conf['special.']['value.'])
-                ? $this->parent_cObj->stdWrap($this->conf['special.']['value'], $this->conf['special.']['value.'])
-                : $this->conf['special.']['value'];
+        if ($this->menuNumber == 1 && ($this->conf['special'] ?? false)) {
+            $value = (string)$this->parent_cObj->stdWrapValue('value', $this->conf['special.'] ?? [], null);
             switch ($this->conf['special']) {
                 case 'userfunction':
                     $menuItems = $this->prepareMenuItemsForUserSpecificMenu($value, $alternativeSortingField);
@@ -533,17 +523,16 @@ abstract class AbstractMenuContentObject
                 case 'updated':
                     $menuItems = $this->prepareMenuItemsForUpdatedMenu(
                         $value,
-                        $this->mconf['alternativeSortingField'] ?: false
+                        $this->mconf['alternativeSortingField'] ?? ''
                     );
                     break;
                 case 'keywords':
                     $menuItems = $this->prepareMenuItemsForKeywordsMenu(
                         $value,
-                        $this->mconf['alternativeSortingField'] ?: false
+                        $this->mconf['alternativeSortingField'] ?? ''
                     );
                     break;
                 case 'categories':
-                    /** @var CategoryMenuUtility $categoryMenuUtility */
                     $categoryMenuUtility = GeneralUtility::makeInstance(CategoryMenuUtility::class);
                     $menuItems = $categoryMenuUtility->collectPages($value, $this->conf['special.'], $this);
                     break;
@@ -561,10 +550,10 @@ abstract class AbstractMenuContentObject
                 }
                 $menuItems = $sectionIndexes;
             }
-        } elseif (is_array($this->alternativeMenuTempArray)) {
+        } elseif ($this->alternativeMenuTempArray !== []) {
             // Setting $menuItems array if not level 1.
             $menuItems = $this->alternativeMenuTempArray;
-        } elseif ($this->mconf['sectionIndex']) {
+        } elseif ($this->mconf['sectionIndex'] ?? false) {
             $menuItems = $this->sectionIndex($alternativeSortingField);
         } else {
             // Default: Gets a hierarchical menu based on subpages of $this->id
@@ -601,7 +590,7 @@ abstract class AbstractMenuContentObject
         $menuItems = [];
         // Getting current page record NOT overlaid by any translation:
         $tsfe = $this->getTypoScriptFrontendController();
-        $currentPageWithNoOverlay = $this->sys_page->getRawRecord('pages', $tsfe->page['uid']);
+        $currentPageWithNoOverlay = $this->sys_page->getRawRecord('pages', $tsfe->id);
 
         if ($specialValue === 'auto') {
             $site = $this->getCurrentSite();
@@ -618,13 +607,19 @@ abstract class AbstractMenuContentObject
         foreach ($languageItems as $sUid) {
             // Find overlay record:
             if ($sUid) {
-                $lRecs = $this->sys_page->getPageOverlay($tsfe->page['uid'], $sUid);
+                $lRecs = $this->sys_page->getPageOverlay($currentPageWithNoOverlay, $sUid);
+                // getPageOverlay() might return the original record again, if so this is emptied
+                // this should be fixed in PageRepository in the future.
+                if (!empty($lRecs) && !isset($lRecs['_PAGES_OVERLAY'])) {
+                    $lRecs = [];
+                }
             } else {
                 $lRecs = [];
             }
             // Checking if the "disabled" state should be set.
-            if (GeneralUtility::hideIfNotTranslated($tsfe->page['l18n_cfg']) && $sUid &&
-                empty($lRecs) || GeneralUtility::hideIfDefaultLanguage($tsfe->page['l18n_cfg']) &&
+            $pageTranslationVisibility = new PageTranslationVisibility((int)($currentPageWithNoOverlay['l18n_cfg'] ?? 0));
+            if ($pageTranslationVisibility->shouldHideTranslationIfNoTranslatedRecordExists() && $sUid &&
+                empty($lRecs) || $pageTranslationVisibility->shouldBeHiddenInDefaultLanguage() &&
                 (!$sUid || empty($lRecs)) ||
                 !($this->conf['special.']['normalWhenNoLanguage'] ?? false) && $sUid && empty($lRecs)
             ) {
@@ -632,22 +627,14 @@ abstract class AbstractMenuContentObject
             } else {
                 $iState = $currentLanguageId === $sUid ? 'ACT' : 'NO';
             }
-            $getVars = '';
-            if ($this->conf['addQueryString']) {
-                $getVars = $this->parent_cObj->getQueryArguments(
-                    $this->conf['addQueryString.'],
-                    [],
-                    true
-                );
-            }
             // Adding menu item:
             $menuItems[] = array_merge(
                 array_merge($currentPageWithNoOverlay, $lRecs),
                 [
                     '_PAGES_OVERLAY_REQUESTEDLANGUAGE' => $sUid,
                     'ITEM_STATE' => $iState,
-                    '_ADD_GETVARS' => $getVars,
-                    '_SAFE' => true
+                    '_ADD_GETVARS' => $this->conf['addQueryString'] ?? false,
+                    '_SAFE' => true,
                 ]
             );
         }
@@ -666,9 +653,9 @@ abstract class AbstractMenuContentObject
         $tsfe = $this->getTypoScriptFrontendController();
         $menuItems = [];
         if ($specialValue == '') {
-            $specialValue = $tsfe->page['uid'];
+            $specialValue = $tsfe->id;
         }
-        $items = GeneralUtility::intExplode(',', $specialValue);
+        $items = GeneralUtility::intExplode(',', (string)$specialValue);
         $pageLinkBuilder = GeneralUtility::makeInstance(PageLinkBuilder::class, $this->parent_cObj);
         foreach ($items as $id) {
             $MP = $pageLinkBuilder->getMountPointParameterFromRootPointMaps($id);
@@ -684,43 +671,13 @@ abstract class AbstractMenuContentObject
                 }
                 $id = $mount_info['mount_pid'];
             }
-            // Get sub-pages:
-            $statement = $this->parent_cObj->exec_getQuery('pages', ['pidInList' => $id, 'orderBy' => $sortingField]);
-            while ($row = $statement->fetch()) {
-                // When the site language configuration is in "free" mode, then the page without overlay is fetched
-                // (which is kind-of strange for pages, but this is what exec_getQuery() is doing)
-                // this means, that $row is a translated page, but hasn't been overlaid. For this reason, we fetch
-                // the default translation page again, (which does a ->getPageOverlay() again - doing this on a
-                // translated page would result in no record at all)
-                if ($row['l10n_parent'] > 0 && !isset($row['_PAGES_OVERLAY'])) {
-                    $row = $this->sys_page->getPage($row['l10n_parent'], true);
+            $subPages = $this->sys_page->getMenu($id, '*', $sortingField);
+            foreach ($subPages as $row) {
+                // Add external MP params
+                if ($MP) {
+                    $row['_MP_PARAM'] = $MP . (($row['_MP_PARAM'] ?? '') ? ',' . $row['_MP_PARAM'] : '');
                 }
-                $tsfe->sys_page->versionOL('pages', $row, true);
-                if (!empty($row)) {
-                    // Keep mount point?
-                    $mount_info = $this->sys_page->getMountPointInfo($row['uid'], $row);
-                    // There is a valid mount point.
-                    if (is_array($mount_info) && $mount_info['overlay']) {
-                        // Using "getPage" is OK since we need the check for enableFields
-                        // AND for type 2 of mount pids we DO require a doktype < 200!
-                        $mp_row = $this->sys_page->getPage($mount_info['mount_pid']);
-                        if (!empty($mp_row)) {
-                            $row = $mp_row;
-                            $row['_MP_PARAM'] = $mount_info['MPvar'];
-                        } else {
-                            // If the mount point could not be fetched with respect
-                            // to enableFields, unset the row so it does not become a part of the menu!
-                            unset($row);
-                        }
-                    }
-                    // Add external MP params, then the row:
-                    if (!empty($row)) {
-                        if ($MP) {
-                            $row['_MP_PARAM'] = $MP . ($row['_MP_PARAM'] ? ',' . $row['_MP_PARAM'] : '');
-                        }
-                        $menuItems[] = $this->sys_page->getPageOverlay($row);
-                    }
-                }
+                $menuItems[] = $row;
             }
         }
 
@@ -739,55 +696,45 @@ abstract class AbstractMenuContentObject
         if ($specialValue == '') {
             $specialValue = $this->id;
         }
-        $skippedEnableFields = [];
-        if (!empty($this->mconf['showAccessRestrictedPages'])) {
-            $skippedEnableFields = ['fe_group' => 1];
-        }
-        /** @var RelationHandler $loadDB*/
-        $loadDB = GeneralUtility::makeInstance(RelationHandler::class);
-        $loadDB->setFetchAllFields(true);
-        $loadDB->start($specialValue, 'pages');
-        $loadDB->additionalWhere['pages'] = $this->sys_page->enableFields('pages', -1, $skippedEnableFields);
-        $loadDB->getFromDB();
+        $pageIds = GeneralUtility::intExplode(',', (string)$specialValue);
+        $disableGroupAccessCheck = !empty($this->mconf['showAccessRestrictedPages']);
+        $pageRecords = $this->sys_page->getMenuForPages($pageIds);
+        // After fetching the page records, restore the initial order by using the page id list as arrays keys and
+        // replace them with the resolved page records. The id list is cleaned up first, since ids might be invalid.
+        $pageRecords = array_replace(
+            array_flip(array_intersect(array_values($pageIds), array_keys($pageRecords))),
+            $pageRecords
+        );
         $pageLinkBuilder = GeneralUtility::makeInstance(PageLinkBuilder::class, $this->parent_cObj);
-        foreach ($loadDB->itemArray as $val) {
-            $MP = $pageLinkBuilder->getMountPointParameterFromRootPointMaps((int)$val['id']);
+        foreach ($pageRecords as $row) {
+            $pageId = (int)$row['uid'];
+            $MP = $pageLinkBuilder->getMountPointParameterFromRootPointMaps($pageId);
             // Keep mount point?
-            $mount_info = $this->sys_page->getMountPointInfo($val['id']);
-            // There is a valid mount point.
+            $mount_info = $this->sys_page->getMountPointInfo($pageId, $row);
+            // $pageId is a valid mount point
             if (is_array($mount_info) && $mount_info['overlay']) {
+                $mountedPageId = (int)$mount_info['mount_pid'];
                 // Using "getPage" is OK since we need the check for enableFields
                 // AND for type 2 of mount pids we DO require a doktype < 200!
-                $mp_row = $this->sys_page->getPage($mount_info['mount_pid']);
-                if (!empty($mp_row)) {
-                    $row = $mp_row;
-                    $row['_MP_PARAM'] = $mount_info['MPvar'];
-                    // Overlays should already have their full MPvars calculated
-                    if ($mount_info['overlay']) {
-                        $MP = $pageLinkBuilder->getMountPointParameterFromRootPointMaps((int)$mount_info['mount_pid']);
-                        if ($MP) {
-                            unset($row['_MP_PARAM']);
-                        }
-                    }
-                } else {
+                $mountedPageRow = $this->sys_page->getPage($mountedPageId, $disableGroupAccessCheck);
+                if (empty($mountedPageRow)) {
                     // If the mount point could not be fetched with respect to
-                    // enableFields, unset the row so it does not become a part of the menu!
-                    unset($row);
+                    // enableFields, the page should not become a part of the menu!
+                    continue;
                 }
-            } else {
-                $row = $loadDB->results['pages'][$val['id']];
-            }
-            // Add versioning overlay for current page (to respect workspaces)
-            if (isset($row) && is_array($row)) {
-                $this->sys_page->versionOL('pages', $row, true);
-            }
-            // Add external MP params, then the row:
-            if (isset($row) && is_array($row)) {
+                $row = $mountedPageRow;
+                $row['_MP_PARAM'] = $mount_info['MPvar'];
+                // Overlays should already have their full MPvars calculated, that's why we unset the
+                // existing $row['_MP_PARAM'], as the full $MP will be added again below
+                $MP = $pageLinkBuilder->getMountPointParameterFromRootPointMaps($mountedPageId);
                 if ($MP) {
-                    $row['_MP_PARAM'] = $MP . ($row['_MP_PARAM'] ? ',' . $row['_MP_PARAM'] : '');
+                    unset($row['_MP_PARAM']);
                 }
-                $menuItems[] = $this->sys_page->getPageOverlay($row);
             }
+            if ($MP) {
+                $row['_MP_PARAM'] = $MP . ($row['_MP_PARAM'] ? ',' . $row['_MP_PARAM'] : '');
+            }
+            $menuItems[] = $row;
         }
         return $menuItems;
     }
@@ -804,24 +751,24 @@ abstract class AbstractMenuContentObject
         $tsfe = $this->getTypoScriptFrontendController();
         $menuItems = [];
         if ($specialValue == '') {
-            $specialValue = $tsfe->page['uid'];
+            $specialValue = $tsfe->id;
         }
-        $items = GeneralUtility::intExplode(',', $specialValue);
-        if (MathUtility::canBeInterpretedAsInteger($this->conf['special.']['depth'])) {
+        $items = GeneralUtility::intExplode(',', (string)$specialValue);
+        if (MathUtility::canBeInterpretedAsInteger($this->conf['special.']['depth'] ?? null)) {
             $depth = MathUtility::forceIntegerInRange($this->conf['special.']['depth'], 1, 20);
         } else {
             $depth = 20;
         }
         // Max number of items
-        $limit = MathUtility::forceIntegerInRange($this->conf['special.']['limit'], 0, 100);
-        $maxAge = (int)$this->parent_cObj->calc($this->conf['special.']['maxAge']);
+        $limit = MathUtility::forceIntegerInRange(($this->conf['special.']['limit'] ?? 0), 0, 100);
+        $maxAge = (int)($this->parent_cObj->calc($this->conf['special.']['maxAge'] ?? 0));
         if (!$limit) {
             $limit = 10;
         }
         // 'auto', 'manual', 'tstamp'
-        $mode = $this->conf['special.']['mode'];
+        $mode = $this->conf['special.']['mode'] ?? '';
         // Get id's
-        $beginAtLevel = MathUtility::forceIntegerInRange($this->conf['special.']['beginAtLevel'], 0, 100);
+        $beginAtLevel = MathUtility::forceIntegerInRange(($this->conf['special.']['beginAtLevel'] ?? 0), 0, 100);
         $id_list_arr = [];
         foreach ($items as $id) {
             // Exclude the current ID if beginAtLevel is > 0
@@ -832,51 +779,28 @@ abstract class AbstractMenuContentObject
             }
         }
         $id_list = implode(',', $id_list_arr);
+        $pageIds = GeneralUtility::intExplode(',', $id_list);
         // Get sortField (mode)
-        switch ($mode) {
-            case 'starttime':
-                $sortField = 'starttime';
-                break;
-            case 'lastUpdated':
-            case 'manual':
-                $sortField = 'lastUpdated';
-                break;
-            case 'tstamp':
-                $sortField = 'tstamp';
-                break;
-            case 'crdate':
-                $sortField = 'crdate';
-                break;
-            default:
-                $sortField = 'SYS_LASTCHANGED';
-        }
+        $sortField = $this->getMode($mode);
+
+        $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('pages');
         $extraWhere = ($this->conf['includeNotInMenu'] ? '' : ' AND pages.nav_hide=0') . $this->getDoktypeExcludeWhere();
-        if ($this->conf['special.']['excludeNoSearchPages']) {
-            $extraWhere .= ' AND pages.no_search=0';
+        if ($this->conf['special.']['excludeNoSearchPages'] ?? false) {
+            $extraWhere .= sprintf(' AND %s=%s', $connection->quoteIdentifier('pages.no_search'), $connection->quote(0, Connection::PARAM_INT));
         }
         if ($maxAge > 0) {
-            $extraWhere .= ' AND ' . $sortField . '>' . ($GLOBALS['SIM_ACCESS_TIME'] - $maxAge);
+            $extraWhere .= sprintf(' AND %s>%s', $connection->quoteIdentifier($sortField), $connection->quote(($GLOBALS['SIM_ACCESS_TIME'] - $maxAge), Connection::PARAM_INT));
         }
-        $statement = $this->parent_cObj->exec_getQuery('pages', [
-            'pidInList' => '0',
-            'uidInList' => $id_list,
-            'where' => $sortField . '>=0' . $extraWhere,
-            'orderBy' => $sortingField ?: $sortField . ' DESC',
-            'max' => $limit
-        ]);
-        while ($row = $statement->fetch()) {
-            // When the site language configuration is in "free" mode, then the page without overlay is fetched
-            // (which is kind-of strange for pages, but this is what exec_getQuery() is doing)
-            // this means, that $row is a translated page, but hasn't been overlaid. For this reason, we fetch
-            // the default translation page again, (which does a ->getPageOverlay() again - doing this on a
-            // translated page would result in no record at all)
-            if ($row['l10n_parent'] > 0 && !isset($row['_PAGES_OVERLAY'])) {
-                $row = $this->sys_page->getPage($row['l10n_parent'], true);
+        $extraWhere = sprintf('%s>=%s', $connection->quoteIdentifier($sortField), $connection->quote(0, Connection::PARAM_INT)) . $extraWhere;
+
+        $i = 0;
+        $pageRecords = $this->sys_page->getMenuForPages($pageIds, '*', $sortingField ?: $sortField . ' DESC', $extraWhere);
+        foreach ($pageRecords as $row) {
+            // Build a custom LIMIT clause as "getMenuForPages()" does not support this
+            if (++$i > $limit) {
+                continue;
             }
-            $tsfe->sys_page->versionOL('pages', $row, true);
-            if (is_array($row)) {
-                $menuItems[$row['uid']] = $this->sys_page->getPageOverlay($row);
-            }
+            $menuItems[$row['uid']] = $row;
         }
 
         return $menuItems;
@@ -895,60 +819,42 @@ abstract class AbstractMenuContentObject
         $menuItems = [];
         [$specialValue] = GeneralUtility::intExplode(',', $specialValue);
         if (!$specialValue) {
-            $specialValue = $tsfe->page['uid'];
+            $specialValue = $tsfe->id;
         }
-        if ($this->conf['special.']['setKeywords'] || $this->conf['special.']['setKeywords.']) {
-            $kw = isset($this->conf['special.']['setKeywords.']) ? $this->parent_cObj->stdWrap($this->conf['special.']['setKeywords'], $this->conf['special.']['setKeywords.']) : $this->conf['special.']['setKeywords'];
+        if (($this->conf['special.']['setKeywords'] ?? false) || ($this->conf['special.']['setKeywords.'] ?? false)) {
+            $kw = (string)$this->parent_cObj->stdWrapValue('setKeywords', $this->conf['special.'] ?? []);
         } else {
             // The page record of the 'value'.
             $value_rec = $this->sys_page->getPage($specialValue);
-            $kfieldSrc = $this->conf['special.']['keywordsField.']['sourceField'] ?: 'keywords';
+            $kfieldSrc = ($this->conf['special.']['keywordsField.']['sourceField'] ?? false) ? $this->conf['special.']['keywordsField.']['sourceField'] : 'keywords';
             // keywords.
-            $kw = trim($this->parent_cObj->keywords($value_rec[$kfieldSrc]));
+            $kw = trim($this->parent_cObj->keywords($value_rec[$kfieldSrc] ?? ''));
         }
         // *'auto', 'manual', 'tstamp'
-        $mode = $this->conf['special.']['mode'];
-        switch ($mode) {
-            case 'starttime':
-                $sortField = 'starttime';
-                break;
-            case 'lastUpdated':
-            case 'manual':
-                $sortField = 'lastUpdated';
-                break;
-            case 'tstamp':
-                $sortField = 'tstamp';
-                break;
-            case 'crdate':
-                $sortField = 'crdate';
-                break;
-            default:
-                $sortField = 'SYS_LASTCHANGED';
-        }
+        $mode = $this->conf['special.']['mode'] ?? '';
+        $sortField = $this->getMode($mode);
         // Depth, limit, extra where
-        if (MathUtility::canBeInterpretedAsInteger($this->conf['special.']['depth'])) {
+        if (MathUtility::canBeInterpretedAsInteger($this->conf['special.']['depth'] ?? null)) {
             $depth = MathUtility::forceIntegerInRange($this->conf['special.']['depth'], 0, 20);
         } else {
             $depth = 20;
         }
         // Max number of items
-        $limit = MathUtility::forceIntegerInRange($this->conf['special.']['limit'], 0, 100);
+        $limit = MathUtility::forceIntegerInRange(($this->conf['special.']['limit'] ?? 0), 0, 100);
         // Start point
         $eLevel = $this->parent_cObj->getKey(
-            isset($this->conf['special.']['entryLevel.'])
-            ? $this->parent_cObj->stdWrap($this->conf['special.']['entryLevel'], $this->conf['special.']['entryLevel.'])
-            : $this->conf['special.']['entryLevel'],
+            $this->parent_cObj->stdWrapValue('entryLevel', $this->conf['special.'] ?? []),
             $this->tmpl->rootLine
         );
-        $startUid = (int)$this->tmpl->rootLine[$eLevel]['uid'];
+        $startUid = (int)($this->tmpl->rootLine[$eLevel]['uid'] ?? 0);
         // Which field is for keywords
         $kfield = 'keywords';
-        if ($this->conf['special.']['keywordsField']) {
+        if ($this->conf['special.']['keywordsField'] ?? false) {
             [$kfield] = explode(' ', trim($this->conf['special.']['keywordsField']));
         }
         // If there are keywords and the startuid is present
         if ($kw && $startUid) {
-            $bA = MathUtility::forceIntegerInRange($this->conf['special.']['beginAtLevel'], 0, 100);
+            $bA = MathUtility::forceIntegerInRange(($this->conf['special.']['beginAtLevel'] ?? 0), 0, 100);
             $id_list = $this->parent_cObj->getTreeList(-1 * $startUid, $depth - 1 + $bA, $bA - 1);
             $kwArr = GeneralUtility::trimExplode(',', $kw, true);
             $keyWordsWhereArr = [];
@@ -958,7 +864,7 @@ abstract class AbstractMenuContentObject
                     $kfield,
                     $queryBuilder->createNamedParameter(
                         '%' . $queryBuilder->escapeLikeWildcards($word) . '%',
-                        \PDO::PARAM_STR
+                        Connection::PARAM_STR
                     )
                 );
             }
@@ -972,7 +878,7 @@ abstract class AbstractMenuContentObject
                     ),
                     $queryBuilder->expr()->neq(
                         'uid',
-                        $queryBuilder->createNamedParameter($specialValue, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($specialValue, Connection::PARAM_INT)
                     )
                 );
 
@@ -993,7 +899,7 @@ abstract class AbstractMenuContentObject
                 $queryBuilder->andWhere($queryBuilder->expr()->eq('pages.nav_hide', 0));
             }
 
-            if ($this->conf['special.']['excludeNoSearchPages']) {
+            if ($this->conf['special.']['excludeNoSearchPages'] ?? false) {
                 $queryBuilder->andWhere($queryBuilder->expr()->eq('pages.no_search', 0));
             }
 
@@ -1007,9 +913,9 @@ abstract class AbstractMenuContentObject
                 $queryBuilder->orderBy($sortField, 'desc');
             }
 
-            $result = $queryBuilder->execute();
-            while ($row = $result->fetch()) {
-                $tsfe->sys_page->versionOL('pages', $row, true);
+            $result = $queryBuilder->executeQuery();
+            while ($row = $result->fetchAssociative()) {
+                $this->sys_page->versionOL('pages', $row, true);
                 if (is_array($row)) {
                     $menuItems[$row['uid']] = $this->sys_page->getPageOverlay($row);
                 }
@@ -1027,12 +933,10 @@ abstract class AbstractMenuContentObject
     protected function prepareMenuItemsForRootlineMenu()
     {
         $menuItems = [];
-        $range = isset($this->conf['special.']['range.'])
-            ? $this->parent_cObj->stdWrap($this->conf['special.']['range'], $this->conf['special.']['range.'])
-            : $this->conf['special.']['range'];
+        $range = (string)$this->parent_cObj->stdWrapValue('range', $this->conf['special.'] ?? []);
         $begin_end = explode('|', $range);
         $begin_end[0] = (int)$begin_end[0];
-        if (!MathUtility::canBeInterpretedAsInteger($begin_end[1])) {
+        if (!MathUtility::canBeInterpretedAsInteger($begin_end[1] ?? '')) {
             $begin_end[1] = -1;
         }
         $beginKey = $this->parent_cObj->getKey($begin_end[0], $this->tmpl->rootLine);
@@ -1043,7 +947,7 @@ abstract class AbstractMenuContentObject
         $rl_MParray = [];
         foreach ($this->tmpl->rootLine as $k_rl => $v_rl) {
             // For overlaid mount points, set the variable right now:
-            if ($v_rl['_MP_PARAM'] && $v_rl['_MOUNT_OL']) {
+            if (($v_rl['_MP_PARAM'] ?? false) && ($v_rl['_MOUNT_OL'] ?? false)) {
                 $rl_MParray[] = $v_rl['_MP_PARAM'];
             }
             // Traverse rootline:
@@ -1053,7 +957,7 @@ abstract class AbstractMenuContentObject
                 if (!empty($menuItems[$temp_key])) {
                     // If there are no specific target for the page, put the level specific target on.
                     if (!$menuItems[$temp_key]['target']) {
-                        $menuItems[$temp_key]['target'] = $this->conf['special.']['targets.'][$k_rl];
+                        $menuItems[$temp_key]['target'] = $this->conf['special.']['targets.'][$k_rl] ?? '';
                         $menuItems[$temp_key]['_MP_PARAM'] = implode(',', $rl_MParray);
                     }
                 } else {
@@ -1061,7 +965,7 @@ abstract class AbstractMenuContentObject
                 }
             }
             // For normal mount points, set the variable for next level.
-            if ($v_rl['_MP_PARAM'] && !$v_rl['_MOUNT_OL']) {
+            if (($v_rl['_MP_PARAM'] ?? false) && !($v_rl['_MOUNT_OL'] ?? false)) {
                 $rl_MParray[] = $v_rl['_MP_PARAM'];
             }
         }
@@ -1098,13 +1002,13 @@ abstract class AbstractMenuContentObject
                 $recArr['up'] = $this->sys_page->getPage($value_rec['pid']);
             }
             // If the 'up' item was NOT level 0 in rootline...
-            if ($recArr['up']['pid'] && $value_rec['pid'] != $this->tmpl->rootLine[0]['uid']) {
+            if (($recArr['up']['pid'] ?? 0) && $value_rec['pid'] != $this->tmpl->rootLine[0]['uid']) {
                 // The page record of "index".
                 $recArr['index'] = $this->sys_page->getPage($recArr['up']['pid']);
             }
             // check if certain pages should be excluded
             $additionalWhere .= ($this->conf['includeNotInMenu'] ? '' : ' AND pages.nav_hide=0') . $this->getDoktypeExcludeWhere();
-            if ($this->conf['special.']['excludeNoSearchPages']) {
+            if ($this->conf['special.']['excludeNoSearchPages'] ?? false) {
                 $additionalWhere .= ' AND pages.no_search=0';
             }
             // prev / next is found
@@ -1155,11 +1059,11 @@ abstract class AbstractMenuContentObject
                     $lastKey = $k_b;
                 }
             }
-            if ($this->conf['special.']['items.']['prevnextToSection']) {
-                if (!is_array($recArr['prev']) && is_array($recArr['prevsection_last'])) {
+            if ($this->conf['special.']['items.']['prevnextToSection'] ?? false) {
+                if (!is_array($recArr['prev'] ?? false) && is_array($recArr['prevsection_last'] ?? false)) {
                     $recArr['prev'] = $recArr['prevsection_last'];
                 }
-                if (!is_array($recArr['next']) && is_array($recArr['nextsection'])) {
+                if (!is_array($recArr['next'] ?? false) && is_array($recArr['nextsection'] ?? false)) {
                     $recArr['next'] = $recArr['nextsection'];
                 }
             }
@@ -1167,19 +1071,16 @@ abstract class AbstractMenuContentObject
             $c = 0;
             foreach ($items as $k_b => $v_b) {
                 $v_b = strtolower(trim($v_b));
-                if ((int)$this->conf['special.'][$v_b . '.']['uid']) {
+                if ((int)($this->conf['special.'][$v_b . '.']['uid'] ?? false)) {
                     $recArr[$v_b] = $this->sys_page->getPage((int)$this->conf['special.'][$v_b . '.']['uid']);
                 }
-                if (is_array($recArr[$v_b])) {
+                if (is_array($recArr[$v_b] ?? false)) {
                     $menuItems[$c] = $recArr[$v_b];
-                    if ($this->conf['special.'][$v_b . '.']['target']) {
+                    if ($this->conf['special.'][$v_b . '.']['target'] ?? false) {
                         $menuItems[$c]['target'] = $this->conf['special.'][$v_b . '.']['target'];
                     }
-                    $tmpSpecialFields = $this->conf['special.'][$v_b . '.']['fields.'];
-                    if (is_array($tmpSpecialFields)) {
-                        foreach ($tmpSpecialFields as $fk => $val) {
-                            $menuItems[$c][$fk] = $val;
-                        }
+                    foreach ((array)($this->conf['special.'][$v_b . '.']['fields.'] ?? []) as $fk => $val) {
+                        $menuItems[$c][$fk] = $val;
                     }
                     $c++;
                 }
@@ -1212,37 +1113,42 @@ abstract class AbstractMenuContentObject
         if (!$includePage) {
             return false;
         }
-        if ($data['_SAFE']) {
+        if ($data['_SAFE'] ?? false) {
             return true;
         }
         // If the spacer-function is not enabled, spacers will not enter the $menuArr
-        if (!$this->mconf['SPC'] && $isSpacerPage) {
+        if (!($this->mconf['SPC'] ?? false) && $isSpacerPage) {
             return false;
         }
         // Page may not be a 'Backend User Section' or any other excluded doktype
-        if (in_array((int)$data['doktype'], $this->excludedDoktypes, true)) {
+        if (in_array((int)($data['doktype'] ?? 0), $this->excludedDoktypes, true)) {
             return false;
         }
-        // PageID should not be banned
-        if (in_array((int)$data['uid'], $banUidArray, true)) {
+        $languageId = $this->getCurrentLanguageAspect()->getId();
+        // PageID should not be banned (check for default language pages as well)
+        if (($data['_PAGES_OVERLAY_UID'] ?? 0) > 0 && in_array((int)($data['_PAGES_OVERLAY_UID'] ?? 0), $banUidArray, true)) {
+            return false;
+        }
+        if (in_array((int)($data['uid'] ?? 0), $banUidArray, true)) {
             return false;
         }
         // If the page is hide in menu, but the menu does not include them do not show the page
-        if ($data['nav_hide'] && !$this->conf['includeNotInMenu']) {
+        if (($data['nav_hide'] ?? false) && !($this->conf['includeNotInMenu'] ?? false)) {
             return false;
         }
         // Checking if a page should be shown in the menu depending on whether a translation exists or if the default language is disabled
         if (!$this->sys_page->isPageSuitableForLanguage($data, $this->getCurrentLanguageAspect())) {
             return false;
         }
-        // Checking if "&L" should be modified so links to non-accessible pages will not happen.
-        if ($this->getCurrentLanguageAspect()->getId() > 0 && $this->conf['protectLvar']) {
-            if ($this->conf['protectLvar'] === 'all' || GeneralUtility::hideIfNotTranslated($data['l18n_cfg'])) {
-                $olRec = $this->sys_page->getPageOverlay($data['uid'], $this->getCurrentLanguageAspect()->getId());
+        // Checking if the link should point to the default language so links to non-accessible pages will not happen
+        if ($languageId > 0 && !empty($this->conf['protectLvar'])) {
+            $pageTranslationVisibility = new PageTranslationVisibility((int)($data['l18n_cfg'] ?? 0));
+            if ($this->conf['protectLvar'] === 'all' || $pageTranslationVisibility->shouldHideTranslationIfNoTranslatedRecordExists()) {
+                $olRec = $this->sys_page->getPageOverlay($data['uid'], $languageId);
                 if (empty($olRec)) {
                     // If no page translation record then page can NOT be accessed in
-                    // the language pointed to by "&L" and therefore we protect the link by setting "&L=0"
-                    $data['_ADD_GETVARS'] .= '&L=0';
+                    // the language pointed to, therefore we protect the link by linking to the default language
+                    $data['_PAGES_OVERLAY_REQUESTEDLANGUAGE'] = '0';
                 }
             }
         }
@@ -1265,7 +1171,7 @@ abstract class AbstractMenuContentObject
     protected function processItemStates($splitCount)
     {
         // Prepare normal settings
-        if (!is_array($this->mconf['NO.']) && $this->mconf['NO']) {
+        if (!is_array($this->mconf['NO.'] ?? null) && $this->mconf['NO']) {
             // Setting a blank array if NO=1 and there are no properties.
             $this->mconf['NO.'] = [];
         }
@@ -1296,19 +1202,20 @@ abstract class AbstractMenuContentObject
     }
 
     /**
-     * Creates the URL, target and onclick values for the menu item link. Returns them in an array as key/value pairs for <A>-tag attributes
+     * Creates the URL, target and data-window-* attributes for the menu item link. Returns them in an array as key/value pairs for <A>-tag attributes
      * This function doesn't care about the url, because if we let the url be redirected, it will be logged in the stat!!!
      *
      * @param int $key Pointer to a key in the $this->menuArr array where the value for that key represents the menu item we are linking to (page record)
      * @param string $altTarget Alternative target
      * @param string $typeOverride Alternative type
-     * @return array Returns an array with A-tag attributes as key/value pairs (HREF, TARGET and onClick)
+     * @return array Returns an array with A-tag attributes as key/value pairs (HREF, TARGET and data-window-* attrs)
      */
     protected function link($key, $altTarget, $typeOverride)
     {
+        $attrs = [];
         $runtimeCache = $this->getRuntimeCache();
         $MP_var = $this->getMPvar($key);
-        $cacheId = 'menu-generated-links-' . md5($key . $altTarget . $typeOverride . $MP_var . json_encode($this->menuArr[$key]));
+        $cacheId = 'menu-generated-links-' . md5($key . $altTarget . $typeOverride . $MP_var . ((string)($this->mconf['showAccessRestrictedPages'] ?? '_')) . json_encode($this->menuArr[$key]));
         $runtimeCachedLink = $runtimeCache->get($cacheId);
         if ($runtimeCachedLink !== false) {
             return $runtimeCachedLink;
@@ -1316,6 +1223,15 @@ abstract class AbstractMenuContentObject
 
         $tsfe = $this->getTypoScriptFrontendController();
 
+        $SAVED_link_to_restricted_pages = '';
+        $SAVED_link_to_restricted_pages_additional_params = '';
+        // links to a specific page
+        if ($this->mconf['showAccessRestrictedPages'] ?? false) {
+            $SAVED_link_to_restricted_pages = $tsfe->config['config']['typolinkLinkAccessRestrictedPages'] ?? false;
+            $SAVED_link_to_restricted_pages_additional_params = $tsfe->config['config']['typolinkLinkAccessRestrictedPages_addParams'] ?? null;
+            $tsfe->config['config']['typolinkLinkAccessRestrictedPages'] = $this->mconf['showAccessRestrictedPages'];
+            $tsfe->config['config']['typolinkLinkAccessRestrictedPages_addParams'] = $this->mconf['showAccessRestrictedPages.']['addParams'] ?? '';
+        }
         // If a user script returned the value overrideId in the menu array we use that as page id
         if (($this->mconf['overrideId'] ?? false) || ($this->menuArr[$key]['overrideId'] ?? false)) {
             $overrideId = (int)($this->mconf['overrideId'] ?: $this->menuArr[$key]['overrideId']);
@@ -1327,80 +1243,17 @@ abstract class AbstractMenuContentObject
             // Mount points:
             $MP_params = $MP_var ? '&MP=' . rawurlencode($MP_var) : '';
         }
-        // Setting main target:
-        if ($altTarget) {
-            $mainTarget = $altTarget;
-        } elseif ($this->mconf['target.']) {
-            $mainTarget = $this->parent_cObj->stdWrap($this->mconf['target'], $this->mconf['target.']);
-        } else {
-            $mainTarget = $this->mconf['target'];
-        }
+        // Setting main target
+        $mainTarget = $altTarget ?: (string)$this->parent_cObj->stdWrapValue('target', $this->mconf ?? []);
         // Creating link:
         $addParams = ($this->mconf['addParams'] ?? '') . $MP_params;
-        if (($this->mconf['collapse'] ?? false) && $this->isActive($this->menuArr[$key]['uid'], $this->getMPvar($key))) {
+        if (($this->mconf['collapse'] ?? false) && $this->isActive($this->menuArr[$key] ?? [], $this->getMPvar($key))) {
             $thePage = $this->sys_page->getPage($this->menuArr[$key]['pid']);
-            $addParams .= $this->menuArr[$key]['_ADD_GETVARS'];
             $LD = $this->menuTypoLink($thePage, $mainTarget, $addParams, $typeOverride, $overrideId);
         } else {
-            $addParams .= ($this->I['val']['additionalParams'] ?? '') . $this->menuArr[$key]['_ADD_GETVARS'];
+            $addParams .= ($this->I['val']['additionalParams'] ?? '');
             $LD = $this->menuTypoLink($this->menuArr[$key], $mainTarget, $addParams, $typeOverride, $overrideId);
         }
-        // Override default target configuration if option is set
-        if ($this->menuArr[$key]['target']) {
-            $LD['target'] = $this->menuArr[$key]['target'];
-        }
-        // Override URL if using "External URL"
-        if ((int)$this->menuArr[$key]['doktype'] === PageRepository::DOKTYPE_LINK) {
-            $externalUrl = (string)$this->sys_page->getExtURL($this->menuArr[$key]);
-            // Create link using typolink (concerning spamProtectEmailAddresses) for email links
-            $LD['totalURL'] = $this->parent_cObj->typoLink_URL(['parameter' => $externalUrl]);
-            // Links to emails should not have any target
-            if (stripos($externalUrl, 'mailto:') === 0) {
-                $LD['target'] = '';
-            // use external target for the URL
-            } elseif (empty($LD['target']) && !empty($tsfe->extTarget)) {
-                $LD['target'] = $tsfe->extTarget;
-            }
-        }
-
-        // Override url if current page is a shortcut
-        $shortcut = null;
-        if ((int)$this->menuArr[$key]['doktype'] === PageRepository::DOKTYPE_SHORTCUT && (int)$this->menuArr[$key]['shortcut_mode'] !== PageRepository::SHORTCUT_MODE_RANDOM_SUBPAGE) {
-            $menuItem = $this->menuArr[$key];
-            try {
-                $shortcut = $tsfe->sys_page->getPageShortcut(
-                    $menuItem['shortcut'],
-                    $menuItem['shortcut_mode'],
-                    $menuItem['uid'],
-                    20,
-                    [],
-                    true
-                );
-                if (isset($menuItem['_PAGES_OVERLAY_LANGUAGE'])) {
-                    $shortcut = $tsfe->sys_page->getPageOverlay($shortcut, $menuItem['_PAGES_OVERLAY_LANGUAGE']);
-                }
-            } catch (\Exception $ex) {
-            }
-            if (!is_array($shortcut)) {
-                $runtimeCache->set($cacheId, []);
-                return [];
-            }
-            // Only setting url, not target
-            $LD['totalURL'] = $this->parent_cObj->typoLink_URL([
-                'parameter' => $shortcut['uid'],
-                'language' => $shortcut['_PAGES_OVERLAY_REQUESTEDLANGUAGE'] ?? 'current',
-                'additionalParams' => $addParams . $this->I['val']['additionalParams'] . $menuItem['_ADD_GETVARS'],
-                'linkAccessRestrictedPages' => !empty($this->mconf['showAccessRestrictedPages'])
-            ]);
-        }
-        if ($shortcut) {
-            $pageData = $shortcut;
-            $pageData['_SHORTCUT_PAGE_UID'] = $this->menuArr[$key]['uid'];
-        } else {
-            $pageData = $this->menuArr[$key];
-        }
-        // Manipulation in case of access restricted pages:
-        $this->changeLinksForAccessRestrictedPages($LD, $pageData, $mainTarget, $typeOverride);
         // Overriding URL / Target if set to do so:
         if ($this->menuArr[$key]['_OVERRIDE_HREF'] ?? false) {
             $LD['totalURL'] = $this->menuArr[$key]['_OVERRIDE_HREF'];
@@ -1408,17 +1261,19 @@ abstract class AbstractMenuContentObject
                 $LD['target'] = $this->menuArr[$key]['_OVERRIDE_TARGET'];
             }
         }
-        // OnClick open in windows.
-        $onClick = '';
+        // opens URL in new window
+        // @deprecated will be removed in TYPO3 v12.0.
         if ($this->mconf['JSWindow'] ?? false) {
+            trigger_error('Calling HMENU with option JSwindow will stop working in TYPO3 v12.0. Use a external JavaScript file with proper event listeners to open a custom window.', E_USER_DEPRECATED);
             $conf = $this->mconf['JSWindow.'];
             $url = $LD['totalURL'];
             $LD['totalURL'] = '#';
-            $onClick = 'openPic('
-                . GeneralUtility::quoteJSvalue($tsfe->baseUrlWrap($url)) . ','
-                . '\'' . ($conf['newWindow'] ? md5($url) : 'theNewPage') . '\','
-                . GeneralUtility::quoteJSvalue($conf['params']) . '); return false;';
-            $tsfe->setJS('openPic');
+            $attrs['data-window-url'] = $tsfe->baseUrlWrap($url);
+            $attrs['data-window-target'] = $conf['newWindow'] ? md5($url) : 'theNewPage';
+            if (!empty($conf['params'])) {
+                $attrs['data-window-features'] = $conf['params'];
+            }
+            $this->addDefaultFrontendJavaScript();
         }
         // look for type and popup
         // following settings are valid in field target:
@@ -1427,34 +1282,38 @@ abstract class AbstractMenuContentObject
         // 230 _blank						will add type=230 to the link and open with target "_blank"
         // 230x450:resizable=0,location=1	will open in popup window with 500x600 pixels with settings "resizable=0,location=1"
         $matches = [];
-        $targetIsType = $LD['target'] && MathUtility::canBeInterpretedAsInteger($LD['target']) ? (int)$LD['target'] : false;
-        if (preg_match('/([0-9]+[\\s])?(([0-9]+)x([0-9]+))?(:.+)?/s', $LD['target'], $matches) || $targetIsType) {
+        $targetIsType = ($LD['target'] ?? false) && MathUtility::canBeInterpretedAsInteger($LD['target']) ? (int)$LD['target'] : false;
+        if (preg_match('/([0-9]+[\\s])?(([0-9]+)x([0-9]+))?(:.+)?/s', ($LD['target'] ?? ''), $matches) || $targetIsType) {
             // has type?
             if ((int)($matches[1] ?? 0) || $targetIsType) {
-                $LD['totalURL'] .= (strpos($LD['totalURL'], '?') === false ? '?' : '&') . 'type=' . ($targetIsType ?: (int)$matches[1]);
+                $LD['totalURL'] .= (!str_contains($LD['totalURL'], '?') ? '?' : '&') . 'type=' . ($targetIsType ?: (int)$matches[1]);
                 $LD['target'] = $targetIsType ? '' : trim(substr($LD['target'], strlen($matches[1]) + 1));
             }
             // Open in popup window?
+            // @deprecated will be removed in TYPO3 v12.0.
             if (($matches[3] ?? false) && ($matches[4] ?? false)) {
-                $target = $LD['target'] ?? 'FEopenLink';
-                $JSparamWH = 'width=' . $matches[3] . ',height=' . $matches[4] . ($matches[5] ? ',' . substr($matches[5], 1) : '');
-                $onClick = 'openPic('
-                    . GeneralUtility::quoteJSvalue($tsfe->baseUrlWrap($LD['totalURL']))
-                    . ',' . GeneralUtility::quoteJSvalue($target) . ',' . GeneralUtility::quoteJSvalue($JSparamWH) . ');vHWin.focus();return false;';
-                $tsfe->setJS('openPic');
+                trigger_error('Calling HMENU with a special target to open a link in a window will be removed in TYPO3 v12.0. Use a external JavaScript file with proper event listeners to open a custom window.', E_USER_DEPRECATED);
+                $attrs['data-window-url'] = $tsfe->baseUrlWrap($LD['totalURL']);
+                $attrs['data-window-target'] = $LD['target'] ?? 'FEopenLink';
+                $attrs['data-window-features'] = 'width=' . $matches[3] . ',height=' . $matches[4] . ($matches[5] ? ',' . substr($matches[5], 1) : '');
                 $LD['target'] = '';
+                $this->addDefaultFrontendJavaScript();
             }
         }
-        // out:
-        $list = [];
         // Added this check: What it does is to enter the baseUrl (if set, which it should for "realurl" based sites)
         // as URL if the calculated value is empty. The problem is that no link is generated with a blank URL
         // and blank URLs might appear when the realurl encoding is used and a link to the frontpage is generated.
-        $list['HREF'] = (string)$LD['totalURL'] !== '' ? $LD['totalURL'] : $tsfe->baseUrl;
-        $list['TARGET'] = $LD['target'];
-        $list['onClick'] = $onClick;
-        $runtimeCache->set($cacheId, $list);
-        return $list;
+        $attrs['HREF'] = (string)$LD['totalURL'] !== '' ? $LD['totalURL'] : $tsfe->baseUrl;
+        $attrs['TARGET'] = $LD['target'] ?? '';
+        $runtimeCache->set($cacheId, $attrs);
+
+        // End showAccessRestrictedPages
+        if ($this->mconf['showAccessRestrictedPages'] ?? false) {
+            $tsfe->config['config']['typolinkLinkAccessRestrictedPages'] = $SAVED_link_to_restricted_pages;
+            $tsfe->config['config']['typolinkLinkAccessRestrictedPages_addParams'] = $SAVED_link_to_restricted_pages_additional_params;
+        }
+
+        return $attrs;
     }
 
     /**
@@ -1488,41 +1347,13 @@ abstract class AbstractMenuContentObject
     }
 
     /**
-     * Will change $LD (passed by reference) if the page is access restricted
-     *
-     * @param array $LD The array from the linkData() function
-     * @param array $page Page array
-     * @param string $mainTarget Main target value
-     * @param string $typeOverride Type number override if any
-     */
-    protected function changeLinksForAccessRestrictedPages(&$LD, $page, $mainTarget, $typeOverride)
-    {
-        // If access restricted pages should be shown in menus, change the link of such pages to link to a redirection page:
-        if (($this->mconf['showAccessRestrictedPages'] ?? false) && $this->mconf['showAccessRestrictedPages'] !== 'NONE' && !$this->getTypoScriptFrontendController()->checkPageGroupAccess($page)) {
-            $thePage = $this->sys_page->getPage($this->mconf['showAccessRestrictedPages']);
-            $addParams = str_replace(
-                [
-                    '###RETURN_URL###',
-                    '###PAGE_ID###'
-                ],
-                [
-                    rawurlencode($LD['totalURL']),
-                    $page['_SHORTCUT_PAGE_UID'] ?? $page['uid']
-                ],
-                $this->mconf['showAccessRestrictedPages.']['addParams']
-            );
-            $LD = $this->menuTypoLink($thePage, $mainTarget, $addParams, $typeOverride);
-        }
-    }
-
-    /**
      * Creates a submenu level to the current level - if configured for.
      *
      * @param int $uid Page id of the current page for which a submenu MAY be produced (if conditions are met)
      * @param string $objSuffix Object prefix, see ->start()
      * @return string HTML content of the submenu
      */
-    protected function subMenu($uid, $objSuffix)
+    protected function subMenu(int $uid, string $objSuffix)
     {
         // Setting alternative menu item array if _SUB_MENU has been defined in the current ->menuArr
         $altArray = '';
@@ -1532,10 +1363,8 @@ abstract class AbstractMenuContentObject
         // Make submenu if the page is the next active
         $menuType = $this->conf[($this->menuNumber + 1) . $objSuffix] ?? '';
         // stdWrap for expAll
-        if (isset($this->mconf['expAll.'])) {
-            $this->mconf['expAll'] = $this->parent_cObj->stdWrap($this->mconf['expAll'], $this->mconf['expAll.']);
-        }
-        if ((($this->mconf['expAll'] ?? false) || $this->isNext($uid, $this->getMPvar($this->I['key'])) || is_array($altArray)) && !($this->mconf['sectionIndex'] ?? false)) {
+        $this->mconf['expAll'] = $this->parent_cObj->stdWrapValue('expAll', $this->mconf ?? []);
+        if (($this->mconf['expAll'] || $this->isNext($uid, $this->getMPvar($this->I['key'])) || is_array($altArray)) && !($this->mconf['sectionIndex'] ?? false)) {
             try {
                 $menuObjectFactory = GeneralUtility::makeInstance(MenuContentObjectFactory::class);
                 /** @var AbstractMenuContentObject $submenu */
@@ -1543,14 +1372,14 @@ abstract class AbstractMenuContentObject
                 $submenu->entryLevel = $this->entryLevel + 1;
                 $submenu->rL_uidRegister = $this->rL_uidRegister;
                 $submenu->MP_array = $this->MP_array;
-                if ($this->menuArr[$this->I['key']]['_MP_PARAM']) {
+                if ($this->menuArr[$this->I['key']]['_MP_PARAM'] ?? false) {
                     $submenu->MP_array[] = $this->menuArr[$this->I['key']]['_MP_PARAM'];
                 }
                 // Especially scripts that build the submenu needs the parent data
                 $submenu->parent_cObj = $this->parent_cObj;
                 $submenu->setParentMenu($this->menuArr, $this->I['key']);
-                // Setting alternativeMenuTempArray (will be effective only if an array)
-                if (is_array($altArray)) {
+                // Setting alternativeMenuTempArray (will be effective only if an array and not empty)
+                if (is_array($altArray) && !empty($altArray)) {
                     $submenu->alternativeMenuTempArray = $altArray;
                 }
                 if ($submenu->start($this->tmpl, $this->sys_page, $uid, $this->conf, $this->menuNumber + 1, $objSuffix)) {
@@ -1594,36 +1423,69 @@ abstract class AbstractMenuContentObject
     }
 
     /**
-     * Returns TRUE if the page with UID $uid is active (in the current rootline)
+     * Returns TRUE if the given page is active (in the current rootline)
      *
-     * @param int $uid Page uid to evaluate.
+     * @param array $page Page record to evaluate.
      * @param string $MPvar MPvar for the current position of item.
-     * @return bool TRUE if page with $uid is active
+     * @return bool TRUE if $page is active
      */
-    protected function isActive($uid, $MPvar)
+    protected function isActive(array $page, $MPvar)
     {
-        // Check for always active PIDs:
-        if (in_array((int)$uid, $this->alwaysActivePIDlist, true)) {
+        // Check for always active PIDs
+        $uid = (int)($page['uid'] ?? 0);
+        if (in_array($uid, $this->alwaysActivePIDlist, true)) {
             return true;
         }
         $testUid = $uid . ($MPvar ? ':' . $MPvar : '');
         if ($uid && in_array('ITEM:' . $testUid, $this->rL_uidRegister, true)) {
             return true;
         }
+        try {
+            $page = $this->sys_page->resolveShortcutPage($page);
+            $shortcutPage = (int)($page['_SHORTCUT_ORIGINAL_PAGE_UID'] ?? 0);
+            if ($shortcutPage) {
+                if (in_array($shortcutPage, $this->alwaysActivePIDlist, true)) {
+                    return true;
+                }
+                $testUid = $shortcutPage . ($MPvar ? ':' . $MPvar : '');
+                if (in_array('ITEM:' . $testUid, $this->rL_uidRegister, true)) {
+                    return true;
+                }
+            }
+        } catch (\Exception $e) {
+            // Shortcut could not be resolved
+            return false;
+        }
         return false;
     }
 
     /**
-     * Returns TRUE if the page with UID $uid is the CURRENT page (equals $this->getTypoScriptFrontendController()->id)
+     * Returns TRUE if the page is the CURRENT page (equals $this->getTypoScriptFrontendController()->id)
      *
-     * @param int $uid Page uid to evaluate.
+     * @param array $page Page record to evaluate.
      * @param string $MPvar MPvar for the current position of item.
-     * @return bool TRUE if page $uid = $this->getTypoScriptFrontendController()->id
+     * @return bool TRUE if resolved page ID = $this->getTypoScriptFrontendController()->id
      */
-    protected function isCurrent($uid, $MPvar)
+    protected function isCurrent(array $page, $MPvar)
     {
-        $testUid = $uid . ($MPvar ? ':' . $MPvar : '');
-        return $uid && end($this->rL_uidRegister) === 'ITEM:' . $testUid;
+        $testUid = ($page['uid'] ?? 0) . ($MPvar ? ':' . $MPvar : '');
+        if (($page['uid'] ?? 0) && end($this->rL_uidRegister) === 'ITEM:' . $testUid) {
+            return true;
+        }
+        try {
+            $page = $this->sys_page->resolveShortcutPage($page);
+            $shortcutPage = (int)($page['_SHORTCUT_ORIGINAL_PAGE_UID'] ?? 0);
+            if ($shortcutPage) {
+                $testUid = $shortcutPage . ($MPvar ? ':' . $MPvar : '');
+                if (end($this->rL_uidRegister) === 'ITEM:' . $testUid) {
+                    return true;
+                }
+            }
+        } catch (\Exception $e) {
+            // Shortcut could not be resolved
+            return false;
+        }
+        return false;
     }
 
     /**
@@ -1665,17 +1527,20 @@ abstract class AbstractMenuContentObject
             }
             // No valid subpage if the default language should be shown and the page settings
             // are excluding the visibility of the default language
-            if (!$languageId && GeneralUtility::hideIfDefaultLanguage($theRec['l18n_cfg'] ?? 0)) {
+            $pageTranslationVisibility = new PageTranslationVisibility((int)($theRec['l18n_cfg'] ?? 0));
+            if (!$languageId && $pageTranslationVisibility->shouldBeHiddenInDefaultLanguage()) {
                 continue;
             }
             // No valid subpage if the alternative language should be shown and the page settings
             // are requiring a valid overlay but it doesn't exists
-            $hideIfNotTranslated = GeneralUtility::hideIfNotTranslated($theRec['l18n_cfg'] ?? null);
-            if ($languageId && $hideIfNotTranslated && !$theRec['_PAGES_OVERLAY']) {
+            if ($pageTranslationVisibility->shouldHideTranslationIfNoTranslatedRecordExists() && $languageId > 0 && !($theRec['_PAGES_OVERLAY'] ?? false)) {
                 continue;
             }
-            // No valid subpage if the subpage is banned by excludeUidList
-            if (in_array((int)$theRec['uid'], $bannedUids, true)) {
+            // No valid subpage if the subpage is banned by excludeUidList (check for default language pages as well)
+            if (($theRec['_PAGES_OVERLAY_UID'] ?? 0) > 0 && in_array((int)($theRec['_PAGES_OVERLAY_UID'] ?? 0), $bannedUids, true)) {
+                continue;
+            }
+            if (in_array((int)($theRec['uid'] ?? 0), $bannedUids, true)) {
                 continue;
             }
             $hasSubPages = true;
@@ -1707,19 +1572,19 @@ abstract class AbstractMenuContentObject
                     $natVal = (bool)$this->menuArr[$key]['isSpacer'];
                     break;
                 case 'IFSUB':
-                    $natVal = $this->isSubMenu($this->menuArr[$key]['uid']);
+                    $natVal = $this->isSubMenu($this->menuArr[$key]['uid'] ?? 0);
                     break;
                 case 'ACT':
-                    $natVal = $this->isActive($this->menuArr[$key]['uid'], $this->getMPvar($key));
+                    $natVal = $this->isActive(($this->menuArr[$key] ?? []), $this->getMPvar($key));
                     break;
                 case 'ACTIFSUB':
-                    $natVal = $this->isActive($this->menuArr[$key]['uid'], $this->getMPvar($key)) && $this->isSubMenu($this->menuArr[$key]['uid']);
+                    $natVal = $this->isActive(($this->menuArr[$key] ?? []), $this->getMPvar($key)) && $this->isSubMenu($this->menuArr[$key]['uid']);
                     break;
                 case 'CUR':
-                    $natVal = $this->isCurrent($this->menuArr[$key]['uid'], $this->getMPvar($key));
+                    $natVal = $this->isCurrent(($this->menuArr[$key] ?? []), $this->getMPvar($key));
                     break;
                 case 'CURIFSUB':
-                    $natVal = $this->isCurrent($this->menuArr[$key]['uid'], $this->getMPvar($key)) && $this->isSubMenu($this->menuArr[$key]['uid']);
+                    $natVal = $this->isCurrent(($this->menuArr[$key] ?? []), $this->getMPvar($key)) && $this->isSubMenu($this->menuArr[$key]['uid']);
                     break;
                 case 'USR':
                     $natVal = (bool)$this->menuArr[$key]['fe_group'];
@@ -1778,7 +1643,7 @@ abstract class AbstractMenuContentObject
      */
     protected function setATagParts()
     {
-        $params = trim($this->I['val']['ATagParams']) . $this->I['accessKey']['code'];
+        $params = trim($this->I['val']['ATagParams']) . ($this->I['accessKey']['code'] ?? '');
         $params = $params !== '' ? ' ' . $params : '';
         $this->I['A1'] = '<a ' . GeneralUtility::implodeAttributes($this->I['linkHREF'], true) . $params . '>';
         $this->I['A2'] = '</a>';
@@ -1833,15 +1698,12 @@ abstract class AbstractMenuContentObject
      */
     protected function getBannedUids()
     {
-        $excludeUidList = isset($this->conf['excludeUidList.'])
-            ? $this->parent_cObj->stdWrap($this->conf['excludeUidList'], $this->conf['excludeUidList.'])
-            : $this->conf['excludeUidList'];
-
+        $excludeUidList = (string)$this->parent_cObj->stdWrapValue('excludeUidList', $this->conf ?? []);
         if (!trim($excludeUidList)) {
             return [];
         }
 
-        $banUidList = str_replace('current', $this->getTypoScriptFrontendController()->page['uid'] ?? null, $excludeUidList);
+        $banUidList = str_replace('current', (string)($this->getTypoScriptFrontendController()->page['uid'] ?? ''), $excludeUidList);
         return GeneralUtility::intExplode(',', $banUidList);
     }
 
@@ -1858,13 +1720,18 @@ abstract class AbstractMenuContentObject
     protected function menuTypoLink($page, $oTarget, $addParams, $typeOverride, ?int $overridePageId = null)
     {
         $conf = [
-            'parameter' => $overridePageId ?? $page['uid']
+            'parameter' => $overridePageId ?? $page['uid'] ?? 0,
         ];
         if (MathUtility::canBeInterpretedAsInteger($typeOverride)) {
             $conf['parameter'] .= ',' . (int)$typeOverride;
         }
         if ($addParams) {
             $conf['additionalParams'] = $addParams;
+        }
+        // Used only for special=language
+        if ($page['_ADD_GETVARS'] ?? false) {
+            $conf['addQueryString'] = 1;
+            $conf['addQueryString.'] = $this->conf['addQueryString.'] ?? [];
         }
 
         // Ensure that the typolink gets an info which language was actually requested. The $page record could be the record
@@ -1879,7 +1746,6 @@ abstract class AbstractMenuContentObject
         if ($page['sectionIndex_uid'] ?? false) {
             $conf['section'] = $page['sectionIndex_uid'];
         }
-        $conf['linkAccessRestrictedPages'] = !empty($this->mconf['showAccessRestrictedPages']);
         $this->parent_cObj->typoLink('|', $conf);
         $LD = $this->parent_cObj->lastTypoLinkLD;
         $LD['totalURL'] = $this->parent_cObj->lastTypoLinkUrl;
@@ -1904,20 +1770,12 @@ abstract class AbstractMenuContentObject
         if (!is_array($basePageRow)) {
             return [];
         }
-        $tsfe = $this->getTypoScriptFrontendController();
-        $configuration = $this->mconf['sectionIndex.'] ?? [];
-        $useColPos = 0;
-        if (trim($configuration['useColPos'] ?? '') !== ''
-            || (isset($configuration['useColPos.']) && is_array($configuration['useColPos.']))
-        ) {
-            $useColPos = $tsfe->cObj->stdWrap($configuration['useColPos'] ?? '', $configuration['useColPos.'] ?? []);
-            $useColPos = (int)$useColPos;
-        }
+        $useColPos = (int)$this->parent_cObj->stdWrapValue('useColPos', $this->mconf['sectionIndex.'] ?? [], 0);
         $selectSetup = [
             'pidInList' => $pid,
             'orderBy' => $altSortField,
             'languageField' => 'sys_language_uid',
-            'where' => ''
+            'where' => '',
         ];
 
         if ($useColPos >= 0) {
@@ -1938,25 +1796,26 @@ abstract class AbstractMenuContentObject
             throw new \UnexpectedValueException($message, 1337334849);
         }
         $result = [];
-        while ($row = $statement->fetch()) {
+        while ($row = $statement->fetchAssociative()) {
             $this->sys_page->versionOL('tt_content', $row);
             if ($this->getCurrentLanguageAspect()->doOverlays() && $basePageRow['_PAGES_OVERLAY_LANGUAGE']) {
+                $languageAspect = new LanguageAspect($basePageRow['_PAGES_OVERLAY_LANGUAGE'], $basePageRow['_PAGES_OVERLAY_LANGUAGE'], $this->getCurrentLanguageAspect()->getOverlayType());
                 $row = $this->sys_page->getRecordOverlay(
                     'tt_content',
                     $row,
-                    $basePageRow['_PAGES_OVERLAY_LANGUAGE'],
-                    $this->getCurrentLanguageAspect()->getOverlayType() === LanguageAspect::OVERLAYS_MIXED ? '1' : 'hideNonTranslated'
+                    $languageAspect
                 );
             }
-            if ($this->mconf['sectionIndex.']['type'] !== 'all') {
-                $doIncludeInSectionIndex = $row['sectionIndex'] >= 1;
-                $doHeaderCheck = $this->mconf['sectionIndex.']['type'] === 'header';
-                $isValidHeader = ((int)$row['header_layout'] !== 100 || !empty($this->mconf['sectionIndex.']['includeHiddenHeaders'])) && trim($row['header']) !== '';
-                if (!$doIncludeInSectionIndex || $doHeaderCheck && !$isValidHeader) {
-                    continue;
-                }
-            }
             if (is_array($row)) {
+                $sectionIndexType = $this->mconf['sectionIndex.']['type'] ?? '';
+                if ($sectionIndexType !== 'all') {
+                    $doIncludeInSectionIndex = $row['sectionIndex'] >= 1;
+                    $doHeaderCheck = $sectionIndexType === 'header';
+                    $isValidHeader = ((int)$row['header_layout'] !== 100 || !empty($this->mconf['sectionIndex.']['includeHiddenHeaders'])) && trim($row['header']) !== '';
+                    if (!$doIncludeInSectionIndex || ($doHeaderCheck && !$isValidHeader)) {
+                        continue;
+                    }
+                }
                 $uid = $row['uid'] ?? null;
                 $result[$uid] = $basePageRow;
                 $result[$uid]['title'] = $row['header'];
@@ -1998,12 +1857,14 @@ abstract class AbstractMenuContentObject
         return $this->parent_cObj;
     }
 
-    /**
-     * @return TypoScriptFrontendController
-     */
-    protected function getTypoScriptFrontendController()
+    protected function getTypoScriptFrontendController(): TypoScriptFrontendController
     {
-        return $GLOBALS['TSFE'];
+        $frontendController = $this->parent_cObj->getTypoScriptFrontendController();
+        if (!$frontendController instanceof TypoScriptFrontendController) {
+            throw new ContentRenderingException('TypoScriptFrontendController is not available.', 1655725105);
+        }
+
+        return $frontendController;
     }
 
     protected function getCurrentLanguageAspect(): LanguageAspect
@@ -2038,16 +1899,11 @@ abstract class AbstractMenuContentObject
     /**
      * Returns the currently configured "site" if a site is configured (= resolved) in the current request.
      *
-     * @return SiteInterface
+     * @return Site
      */
-    protected function getCurrentSite(): SiteInterface
+    protected function getCurrentSite(): Site
     {
-        try {
-            return GeneralUtility::makeInstance(SiteFinder::class)
-                ->getSiteByPageId((int)$this->getTypoScriptFrontendController()->id);
-        } catch (SiteNotFoundException $e) {
-            return new NullSite();
-        }
+        return $this->getTypoScriptFrontendController()->getSite();
     }
 
     /**
@@ -2088,7 +1944,7 @@ abstract class AbstractMenuContentObject
      */
     protected function hasParentMenuItemKey()
     {
-        return null !== $this->parentMenuArrItemKey;
+        return $this->parentMenuArrItemKey !== null;
     }
 
     /**
@@ -2128,5 +1984,32 @@ abstract class AbstractMenuContentObject
         }
 
         return null;
+    }
+
+    /**
+     * @param string $mode
+     * @return string
+     */
+    private function getMode(string $mode = ''): string
+    {
+        switch ($mode) {
+            case 'starttime':
+                $sortField = 'starttime';
+                break;
+            case 'lastUpdated':
+            case 'manual':
+                $sortField = 'lastUpdated';
+                break;
+            case 'tstamp':
+                $sortField = 'tstamp';
+                break;
+            case 'crdate':
+                $sortField = 'crdate';
+                break;
+            default:
+                $sortField = 'SYS_LASTCHANGED';
+        }
+
+        return $sortField;
     }
 }

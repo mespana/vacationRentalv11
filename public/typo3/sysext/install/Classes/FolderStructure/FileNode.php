@@ -41,7 +41,7 @@ class FileNode extends AbstractNode implements NodeInterface
      * @param NodeInterface $parent Parent object
      * @throws Exception\InvalidArgumentException
      */
-    public function __construct(array $structure, NodeInterface $parent = null)
+    public function __construct(array $structure, ?NodeInterface $parent = null)
     {
         if ($parent === null) {
             throw new InvalidArgumentException(
@@ -52,7 +52,7 @@ class FileNode extends AbstractNode implements NodeInterface
         $this->parent = $parent;
 
         // Ensure name is a single segment, but not a path like foo/bar or an absolute path /foo
-        if (strpos($structure['name'], '/') !== false) {
+        if (str_contains($structure['name'], '/')) {
             throw new InvalidArgumentException(
                 'File name must not contain forward slash',
                 1366222207
@@ -81,7 +81,14 @@ class FileNode extends AbstractNode implements NodeInterface
                     1380364362
                 );
             }
-            $this->targetContent = file_get_contents($structure['targetContentFile']);
+            $fileContent = file_get_contents($structure['targetContentFile']);
+            if ($fileContent === false) {
+                throw new InvalidArgumentException(
+                    'Error while reading targetContentFile ' . $structure['targetContentFile'],
+                    1380364363
+                );
+            }
+            $this->targetContent = $fileContent;
         }
     }
 

@@ -21,7 +21,7 @@ use TYPO3\CMS\Extbase\Object\Exception;
 
 /**
  * "Cannot reconstitute object" Exception
+ *
+ * @deprecated since v11, will be removed in v12. Drop along with ObjectManager / Container.
  */
-class CannotReconstituteObjectException extends Exception
-{
-}
+class CannotReconstituteObjectException extends Exception {}

@@ -69,7 +69,7 @@ class PageTsConfigLoader
     public function collect(array $rootLine): array
     {
         $tsData = [
-            'default' => $GLOBALS['TYPO3_CONF_VARS']['BE']['defaultPageTSconfig'] ?? ''
+            'default' => $GLOBALS['TYPO3_CONF_VARS']['BE']['defaultPageTSconfig'] ?? '',
         ];
         foreach ($rootLine as $page) {
             // Can happen when the rootline is given from BE context, we skip this
@@ -80,7 +80,7 @@ class PageTsConfigLoader
                 $includeTsConfigFileList = GeneralUtility::trimExplode(',', $page['tsconfig_includes'], true);
                 // Traversing list
                 foreach ($includeTsConfigFileList as $key => $includeTsConfigFile) {
-                    if (strpos($includeTsConfigFile, 'EXT:') === 0) {
+                    if (PathUtility::isExtensionPath($includeTsConfigFile)) {
                         [$includeTsConfigFileExtensionKey, $includeTsConfigFilename] = explode(
                             '/',
                             substr($includeTsConfigFile, 4),

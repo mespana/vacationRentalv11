@@ -33,14 +33,15 @@ use TYPO3\CMS\Core\Localization\LanguageServiceFactory;
 use TYPO3\CMS\Core\Localization\Locales;
 use TYPO3\CMS\Core\Log\LogManager;
 use TYPO3\CMS\Core\Middleware\NormalizedParamsAttribute as NormalizedParamsMiddleware;
+use TYPO3\CMS\Core\Middleware\ResponsePropagation as ResponsePropagationMiddleware;
+use TYPO3\CMS\Core\Middleware\VerifyHostHeader;
 use TYPO3\CMS\Core\Package\AbstractServiceProvider;
 use TYPO3\CMS\Core\Package\FailsafePackageManager;
 use TYPO3\CMS\Core\Package\PackageManager;
 use TYPO3\CMS\Core\Registry;
-use TYPO3\CMS\Core\Resource\ProcessedFileRepository;
-use TYPO3\CMS\Core\Resource\StorageRepository;
 use TYPO3\CMS\Core\TypoScript\Parser\ConstantConfigurationParser;
 use TYPO3\CMS\Install\Database\PermissionsCheck;
+use TYPO3\CMS\Install\Service\WebServerConfigurationFileService;
 
 /**
  * @internal
@@ -65,7 +66,8 @@ class ServiceProvider extends AbstractServiceProvider
             Service\LateBootService::class => [ static::class, 'getLateBootService' ],
             Service\LoadTcaService::class => [ static::class, 'getLoadTcaService' ],
             Service\SilentConfigurationUpgradeService::class => [ static::class, 'getSilentConfigurationUpgradeService' ],
-            Service\Typo3tempFileService::class => [ static::class, 'getTypo3tempFileService' ],
+            Service\SilentTemplateFileUpgradeService::class => [ static::class, 'getSilentTemplateFileUpgradeService' ],
+            Service\WebServerConfigurationFileService::class => [ static::class, 'getWebServerConfigurationFileService' ],
             Service\UpgradeWizardsService::class => [ static::class, 'getUpgradeWizardsService' ],
             Middleware\Installer::class => [ static::class, 'getInstallerMiddleware' ],
             Middleware\Maintenance::class => [ static::class, 'getMaintenanceMiddleware' ],
@@ -88,6 +90,7 @@ class ServiceProvider extends AbstractServiceProvider
     {
         return [
             'backend.routes' => [ static::class, 'configureBackendRoutes' ],
+            'icons' => [ static::class, 'configureIcons' ],
             CommandRegistry::class => [ static::class, 'configureCommands' ],
         ];
     }
@@ -98,6 +101,7 @@ class ServiceProvider extends AbstractServiceProvider
         $dispatcher = new MiddlewareDispatcher($requestHandler, [], $container);
 
         // Stack of middlewares, executed LIFO
+        $dispatcher->lazy(ResponsePropagationMiddleware::class);
         $dispatcher->lazy(Middleware\Installer::class);
         $dispatcher->add($container->get(Middleware\Maintenance::class));
         $dispatcher->lazy(NormalizedParamsMiddleware::class);
@@ -168,12 +172,17 @@ class ServiceProvider extends AbstractServiceProvider
             $container->get(ConfigurationManager::class)
         );
     }
-    public static function getTypo3tempFileService(ContainerInterface $container): Service\Typo3tempFileService
+
+    public static function getSilentTemplateFileUpgradeService(ContainerInterface $container): Service\SilentTemplateFileUpgradeService
     {
-        return new Service\Typo3tempFileService(
-            $container->get(ProcessedFileRepository::class),
-            $container->get(StorageRepository::class)
+        return new Service\SilentTemplateFileUpgradeService(
+            $container->get(WebServerConfigurationFileService::class)
         );
+    }
+
+    public static function getWebServerConfigurationFileService(ContainerInterface $container): Service\WebServerConfigurationFileService
+    {
+        return self::new($container, Service\WebServerConfigurationFileService::class);
     }
 
     public static function getUpgradeWizardsService(ContainerInterface $container): Service\UpgradeWizardsService
@@ -216,10 +225,12 @@ class ServiceProvider extends AbstractServiceProvider
         return new Controller\InstallerController(
             $container->get(Service\LateBootService::class),
             $container->get(Service\SilentConfigurationUpgradeService::class),
+            $container->get(Service\SilentTemplateFileUpgradeService::class),
             $container->get(ConfigurationManager::class),
             $container->get(SiteConfiguration::class),
             $container->get(Registry::class),
             $container->get(FailsafePackageManager::class),
+            $container->get(VerifyHostHeader::class),
             $container->get(PermissionsCheck::class)
         );
     }
@@ -227,7 +238,8 @@ class ServiceProvider extends AbstractServiceProvider
     public static function getLayoutController(ContainerInterface $container): Controller\LayoutController
     {
         return new Controller\LayoutController(
-            $container->get(Service\SilentConfigurationUpgradeService::class)
+            $container->get(Service\SilentConfigurationUpgradeService::class),
+            $container->get(Service\SilentTemplateFileUpgradeService::class)
         );
     }
 
@@ -241,7 +253,6 @@ class ServiceProvider extends AbstractServiceProvider
         return new Controller\MaintenanceController(
             $container->get(Service\LateBootService::class),
             $container->get(Service\ClearCacheService::class),
-            $container->get(Service\Typo3tempFileService::class),
             $container->get(ConfigurationManager::class),
             $container->get(PasswordHashFactory::class),
             $container->get(Locales::class)
@@ -299,9 +310,23 @@ class ServiceProvider extends AbstractServiceProvider
 
     public static function configureCommands(ContainerInterface $container, CommandRegistry $commandRegistry): CommandRegistry
     {
-        $commandRegistry->addLazyCommand('language:update', Command\LanguagePackCommand::class);
-        $commandRegistry->addLazyCommand('upgrade:run', Command\UpgradeWizardRunCommand::class);
-        $commandRegistry->addLazyCommand('upgrade:list', Command\UpgradeWizardListCommand::class);
+        $commandRegistry->addLazyCommand(
+            'language:update',
+            Command\LanguagePackCommand::class,
+            'Update the language files of all activated extensions',
+            false,
+            true
+        );
+        $commandRegistry->addLazyCommand(
+            'upgrade:run',
+            Command\UpgradeWizardRunCommand::class,
+            'Run upgrade wizard. Without arguments all available wizards will be run.'
+        );
+        $commandRegistry->addLazyCommand(
+            'upgrade:list',
+            Command\UpgradeWizardListCommand::class,
+            'List available upgrade wizards.'
+        );
         return $commandRegistry;
     }
 }

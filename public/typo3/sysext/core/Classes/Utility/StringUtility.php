@@ -21,6 +21,38 @@ namespace TYPO3\CMS\Core\Utility;
 class StringUtility
 {
     /**
+     * Casts applicable types (string, bool, finite numeric) to string.
+     *
+     * Any other type will be replaced by the `$default` value.
+     *
+     * @param mixed $value
+     */
+    public static function cast($value, ?string $default = null): ?string
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+
+        if (is_bool($value) || (is_numeric($value) && is_finite($value))) {
+            return (string)$value;
+        }
+
+        return $default;
+    }
+
+    /**
+     * Keeps only string types (filters out non-strings).
+     *
+     * Any other non-string type will be replaced by the `$default` value.
+     *
+     * @param mixed $value
+     */
+    public static function filter($value, ?string $default = null): ?string
+    {
+        return is_string($value) ? $value : $default;
+    }
+
+    /**
      * Returns TRUE if $haystack begins with $needle.
      * The input string is not trimmed before and search is done case sensitive.
      *
@@ -28,9 +60,11 @@ class StringUtility
      * @param string $needle Reference string which must be found as the "first part" of the full string
      * @throws \InvalidArgumentException
      * @return bool TRUE if $needle was found to be equal to the first part of $haystack
+     * @deprecated will be removed in TYPO3 v12.0. Use PHP's native str_starts_with() function instead.
      */
     public static function beginsWith($haystack, $needle)
     {
+        trigger_error('StringUtility::beginsWith() will be removed in TYPO3 v12.0. Use PHPs str_starts_with() function instead.', E_USER_DEPRECATED);
         // Sanitize $haystack and $needle
         if (is_array($haystack) || is_object($haystack) || $haystack === null || (string)$haystack != $haystack) {
             throw new \InvalidArgumentException(
@@ -57,9 +91,11 @@ class StringUtility
      * @param string $needle Reference string which must be found as the "last part" of the full string
      * @throws \InvalidArgumentException
      * @return bool TRUE if $needle was found to be equal to the last part of $haystack
+     * @deprecated will be removed in TYPO3 v12.0. Use PHP's native str_ends_with() function instead.
      */
     public static function endsWith($haystack, $needle)
     {
+        trigger_error('StringUtility::endsWith() will be removed in TYPO3 v12.0. Use PHPs str_ends_with() function instead.', E_USER_DEPRECATED);
         // Sanitize $haystack and $needle
         if (is_array($haystack) || is_object($haystack) || $haystack === null || (string)$haystack != $haystack) {
             throw new \InvalidArgumentException(
@@ -152,6 +188,18 @@ class StringUtility
     }
 
     /**
+     * Takes a comma-separated list and removes all duplicates.
+     * If a value in the list is trim(empty), the value is ignored.
+     *
+     * @param string $list Accept a comma-separated list of values.
+     * @return string Returns the list without any duplicates of values, space around values are trimmed.
+     */
+    public static function uniqueList(string $list): string
+    {
+        return implode(',', array_unique(GeneralUtility::trimExplode(',', $list, true)));
+    }
+
+    /**
      * Works the same as str_pad() except that it correctly handles strings with multibyte characters
      * and takes an additional optional argument $encoding.
      *
@@ -172,25 +220,61 @@ class StringUtility
 
         switch ($pad_type) {
             case STR_PAD_RIGHT:
-                $string .= str_repeat($pad_string, (int)(($length - $len)/$pad_string_len));
+                $string .= str_repeat($pad_string, (int)(($length - $len) / $pad_string_len));
                 $string .= mb_substr($pad_string, 0, ($length - $len) % $pad_string_len);
                 return $string;
 
             case STR_PAD_LEFT:
-                $leftPad = str_repeat($pad_string, (int)(($length - $len)/$pad_string_len));
+                $leftPad = str_repeat($pad_string, (int)(($length - $len) / $pad_string_len));
                 $leftPad .= mb_substr($pad_string, 0, ($length - $len) % $pad_string_len);
                 return $leftPad . $string;
 
             case STR_PAD_BOTH:
-                $leftPadCount = (int)(($length - $len)/2);
+                $leftPadCount = (int)(($length - $len) / 2);
                 $len += $leftPadCount;
                 $padded = ((int)($leftPadCount / $pad_string_len)) * $pad_string_len;
                 $leftPad = str_repeat($pad_string, (int)($leftPadCount / $pad_string_len));
                 $leftPad .= mb_substr($pad_string, 0, $leftPadCount - $padded);
-                $string = $leftPad . $string . str_repeat($pad_string, ($length - $len)/$pad_string_len);
+                $string = $leftPad . $string . str_repeat($pad_string, (int)(($length - $len) / $pad_string_len));
                 $string .= mb_substr($pad_string, 0, ($length - $len) % $pad_string_len);
                 return $string;
         }
         return $string;
+    }
+
+    /**
+     * Returns base64 encoded value with a URL and filename safe alphabet
+     * according to https://tools.ietf.org/html/rfc4648#section-5
+     *
+     * The difference to classic base64 is, that the result
+     * alphabet is adjusted like shown below, padding (`=`)
+     * is stripped completely:
+     *  + position #62: `+` -> `-` (minus)
+     *  + position #63: `/` -> `_` (underscore)
+     *
+     * @param string $value raw value
+     * @return string base64url encoded string
+     */
+    public static function base64urlEncode(string $value): string
+    {
+        return strtr(base64_encode($value), ['+' => '-', '/' => '_', '=' => '']);
+    }
+
+    /**
+     * Returns base64 decoded value with a URL and filename safe alphabet
+     * according to https://tools.ietf.org/html/rfc4648#section-5
+     *
+     * The difference to classic base64 is, that the result
+     * alphabet is adjusted like shown below, padding (`=`)
+     * is stripped completely:
+     *  + position #62: `-` (minus)      -> `+`
+     *  + position #63: `_` (underscore) -> `/`
+     *
+     * @param string $value base64url decoded string
+     * @return string raw value
+     */
+    public static function base64urlDecode(string $value): string
+    {
+        return base64_decode(strtr($value, ['-' => '+', '_' => '/']));
     }
 }

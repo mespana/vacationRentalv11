@@ -36,7 +36,7 @@ final class BeforeHistoryRollbackStartEvent
     private $diff;
 
     /**
-     * @var BackendUserAuthentication
+     * @var BackendUserAuthentication|null
      */
     private $backendUserAuthentication;
 
@@ -51,9 +51,9 @@ final class BeforeHistoryRollbackStartEvent
      * @param string $rollbackFields
      * @param array $diff
      * @param RecordHistoryRollback $recordHistoryRollback
-     * @param BackendUserAuthentication $backendUserAuthentication
+     * @param BackendUserAuthentication|null $backendUserAuthentication
      */
-    public function __construct(string $rollbackFields, array $diff, RecordHistoryRollback $recordHistoryRollback, BackendUserAuthentication $backendUserAuthentication = null)
+    public function __construct(string $rollbackFields, array $diff, RecordHistoryRollback $recordHistoryRollback, ?BackendUserAuthentication $backendUserAuthentication = null)
     {
         $this->rollbackFields = $rollbackFields;
         $this->diff = $diff;
@@ -76,7 +76,7 @@ final class BeforeHistoryRollbackStartEvent
         return $this->diff;
     }
 
-    public function getBackendUserAuthentication(): BackendUserAuthentication
+    public function getBackendUserAuthentication(): ?BackendUserAuthentication
     {
         return $this->backendUserAuthentication;
     }

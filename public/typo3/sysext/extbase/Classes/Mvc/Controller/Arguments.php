@@ -15,9 +15,9 @@
 
 namespace TYPO3\CMS\Extbase\Mvc\Controller;
 
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Error\Result;
 use TYPO3\CMS\Extbase\Mvc\Exception\NoSuchArgumentException;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
 
 /**
  * A composite of controller arguments
@@ -25,11 +25,6 @@ use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
  */
 class Arguments extends \ArrayObject
 {
-    /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
-     */
-    protected $objectManager;
-
     /**
      * @var array Names of the arguments contained by this object
      */
@@ -39,14 +34,6 @@ class Arguments extends \ArrayObject
      * @var array
      */
     protected $argumentShortNames = [];
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
-    {
-        $this->objectManager = $objectManager;
-    }
 
     /**
      * Constructor. If this one is removed, reflection breaks.
@@ -63,7 +50,10 @@ class Arguments extends \ArrayObject
      * @param mixed $offset Offset - not used here
      * @param mixed $value The argument
      * @throws \InvalidArgumentException if the argument is not a valid Controller Argument object
+     * @todo Set parameter type for $offset and $value to mixed or correct union type as breaking change in v12.
+     * @todo Set return type to mixed as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function offsetSet($offset, $value)
     {
         if (!$value instanceof Argument) {
@@ -79,7 +69,10 @@ class Arguments extends \ArrayObject
      *
      * @param mixed $value The value
      * @throws \InvalidArgumentException if the argument is not a valid Controller Argument object
+     * @todo Set parameter type for $value to mixed or correct union type as breaking change in v12.
+     * @todo Set return type to void as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function append($value)
     {
         if (!$value instanceof Argument) {
@@ -92,7 +85,10 @@ class Arguments extends \ArrayObject
      * Unsets an argument
      *
      * @param mixed $offset Offset
+     * @todo Set parameter type for $offset to mixed or correct union type as breaking change in v12.
+     * @todo Set return type to void as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function offsetUnset($offset)
     {
         $translatedOffset = $this->translateToLongArgumentName($offset);
@@ -108,7 +104,10 @@ class Arguments extends \ArrayObject
      *
      * @param mixed $offset Offset
      * @return bool
+     * @todo Set parameter type for $offset to mixed or correct union type as breaking change in v12.
+     * @todo Set return type to bool as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function offsetExists($offset)
     {
         $translatedOffset = $this->translateToLongArgumentName($offset);
@@ -121,7 +120,10 @@ class Arguments extends \ArrayObject
      * @param mixed $offset Offset
      * @return Argument The requested argument object
      * @throws \TYPO3\CMS\Extbase\Mvc\Exception\NoSuchArgumentException if the argument does not exist
+     * @todo Set parameter type for $offset to mixed as breaking change in v12.
+     * @todo Set return type to mixed as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function offsetGet($offset)
     {
         $translatedOffset = $this->translateToLongArgumentName($offset);
@@ -144,8 +146,7 @@ class Arguments extends \ArrayObject
      */
     public function addNewArgument($name, $dataType = 'Text', $isRequired = false, $defaultValue = null)
     {
-        /** @var Argument $argument */
-        $argument = $this->objectManager->get(Argument::class, $name, $dataType);
+        $argument = GeneralUtility::makeInstance(Argument::class, $name, $dataType);
         $argument->setRequired($isRequired);
         $argument->setDefaultValue($defaultValue);
         $this->addArgument($argument);
@@ -286,9 +287,6 @@ class Arguments extends \ArrayObject
         /** @var Argument $argument */
         foreach ($this as $argument) {
             $argumentValidationResults = $argument->validate();
-            if ($argumentValidationResults === null) {
-                continue;
-            }
             $results->forProperty($argument->getName())->merge($argumentValidationResults);
         }
         return $results;

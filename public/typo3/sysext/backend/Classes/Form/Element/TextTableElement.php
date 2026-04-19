@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 /*
  * This file is part of the TYPO3 CMS project.
  *
@@ -15,16 +17,26 @@
 
 namespace TYPO3\CMS\Backend\Form\Element;
 
+use TYPO3\CMS\Backend\Form\Behavior\OnFieldChangeTrait;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
 
 /**
- * Generation of TCEform elements of the type "text"
+ * Render the table editor
+ * @internal This class is a TYPO3 Backend implementation and is not considered part of the Public TYPO3 API.
  */
 class TextTableElement extends AbstractFormElement
 {
+    use OnFieldChangeTrait;
+
+    /**
+     * Number of new rows to add in bottom of wizard
+     */
+    protected int $numNewRows = 1;
+
     /**
      * Default field information enabled for this element.
      *
@@ -48,7 +60,7 @@ class TextTableElement extends AbstractFormElement
         'otherLanguageContent' => [
             'renderType' => 'otherLanguageContent',
             'after' => [
-                'localizationStateSelector'
+                'localizationStateSelector',
             ],
         ],
         'defaultLanguageDifferences' => [
@@ -56,17 +68,6 @@ class TextTableElement extends AbstractFormElement
             'after' => [
                 'otherLanguageContent',
             ],
-        ],
-    ];
-
-    /**
-     * This renderType adds the "table wizard icon" by default (on not new records)
-     *
-     * @var array
-     */
-    protected $defaultFieldControl = [
-        'tableWizard' => [
-            'renderType' => 'tableWizard',
         ],
     ];
 
@@ -92,12 +93,11 @@ class TextTableElement extends AbstractFormElement
 
         $itemValue = $parameterArray['itemFormElValue'];
         $config = $parameterArray['fieldConf']['config'];
-        $evalList = GeneralUtility::trimExplode(',', $config['eval'], true);
-        $cols = MathUtility::forceIntegerInRange($config['cols'] ?: $this->defaultInputWidth, $this->minimumInputWidth, $this->maxInputWidth);
-        $width = $this->formMaxWidth($cols);
+        $evalList = GeneralUtility::trimExplode(',', $config['eval'] ?? '', true);
 
         // Setting number of rows
-        $rows = MathUtility::forceIntegerInRange($config['rows'] ?: 5, 1, 20);
+        $rows = $config['rows'] ?? 0;
+        $rows = MathUtility::forceIntegerInRange($rows ?: 5, 1, 20);
         $originalRows = $rows;
         $itemFormElementValueLength = strlen($itemValue);
         if ($itemFormElementValueLength > $this->charactersPerRow * 2) {
@@ -115,13 +115,13 @@ class TextTableElement extends AbstractFormElement
         $fieldInformationHtml = $fieldInformationResult['html'];
         $resultArray = $this->mergeChildReturnIntoExistingResult($resultArray, $fieldInformationResult, false);
 
-        if ($config['readOnly']) {
+        if ($config['readOnly'] ?? false) {
             $html = [];
             $html[] = '<div class="formengine-field-item t3js-formengine-field-item">';
             $html[] =   $fieldInformationHtml;
             $html[] =   '<div class="form-wizards-wrap">';
             $html[] =       '<div class="form-wizards-element">';
-            $html[] =           '<div class="form-control-wrap" style="max-width: ' . $width . 'px">';
+            $html[] =           '<div class="form-control-wrap" style="overflow: auto;">';
             $html[] =               '<textarea class="form-control" rows="' . $rows . '" disabled>';
             $html[] =                   htmlspecialchars($itemValue);
             $html[] =               '</textarea>';
@@ -144,7 +144,7 @@ class TextTableElement extends AbstractFormElement
                     $evalObj = GeneralUtility::makeInstance($func);
                     if (method_exists($evalObj, 'deevaluateFieldValue')) {
                         $_params = [
-                            'value' => $itemValue
+                            'value' => $itemValue,
                         ];
                         $itemValue = $evalObj->deevaluateFieldValue($_params);
                     }
@@ -154,24 +154,27 @@ class TextTableElement extends AbstractFormElement
 
         $fieldId = StringUtility::getUniqueId('formengine-textarea-');
 
-        $attributes = [
-            'id' => $fieldId,
-            'name' => htmlspecialchars($parameterArray['itemFormElName']),
-            'data-formengine-validation-rules' => $this->getValidationDataAsJsonString($config),
-            'data-formengine-input-name' => htmlspecialchars($parameterArray['itemFormElName']),
-            'rows' => (string)$rows,
-            'wrap' => (string)($config['wrap'] ?: 'virtual'),
-            'onChange' => implode('', $parameterArray['fieldChangeFunc']),
-        ];
+        $attributes = array_merge(
+            [
+                'id' => $fieldId,
+                'name' => htmlspecialchars($parameterArray['itemFormElName']),
+                'data-formengine-validation-rules' => $this->getValidationDataAsJsonString($config),
+                'data-formengine-input-name' => htmlspecialchars($parameterArray['itemFormElName']),
+                'rows' => (string)$rows,
+                'wrap' => (string)(($config['wrap'] ?? 'virtual') ?: 'virtual'),
+                'hidden' => 'true',
+            ],
+            $this->getOnFieldChangeAttrs('change', $parameterArray['fieldChangeFunc'] ?? [])
+        );
         $classes = [
             'form-control',
             't3js-formengine-textarea',
             'formengine-textarea',
         ];
-        if ($config['fixedFont']) {
+        if ($config['fixedFont'] ?? false) {
             $classes[] = 'text-monospace';
         }
-        if ($config['enableTabulator']) {
+        if ($config['enableTabulator'] ?? false) {
             $classes[] = 't3js-enable-tab';
         }
         $attributes['class'] = implode(' ', $classes);
@@ -198,13 +201,14 @@ class TextTableElement extends AbstractFormElement
         $html = [];
         $html[] = '<div class="formengine-field-item t3js-formengine-field-item">';
         $html[] =   $fieldInformationHtml;
-        $html[] =   '<div class="form-control-wrap" style="max-width: ' . $width . 'px">';
+        $html[] =   '<div class="form-control-wrap" style="overflow: auto">';
         $html[] =       '<div class="form-wizards-wrap">';
-        $html[] =           '<div class="form-wizards-element">';
+        $html[] =           $this->getTableWizard($attributes['id']);
+        $html[] =           '<div>';
         $html[] =               '<textarea ' . GeneralUtility::implodeAttributes($attributes, true) . '>' . htmlspecialchars($itemValue) . '</textarea>';
         $html[] =           '</div>';
         if (!empty($fieldControlHtml)) {
-            $html[] =           '<div class="form-wizards-items-aside">';
+            $html[] =           '<div class="form-wizards-items-aside form-wizards-items-aside--field-control">';
             $html[] =               '<div class="btn-group">';
             $html[] =                   $fieldControlHtml;
             $html[] =               '</div>';
@@ -219,11 +223,13 @@ class TextTableElement extends AbstractFormElement
         $html[] =   '</div>';
         $html[] = '</div>';
 
-        $resultArray['requireJsModules'][] = ['TYPO3/CMS/Backend/FormEngine/Element/TextTableElement' => '
-            function(TextTableElement) {
-                new TextTableElement(' . GeneralUtility::quoteJSvalue($fieldId) . ');
-            }'
-        ];
+        $resultArray['requireJsModules'][] = JavaScriptModuleInstruction::forRequireJS(
+            'TYPO3/CMS/Backend/FormEngine/Element/TextTableElement'
+        )->instance($fieldId);
+
+        $resultArray['requireJsModules'][] = JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/Element/TableWizardElement');
+        $resultArray['additionalInlineLanguageLabelFiles'][] = 'EXT:core/Resources/Private/Language/locallang_wizards.xlf';
+
         $resultArray['html'] = implode(LF, $html);
         return $resultArray;
     }
@@ -234,5 +240,28 @@ class TextTableElement extends AbstractFormElement
     protected function getBackendUserAuthentication()
     {
         return $GLOBALS['BE_USER'];
+    }
+
+    /**
+     * Creates the HTML for the Table Wizard:
+     *
+     * @return string HTML for the table wizard
+     */
+    protected function getTableWizard(string $dataId): string
+    {
+        $row = $this->data['databaseRow'];
+        $delimiter = ($row['table_delimiter'][0] ?? false) ? chr((int)$row['table_delimiter'][0]) : '|';
+        $enclosure = ($row['table_enclosure'][0] ?? false) ? chr((int)$row['table_enclosure'][0]) : '';
+
+        return sprintf(
+            '<typo3-backend-table-wizard %s></typo3-backend-table-wizard>',
+            GeneralUtility::implodeAttributes([
+                'type' => 'input',
+                'append-rows' => (string)$this->numNewRows,
+                'selector' => '#' . $dataId,
+                'delimiter' => $delimiter,
+                'enclosure' => $enclosure,
+            ], true)
+        );
     }
 }

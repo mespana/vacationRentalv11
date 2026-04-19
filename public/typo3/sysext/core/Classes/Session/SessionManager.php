@@ -71,15 +71,15 @@ class SessionManager implements SingletonInterface
      *
      * @param SessionBackendInterface $backend see constants
      * @param int $userId
-     * @param AbstractUserAuthentication $userAuthentication
+     * @param AbstractUserAuthentication|null $userAuthentication
      */
-    public function invalidateAllSessionsByUserId(SessionBackendInterface $backend, int $userId, AbstractUserAuthentication $userAuthentication = null)
+    public function invalidateAllSessionsByUserId(SessionBackendInterface $backend, int $userId, ?AbstractUserAuthentication $userAuthentication = null)
     {
         $sessionToRenew = '';
         $hashedSessionToRenew = '';
         // Prevent destroying the session of the current user session, but renew session id
         if ($userAuthentication !== null && (int)$userAuthentication->user['uid'] === $userId) {
-            $sessionToRenew = $userAuthentication->getSessionId();
+            $sessionToRenew = $userAuthentication->getSession()->getIdentifier();
         }
         if ($sessionToRenew !== '' && $backend instanceof HashableSessionBackendInterface) {
             $hashedSessionToRenew = $backend->hash($sessionToRenew);

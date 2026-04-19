@@ -76,7 +76,7 @@ abstract class AbstractDriver implements DriverInterface
      */
     protected function isValidFilename($fileName)
     {
-        if (strpos($fileName, '/') !== false) {
+        if (str_contains($fileName, '/')) {
             return false;
         }
         if (!preg_match('/^[\\pL\\d[:blank:]._-]*$/u', $fileName)) {
@@ -128,7 +128,7 @@ abstract class AbstractDriver implements DriverInterface
      * Returns a temporary path for a given file, including the file extension.
      *
      * @param string $fileIdentifier
-     * @return string
+     * @return non-empty-string
      */
     protected function getTemporaryPathForFile($fileIdentifier)
     {

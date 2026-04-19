@@ -7,12 +7,12 @@ $EM_CONF[$_EXTKEY] = [
     'state' => 'stable',
     'author' => 'TYPO3 Core Team',
     'author_email' => 'typo3cms@typo3.org',
-    'version' => '10.4.23',
+    'version' => '11.5.41',
     'constraints' => [
         'depends' => [
-            'typo3' => '10.4.23',
-            'fluid' => '10.4.23',
-            'frontend' => '10.4.23',
+            'typo3' => '11.5.41',
+            'fluid' => '11.5.41',
+            'frontend' => '11.5.41',
         ],
         'conflicts' => [],
         'suggests' => [],

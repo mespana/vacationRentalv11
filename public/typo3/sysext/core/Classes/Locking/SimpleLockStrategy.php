@@ -28,8 +28,8 @@ class SimpleLockStrategy implements LockingStrategyInterface
 {
     use BlockSerializationTrait;
 
-    const FILE_LOCK_FOLDER = 'lock/';
-    const DEFAULT_PRIORITY = 50;
+    public const FILE_LOCK_FOLDER = 'lock/';
+    public const DEFAULT_PRIORITY = 50;
 
     /**
      * @var string File path used for this lock
@@ -114,7 +114,7 @@ class SimpleLockStrategy implements LockingStrategyInterface
         $success = true;
         if (
             GeneralUtility::isAllowedAbsPath($this->filePath)
-            && GeneralUtility::isFirstPartOfStr($this->filePath, Environment::getVarPath() . '/' . self::FILE_LOCK_FOLDER)
+            && str_starts_with($this->filePath, Environment::getVarPath() . '/' . self::FILE_LOCK_FOLDER)
         ) {
             if (@unlink($this->filePath) === false) {
                 $success = false;

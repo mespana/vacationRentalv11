@@ -19,6 +19,7 @@ use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Tree\View\PageTreeView;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Configuration\Features;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Expression\CompositeExpression;
@@ -43,7 +44,7 @@ class LiveSearch
     /**
      * @var int
      */
-    const RECURSIVE_PAGE_LEVEL = 99;
+    public const RECURSIVE_PAGE_LEVEL = 99;
 
     /**
      * @var string
@@ -88,13 +89,7 @@ class LiveSearch
     public function find($searchQuery)
     {
         $recordArray = [];
-        $pageList = [];
-        $mounts = $this->getBackendUser()->returnWebmounts();
-        foreach ($mounts as $pageId) {
-            $pageList[] = $this->getAvailablePageIds($pageId, self::RECURSIVE_PAGE_LEVEL);
-        }
-        $pageIdList = array_unique(explode(',', implode(',', $pageList)));
-        unset($pageList);
+        $pageIdList = $this->getPageIdList();
         if ($this->queryParser->isValidCommand($searchQuery)) {
             $this->setQueryString($this->queryParser->getSearchQueryValue($searchQuery));
             $tableName = $this->queryParser->getTableNameFromCommand($searchQuery);
@@ -106,6 +101,22 @@ class LiveSearch
             $recordArray = $this->findByGlobalTableList($pageIdList);
         }
         return $recordArray;
+    }
+
+    /**
+     * List of available page uids for user, empty array for admin users.
+     */
+    protected function getPageIdList(): array
+    {
+        $pageList = [];
+        if ($this->getBackendUser()->isAdmin()) {
+            return $pageList;
+        }
+        $mounts = $this->getBackendUser()->returnWebmounts();
+        foreach ($mounts as $pageId) {
+            $pageList[] = $this->getAvailablePageIds($pageId, self::RECURSIVE_PAGE_LEVEL);
+        }
+        return array_unique(explode(',', implode(',', $pageList)));
     }
 
     /**
@@ -171,24 +182,25 @@ class LiveSearch
                 ->select('*')
                 ->from($tableName)
                 ->where(
-                    $queryBuilder->expr()->in(
-                        'pid',
-                        $queryBuilder->createNamedParameter($pageIdList, Connection::PARAM_INT_ARRAY)
-                    ),
                     $this->makeQuerySearchByTable($queryBuilder, $tableName, $fieldsToSearchWithin)
                 )
                 ->setFirstResult($firstResult)
                 ->setMaxResults($maxResults);
 
+            if ($pageIdList !== []) {
+                $queryBuilder->andWhere(
+                    $queryBuilder->expr()->in(
+                        'pid',
+                        $queryBuilder->createNamedParameter($pageIdList, Connection::PARAM_INT_ARRAY)
+                    )
+                );
+            }
+
             if ($tableName === 'pages' && $this->userPermissions) {
                 $queryBuilder->andWhere($this->userPermissions);
             }
 
-            $orderBy = $GLOBALS['TCA'][$tableName]['ctrl']['sortby'] ?: $GLOBALS['TCA'][$tableName]['ctrl']['default_sortby'];
-            foreach (QueryHelper::parseOrderBy((string)$orderBy) as $orderPair) {
-                [$fieldName, $order] = $orderPair;
-                $queryBuilder->addOrderBy($fieldName, $order);
-            }
+            $queryBuilder->addOrderBy('uid', 'DESC');
 
             $getRecordArray = $this->getRecordArray($queryBuilder, $tableName);
         }
@@ -208,22 +220,22 @@ class LiveSearch
     protected function getRecordArray($queryBuilder, $tableName)
     {
         $collect = [];
-        $result = $queryBuilder->execute();
+        $result = $queryBuilder->executeQuery();
         $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             BackendUtility::workspaceOL($tableName, $row);
             if (!is_array($row)) {
                 continue;
             }
-            $onlineUid = $row['t3ver_oid'] ?: $row['uid'];
+            $onlineUid = ($row['t3ver_oid'] ?? false) ?: $row['uid'];
             $title = 'id=' . $row['uid'] . ', pid=' . $row['pid'];
             $collect[$onlineUid] = [
                 'id' => $tableName . ':' . $row['uid'],
                 'pageId' => $tableName === 'pages' ? $row['uid'] : $row['pid'],
-                'typeLabel' =>  htmlspecialchars($this->getTitleOfCurrentRecordType($tableName)),
+                'typeLabel' => $this->getTitleOfCurrentRecordType($tableName),
                 'iconHTML' => '<span title="' . htmlspecialchars($title) . '">' . $iconFactory->getIconForRecord($tableName, $row, Icon::SIZE_SMALL)->render() . '</span>',
-                'title' => htmlspecialchars(BackendUtility::getRecordTitle($tableName, $row)),
-                'editLink' => htmlspecialchars($this->getEditLink($tableName, $row))
+                'title' => BackendUtility::getRecordTitle($tableName, $row),
+                'editLink' => $this->getEditLink($tableName, $row),
             ];
         }
         return $collect;
@@ -242,9 +254,11 @@ class LiveSearch
         $backendUser = $this->getBackendUser();
         $editLink = '';
         if ($tableName === 'pages') {
-            $permsEdit = $backendUser->calcPerms(BackendUtility::getRecord('pages', $row['uid']) ?? []) & Permission::PAGE_EDIT;
+            $localCalcPerms = new Permission($backendUser->calcPerms(BackendUtility::getRecord('pages', $row['uid']) ?? []));
+            $permsEdit = $localCalcPerms->editPagePermissionIsGranted();
         } else {
-            $permsEdit = $backendUser->calcPerms(BackendUtility::readPageAccess($row['pid'], $this->userPermissions) ?: []) & Permission::CONTENT_EDIT;
+            $calcPerms = new Permission($backendUser->calcPerms(BackendUtility::readPageAccess($row['pid'], $this->userPermissions) ?: []));
+            $permsEdit = $calcPerms->editContentPermissionIsGranted();
         }
         // "Edit" link - Only with proper edit permissions
         if (!($GLOBALS['TCA'][$tableName]['ctrl']['readOnly'] ?? false)
@@ -262,7 +276,7 @@ class LiveSearch
             $returnUrl = (string)$uriBuilder->buildUriFromRoute('web_list', ['id' => $row['pid']]);
             $editLink = (string)$uriBuilder->buildUriFromRoute('record_edit', [
                 'edit[' . $tableName . '][' . $row['uid'] . ']' => 'edit',
-                'returnUrl' => $returnUrl
+                'returnUrl' => $returnUrl,
             ]);
         }
         return $editLink;
@@ -287,7 +301,7 @@ class LiveSearch
      * @param array $fieldsToSearchWithin User right based visible fields where we can search within.
      * @return CompositeExpression
      */
-    protected function makeQuerySearchByTable(QueryBuilder &$queryBuilder, $tableName, array $fieldsToSearchWithin)
+    protected function makeQuerySearchByTable(QueryBuilder $queryBuilder, $tableName, array $fieldsToSearchWithin)
     {
         $constraints = [];
 
@@ -300,9 +314,9 @@ class LiveSearch
                 ) {
                     continue;
                 }
-                $fieldConfig = $GLOBALS['TCA'][$tableName]['columns'][$fieldName]['config'];
-                $fieldType = $fieldConfig['type'];
-                $evalRules = $fieldConfig['eval'] ?: '';
+                $fieldConfig = $GLOBALS['TCA'][$tableName]['columns'][$fieldName]['config'] ?? [];
+                $fieldType = $fieldConfig['type'] ?? '';
+                $evalRules = $fieldConfig['eval'] ?? '';
 
                 // Assemble the search condition only if the field is an integer, or is uid or pid
                 if ($fieldName === 'uid'
@@ -311,7 +325,7 @@ class LiveSearch
                 ) {
                     $constraints[] = $queryBuilder->expr()->eq(
                         $fieldName,
-                        $queryBuilder->createNamedParameter($this->queryString, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($this->queryString, Connection::PARAM_INT)
                     );
                 } elseif ($fieldType === 'text'
                     || $fieldType === 'flex'
@@ -319,11 +333,11 @@ class LiveSearch
                     || ($fieldType === 'input' && (!$evalRules || !preg_match('/\b(?:date|time|int)\b/', $evalRules)))
                 ) {
                     // Otherwise and if the field makes sense to be searched, assemble a like condition
-                    $constraints[] = $constraints[] = $queryBuilder->expr()->like(
+                    $constraints[] = $queryBuilder->expr()->like(
                         $fieldName,
                         $queryBuilder->createNamedParameter(
-                            '%' . $queryBuilder->escapeLikeWildcards((int)$this->queryString) . '%',
-                            \PDO::PARAM_STR
+                            '%' . $queryBuilder->escapeLikeWildcards($this->queryString) . '%',
+                            Connection::PARAM_STR
                         )
                     );
                 }
@@ -334,34 +348,40 @@ class LiveSearch
                 if (!isset($GLOBALS['TCA'][$tableName]['columns'][$fieldName])) {
                     continue;
                 }
-                $fieldConfig = &$GLOBALS['TCA'][$tableName]['columns'][$fieldName]['config'];
-                $fieldType = $fieldConfig['type'];
-                $evalRules = $fieldConfig['eval'] ?: '';
+                $fieldConfig = $GLOBALS['TCA'][$tableName]['columns'][$fieldName]['config'] ?? [];
+                $fieldType = $fieldConfig['type'] ?? '';
+                $evalRules = $fieldConfig['eval'] ?? '';
 
                 // Check whether search should be case-sensitive or not
                 $searchConstraint = $queryBuilder->expr()->andX(
                     $queryBuilder->expr()->comparison(
                         'LOWER(' . $queryBuilder->quoteIdentifier($fieldName) . ')',
                         'LIKE',
-                        $queryBuilder->createNamedParameter(mb_strtolower($like), \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter(mb_strtolower($like), Connection::PARAM_STR)
                     )
                 );
 
-                if (is_array($fieldConfig['search'])) {
+                if (is_array($fieldConfig['search'] ?? false)) {
                     if (in_array('case', $fieldConfig['search'], true)) {
                         // Replace case insensitive default constraint
                         $searchConstraint = $queryBuilder->expr()->andX(
                             $queryBuilder->expr()->like(
                                 $fieldName,
-                                $queryBuilder->createNamedParameter($like, \PDO::PARAM_STR)
+                                $queryBuilder->createNamedParameter($like, Connection::PARAM_STR)
                             )
                         );
                     }
                     // Apply additional condition, if any
-                    if ($fieldConfig['search']['andWhere']) {
-                        $searchConstraint->add(
-                            QueryHelper::stripLogicalOperatorPrefix($fieldConfig['search']['andWhere'])
-                        );
+                    if ($fieldConfig['search']['andWhere'] ?? false) {
+                        if (GeneralUtility::makeInstance(Features::class)->isFeatureEnabled('runtimeDbQuotingOfTcaConfiguration')) {
+                            $searchConstraint->add(
+                                QueryHelper::stripLogicalOperatorPrefix(QueryHelper::quoteDatabaseIdentifiers($queryBuilder->getConnection(), $fieldConfig['search']['andWhere']))
+                            );
+                        } else {
+                            $searchConstraint->add(
+                                QueryHelper::stripLogicalOperatorPrefix($fieldConfig['search']['andWhere'])
+                            );
+                        }
                     }
                 }
                 // Assemble the search condition only if the field makes sense to be searched
@@ -455,7 +475,7 @@ class LiveSearch
         $tree->makeHTML = 0;
         $tree->fieldArray = ['uid', 'php_tree_stop'];
         if ($depth) {
-            $tree->getTree($id, $depth, '');
+            $tree->getTree($id, $depth);
         }
         $tree->ids[] = $id;
         // add workspace pid - workspace permissions are taken into account by where clause later

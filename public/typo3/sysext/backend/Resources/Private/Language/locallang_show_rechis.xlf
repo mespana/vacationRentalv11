@@ -4,7 +4,7 @@
 		<header/>
 		<body>
 			<trans-unit id="title" resname="title">
-				<source>Show record history</source>
+				<source>Record History / Undo</source>
 			</trans-unit>
 			<trans-unit id="time" resname="time">
 				<source>Time</source>
@@ -14,6 +14,9 @@
 			</trans-unit>
 			<trans-unit id="user" resname="user">
 				<source>User</source>
+			</trans-unit>
+			<trans-unit id="workspace" resname="workspace">
+				<source>Workspace</source>
 			</trans-unit>
 			<trans-unit id="tableUid" resname="tableUid">
 				<source>Table:uid (Title)</source>
@@ -42,6 +45,9 @@
 			<trans-unit id="revertField" resname="revertField">
 				<source>Rollback single field</source>
 			</trans-unit>
+			<trans-unit id="userNotFound" resname="userNotFound">
+				<source>[Not Found]</source>
+			</trans-unit>
 			<trans-unit id="externalChange" resname="externalChange">
 				<source>Intermediate external change!</source>
 			</trans-unit>
@@ -58,10 +64,10 @@
 				<source>unMark this change</source>
 			</trans-unit>
 			<trans-unit id="elementHistory" resname="elementHistory">
-				<source>You are currently seeing the history for an element.</source>
+				<source>You are currently seeing the history for an element</source>
 			</trans-unit>
 			<trans-unit id="elementHistory_link" resname="elementHistory_link">
-				<source>Show the full page history!</source>
+				<source>Show the full page history</source>
 			</trans-unit>
 			<trans-unit id="linkRecordHistory" resname="linkRecordHistory">
 				<source>Limit history to this record</source>
@@ -111,11 +117,8 @@
 			<trans-unit id="yes" resname="yes">
 				<source>Yes</source>
 			</trans-unit>
-			<trans-unit id="showInsertDelete" resname="showInsertDelete">
-				<source>Show inserts/deletes of records</source>
-			</trans-unit>
 			<trans-unit id="noDifferences" resname="noDifferences">
-				<source>There are no differences to the current page!</source>
+				<source>There are no differences to the current page</source>
 			</trans-unit>
 			<trans-unit id="editLockIsActive" resname="editLockIsActive">
 				<source>Editing is blocked for non-admins</source>

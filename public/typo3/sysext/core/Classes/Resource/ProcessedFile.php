@@ -16,6 +16,7 @@
 namespace TYPO3\CMS\Core\Resource;
 
 use TYPO3\CMS\Core\Resource\Processing\TaskTypeRegistry;
+use TYPO3\CMS\Core\Resource\Service\ConfigurationService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 
@@ -49,13 +50,13 @@ class ProcessedFile extends AbstractFile
      * Basic processing context to get a processed image with smaller
      * width/height to render a preview
      */
-    const CONTEXT_IMAGEPREVIEW = 'Image.Preview';
+    public const CONTEXT_IMAGEPREVIEW = 'Image.Preview';
     /**
      * Standard processing context for the frontend, that was previously
      * in \TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer::getImgResource which only takes cropping, masking and scaling
      * into account
      */
-    const CONTEXT_IMAGECROPSCALEMASK = 'Image.CropScaleMask';
+    public const CONTEXT_IMAGECROPSCALEMASK = 'Image.CropScaleMask';
 
     /**
      * Processing context, i.e. the type of processing done
@@ -120,9 +121,9 @@ class ProcessedFile extends AbstractFile
      * @param File $originalFile
      * @param string $taskType
      * @param array $processingConfiguration
-     * @param array $databaseRow
+     * @param array|null $databaseRow
      */
-    public function __construct(File $originalFile, $taskType, array $processingConfiguration, array $databaseRow = null)
+    public function __construct(File $originalFile, $taskType, array $processingConfiguration, ?array $databaseRow = null)
     {
         $this->originalFile = $originalFile;
         $this->originalFileSha1 = $this->originalFile->getSha1();
@@ -143,7 +144,8 @@ class ProcessedFile extends AbstractFile
     protected function reconstituteFromDatabaseRecord(array $databaseRow)
     {
         $this->taskType = $this->taskType ?: $databaseRow['task_type'];
-        $this->processingConfiguration = $this->processingConfiguration ?: unserialize($databaseRow['configuration']);
+        // @todo In case the original configuration contained file objects the reconstitution fails. See ConfigurationService->serialize()
+        $this->processingConfiguration = $this->processingConfiguration ?: unserialize($databaseRow['configuration'] ?? '');
 
         $this->originalFileSha1 = $databaseRow['originalfilesha1'];
         $this->identifier = $databaseRow['identifier'];
@@ -152,7 +154,7 @@ class ProcessedFile extends AbstractFile
         $this->processingUrl = $databaseRow['processing_url'] ?? '';
 
         if (!empty($databaseRow['storage']) && (int)$this->storage->getUid() !== (int)$databaseRow['storage']) {
-            $this->storage = GeneralUtility::makeInstance(ResourceFactory::class)->getStorageObject($databaseRow['storage']);
+            $this->storage = GeneralUtility::makeInstance(StorageRepository::class)->findByUid($databaseRow['storage']);
         }
     }
 
@@ -391,15 +393,15 @@ class ProcessedFile extends AbstractFile
             $properties['processing_url'] = '';
 
             // Use width + height set in processed file
-            $properties['width'] = $this->properties['width'];
-            $properties['height'] = $this->properties['height'];
+            $properties['width'] = $this->properties['width'] ?? 0;
+            $properties['height'] = $this->properties['height'] ?? 0;
         } else {
             $properties = $this->properties;
             $properties['identifier'] = $this->getIdentifier();
             $properties['name'] = $this->getName();
         }
 
-        $properties['configuration'] = serialize($this->processingConfiguration);
+        $properties['configuration'] = (new ConfigurationService())->serialize($this->processingConfiguration);
 
         return array_merge($properties, [
             'storage' => $this->getStorage()->getUid(),
@@ -407,7 +409,7 @@ class ProcessedFile extends AbstractFile
             'task_type' => $this->taskType,
             'configurationsha1' => sha1($properties['configuration']),
             'original' => $this->originalFile->getUid(),
-            'originalfilesha1' => $this->originalFileSha1
+            'originalfilesha1' => $this->originalFileSha1,
         ]);
     }
 
@@ -418,7 +420,7 @@ class ProcessedFile extends AbstractFile
      */
     protected function isUnchanged()
     {
-        return !$this->properties['width'] && $this->usesOriginalFile();
+        return !($this->properties['width'] ?? false) && $this->usesOriginalFile();
     }
 
     /**
@@ -488,7 +490,7 @@ class ProcessedFile extends AbstractFile
         if ($this->isUnchanged() && $key !== 'uid') {
             return $this->originalFile->getProperty($key);
         }
-        return $this->properties[$key];
+        return $this->properties[$key] ?? null;
     }
 
     /**
@@ -498,7 +500,7 @@ class ProcessedFile extends AbstractFile
      */
     public function getUid()
     {
-        return $this->properties['uid'];
+        return $this->properties['uid'] ?? 0;
     }
 
     /**
@@ -593,7 +595,7 @@ class ProcessedFile extends AbstractFile
     /**
      * Returns a publicly accessible URL for this file
      *
-     * @param bool $relativeToCurrentScript Determines whether the URL returned should be relative to the current script, in case it is relative at all
+     * @param bool $relativeToCurrentScript Determines whether the URL returned should be relative to the current script, in case it is relative at all. Deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
      * @return string|null NULL if file is deleted, the generated URL otherwise
      */
     public function getPublicUrl($relativeToCurrentScript = false)
@@ -604,6 +606,7 @@ class ProcessedFile extends AbstractFile
         if ($this->deleted) {
             return null;
         }
+        // @deprecated $relativeToCurrentScript since v11, will be removed in TYPO3 v12.0
         if ($this->usesOriginalFile()) {
             return $this->getOriginalFile()->getPublicUrl($relativeToCurrentScript);
         }

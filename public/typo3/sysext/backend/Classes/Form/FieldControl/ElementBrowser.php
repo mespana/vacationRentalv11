@@ -39,8 +39,8 @@ class ElementBrowser extends AbstractNode
         $parameterArray = $this->data['parameterArray'];
         $elementName = $parameterArray['itemFormElName'];
         $config = $parameterArray['fieldConf']['config'];
-        $internalType = (string)$config['internal_type'];
-        $allowed = $config['allowed'];
+        $internalType = (string)($config['internal_type'] ?? 'db');
+        $allowed = $config['allowed'] ?? '';
 
         if (isset($config['readOnly']) && $config['readOnly']) {
             return [];
@@ -56,21 +56,22 @@ class ElementBrowser extends AbstractNode
         // to override record selection in some FAL scenarios - See 'appearance' docs of group element
         $inlineStackProcessor = GeneralUtility::makeInstance(InlineStackProcessor::class);
         $inlineStackProcessor->initializeByGivenStructure($this->data['inlineStructure']);
-        $elementBrowserOnClickInline = '';
-        if ($this->data['isInlineChild']
-            && $this->data['inlineParentUid']
-            && $this->data['inlineParentConfig']['foreign_table'] === $table
-            && $this->data['inlineParentConfig']['foreign_unique'] === $fieldName
+        $objectPrefix = '';
+        if (($this->data['isInlineChild'] ?? false)
+            && ($this->data['inlineParentUid'] ?? false)
+            && ($this->data['inlineParentConfig']['foreign_table'] ?? false) === $table
+            && ($this->data['inlineParentConfig']['foreign_unique'] ?? false) === $fieldName
         ) {
             $objectPrefix = $inlineStackProcessor->getCurrentStructureDomObjectIdPrefix($this->data['inlineFirstPid']) . '-' . $table;
-            $elementBrowserOnClickInline = $objectPrefix;
         }
         $elementBrowserType = $internalType;
-        if (is_array($config['appearance']) && isset($config['appearance']['elementBrowserType'])) {
-            $elementBrowserType = $config['appearance']['elementBrowserType'];
-        }
-        if (is_array($config['appearance']) && isset($config['appearance']['elementBrowserAllowed'])) {
-            $allowed = $config['appearance']['elementBrowserAllowed'];
+        if (is_array($config['appearance'] ?? null)) {
+            if (isset($config['appearance']['elementBrowserType'])) {
+                $elementBrowserType = $config['appearance']['elementBrowserType'];
+            }
+            if (isset($config['appearance']['elementBrowserAllowed'])) {
+                $allowed = $config['appearance']['elementBrowserAllowed'];
+            }
         }
         // Remove any white-spaces from the allowed extension lists
         $elementBrowserAllowed = implode(',', GeneralUtility::trimExplode(',', $allowed, true));
@@ -81,7 +82,7 @@ class ElementBrowser extends AbstractNode
             'linkAttributes' => [
                 'class' => 't3js-element-browser',
                 'data-mode' => htmlspecialchars($elementBrowserType),
-                'data-params' => htmlspecialchars($elementName . '|||' . $elementBrowserAllowed . '|' . $elementBrowserOnClickInline)
+                'data-params' => htmlspecialchars($elementName . '|||' . $elementBrowserAllowed . '|' . $objectPrefix),
             ],
         ];
     }

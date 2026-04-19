@@ -11,7 +11,7 @@
 	}],
 	"support": {
 		"chat": "https://typo3.org/help",
-		"docs": "https://docs.typo3.org/c/typo3/cms-rte-ckeditor/10.4/en-us",
+		"docs": "https://docs.typo3.org/c/typo3/cms-rte-ckeditor/11.5/en-us",
 		"issues": "https://forge.typo3.org",
 		"source": "https://github.com/typo3/typo3"
 	},
@@ -19,7 +19,7 @@
 		"sort-packages": true
 	},
 	"require": {
-		"typo3/cms-core": "10.4.23"
+		"typo3/cms-core": "11.5.41"
 	},
 	"conflict": {
 		"typo3/cms": "*"
@@ -29,7 +29,7 @@
 	},
 	"extra": {
 		"branch-alias": {
-			"dev-master": "10.4.x-dev"
+			"dev-master": "11.5.x-dev"
 		},
 		"typo3/cms": {
 			"Package": {

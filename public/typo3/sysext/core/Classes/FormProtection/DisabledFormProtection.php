@@ -52,14 +52,13 @@ class DisabledFormProtection extends AbstractFormProtection
     /**
      * Dummy implementation
      */
-    protected function retrieveSessionToken()
+    protected function retrieveSessionToken(): string
     {
+        return '';
     }
 
     /**
      * Dummy implementation
      */
-    public function persistSessionToken()
-    {
-    }
+    public function persistSessionToken() {}
 }

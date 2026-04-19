@@ -22,8 +22,6 @@ use TYPO3\CMS\Core\TypoScript\TypoScriptService;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Configuration\Exception\ParseErrorException;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
-use TYPO3\CMS\Extbase\Service\EnvironmentService;
 
 /**
  * A general purpose configuration manager used in frontend mode.
@@ -33,25 +31,13 @@ use TYPO3\CMS\Extbase\Service\EnvironmentService;
  */
 class FrontendConfigurationManager extends AbstractConfigurationManager
 {
-    /**
-     * @var \TYPO3\CMS\Core\Service\FlexFormService
-     */
-    protected $flexFormService;
+    protected FlexFormService $flexFormService;
 
-    /**
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     * @param \TYPO3\CMS\Core\TypoScript\TypoScriptService $typoScriptService
-     * @param \TYPO3\CMS\Extbase\Service\EnvironmentService $environmentService
-     * @param \TYPO3\CMS\Core\Service\FlexFormService $flexFormService
-     */
     public function __construct(
-        ObjectManagerInterface $objectManager,
         TypoScriptService $typoScriptService,
-        EnvironmentService $environmentService,
         FlexFormService $flexFormService
     ) {
-        parent::__construct($objectManager, $typoScriptService, $environmentService);
-
+        parent::__construct($typoScriptService);
         $this->flexFormService = $flexFormService;
     }
 
@@ -73,7 +59,7 @@ class FrontendConfigurationManager extends AbstractConfigurationManager
      * @param string $pluginName
      * @return array
      */
-    protected function getPluginConfiguration(string $extensionName, string $pluginName = null): array
+    protected function getPluginConfiguration(string $extensionName, ?string $pluginName = null): array
     {
         $setup = $this->getTypoScriptSetup();
         $pluginConfiguration = [];
@@ -137,10 +123,10 @@ class FrontendConfigurationManager extends AbstractConfigurationManager
      */
     protected function overrideStoragePidIfStartingPointIsSet(array $frameworkConfiguration): array
     {
-        $pages = $this->contentObject->data['pages'];
+        $pages = $this->contentObject->data['pages'] ?? '';
         if (is_string($pages) && $pages !== '') {
             $list = [];
-            if ($this->contentObject->data['recursive'] > 0) {
+            if ((int)($this->contentObject->data['recursive'] ?? 0) > 0) {
                 $explodedPages = GeneralUtility::trimExplode(',', $pages);
                 foreach ($explodedPages as $pid) {
                     $pids = $this->contentObject->getTreeList($pid, $this->contentObject->data['recursive']);
@@ -154,8 +140,8 @@ class FrontendConfigurationManager extends AbstractConfigurationManager
             }
             ArrayUtility::mergeRecursiveWithOverrule($frameworkConfiguration, [
                 'persistence' => [
-                    'storagePid' => $pages
-                ]
+                    'storagePid' => $pages,
+                ],
             ]);
         }
         return $frameworkConfiguration;
@@ -169,9 +155,13 @@ class FrontendConfigurationManager extends AbstractConfigurationManager
      */
     protected function overrideConfigurationFromPlugin(array $frameworkConfiguration): array
     {
+        if (!isset($frameworkConfiguration['extensionName']) || !isset($frameworkConfiguration['pluginName'])) {
+            return $frameworkConfiguration;
+        }
+
         $setup = $this->getTypoScriptSetup();
         $pluginSignature = strtolower($frameworkConfiguration['extensionName'] . '_' . $frameworkConfiguration['pluginName']);
-        $pluginConfiguration = $setup['plugin.']['tx_' . $pluginSignature . '.'];
+        $pluginConfiguration = $setup['plugin.']['tx_' . $pluginSignature . '.'] ?? null;
         if (is_array($pluginConfiguration)) {
             $pluginConfiguration = $this->typoScriptService->convertTypoScriptArrayToPlainArray($pluginConfiguration);
             $frameworkConfiguration = $this->mergeConfigurationIntoFrameworkConfiguration($frameworkConfiguration, $pluginConfiguration, 'settings');
@@ -191,7 +181,7 @@ class FrontendConfigurationManager extends AbstractConfigurationManager
      */
     protected function overrideConfigurationFromFlexForm(array $frameworkConfiguration): array
     {
-        $flexFormConfiguration = $this->contentObject->data['pi_flexform'];
+        $flexFormConfiguration = $this->contentObject->data['pi_flexform'] ?? [];
         if (is_string($flexFormConfiguration)) {
             if ($flexFormConfiguration !== '') {
                 $flexFormConfiguration = $this->flexFormService->convertFlexFormContentToArray($flexFormConfiguration);

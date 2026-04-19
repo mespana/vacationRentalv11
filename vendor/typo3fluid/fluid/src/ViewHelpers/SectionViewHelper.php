@@ -1,17 +1,17 @@
 <?php
-namespace TYPO3Fluid\Fluid\ViewHelpers;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\ViewHelpers;
+
+use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\TextNode;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
 use TYPO3Fluid\Fluid\Core\Variables\VariableProviderInterface;
 use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
-use TYPO3Fluid\Fluid\Core\ViewHelper\TemplateVariableContainer;
-use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\ParserRuntimeOnly;
 
 /**
  * A ViewHelper to declare sections in templates for later use with e.g. the ``f:render`` ViewHelper.
@@ -66,41 +66,19 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\ParserRuntimeOnly;
  */
 class SectionViewHelper extends AbstractViewHelper
 {
-    use ParserRuntimeOnly;
-
     /**
-     * @var boolean
+     * @var bool
      */
     protected $escapeOutput = false;
 
     /**
      * Initialize the arguments.
      *
-     * @return void
      * @api
      */
     public function initializeArguments()
     {
         $this->registerArgument('name', 'string', 'Name of the section', true);
-    }
-
-    /**
-     * Save the associated ViewHelper node in a static public class variable.
-     * called directly after the ViewHelper was built.
-     *
-     * @param ViewHelperNode $node
-     * @param TextNode[] $arguments
-     * @param VariableProviderInterface $variableContainer
-     * @return void
-     */
-    public static function postParseEvent(ViewHelperNode $node, array $arguments, VariableProviderInterface $variableContainer)
-    {
-        /** @var $nameArgument TextNode */
-        $nameArgument = $arguments['name'];
-        $sectionName = $nameArgument->getText();
-        $sections = $variableContainer['1457379500_sections'] ? $variableContainer['1457379500_sections'] : [];
-        $sections[$sectionName] = $node;
-        $variableContainer['1457379500_sections'] = $sections;
     }
 
     /**
@@ -117,5 +95,36 @@ class SectionViewHelper extends AbstractViewHelper
             $content = $this->renderChildren();
         }
         return $content;
+    }
+
+    /**
+     * This VH does not ever output anything as such: Sections are
+     * handled differently in the compiler / parser and the f:render
+     * VH invokes section body execution.
+     * We optimize compilation to always return an empty here.
+     */
+    final public function convert(TemplateCompiler $templateCompiler): array
+    {
+        return [
+            'initialization' => '',
+            'execution' => '\'\'',
+        ];
+    }
+
+    /**
+     * Save the associated ViewHelper node in a static public class variable.
+     * called directly after the ViewHelper was built.
+     *
+     * @param ViewHelperNode $node
+     * @param TextNode[] $arguments
+     * @param VariableProviderInterface $variableContainer
+     */
+    public static function postParseEvent(ViewHelperNode $node, array $arguments, VariableProviderInterface $variableContainer)
+    {
+        $nameArgument = $arguments['name'];
+        $sectionName = $nameArgument->getText();
+        $sections = $variableContainer['1457379500_sections'] ? $variableContainer['1457379500_sections'] : [];
+        $sections[$sectionName] = $node;
+        $variableContainer['1457379500_sections'] = $sections;
     }
 }

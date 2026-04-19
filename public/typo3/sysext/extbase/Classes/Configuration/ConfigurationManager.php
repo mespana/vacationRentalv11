@@ -17,55 +17,41 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Extbase\Configuration;
 
+use Psr\Container\ContainerInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Extbase\Configuration\Exception\InvalidConfigurationTypeException;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
-use TYPO3\CMS\Extbase\Service\EnvironmentService;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
 
 /**
- * A configuration manager following the strategy pattern (GoF315). It hides the concrete
+ * A configuration manager following the strategy pattern. It hides the concrete
  * implementation of the configuration manager and provides a unified access point.
  *
- * Use the shutdown() method to drop the concrete implementation.
  * @internal only to be used within Extbase, not part of TYPO3 Core API.
  */
 class ConfigurationManager implements ConfigurationManagerInterface
 {
-    /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
-     */
-    protected $objectManager;
+    private ContainerInterface $container;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Configuration\AbstractConfigurationManager
+     * @var AbstractConfigurationManager
      */
     protected $concreteConfigurationManager;
 
-    /**
-     * @var \TYPO3\CMS\Extbase\Service\EnvironmentService
-     */
-    protected $environmentService;
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     * @param \TYPO3\CMS\Extbase\Service\EnvironmentService $environmentService
-     */
-    public function __construct(
-        ObjectManagerInterface $objectManager,
-        EnvironmentService $environmentService
-    ) {
-        $this->objectManager = $objectManager;
-        $this->environmentService = $environmentService;
-
+    public function __construct(ContainerInterface $container)
+    {
+        $this->container = $container;
         $this->initializeConcreteConfigurationManager();
     }
 
     protected function initializeConcreteConfigurationManager(): void
     {
-        if ($this->environmentService->isEnvironmentInFrontendMode()) {
-            $this->concreteConfigurationManager = $this->objectManager->get(FrontendConfigurationManager::class);
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
+        ) {
+            $this->concreteConfigurationManager = $this->container->get(FrontendConfigurationManager::class);
         } else {
-            $this->concreteConfigurationManager = $this->objectManager->get(BackendConfigurationManager::class);
+            $this->concreteConfigurationManager = $this->container->get(BackendConfigurationManager::class);
         }
     }
 
@@ -108,12 +94,12 @@ class ConfigurationManager implements ConfigurationManagerInterface
      * Note that this is a low level method and only makes sense to be used by Extbase internally.
      *
      * @param string $configurationType The kind of configuration to fetch - must be one of the CONFIGURATION_TYPE_* constants
-     * @param string $extensionName if specified, the configuration for the given extension will be returned.
-     * @param string $pluginName if specified, the configuration for the given plugin will be returned.
+     * @param string|null $extensionName if specified, the configuration for the given extension will be returned.
+     * @param string|null $pluginName if specified, the configuration for the given plugin will be returned.
      * @throws Exception\InvalidConfigurationTypeException
      * @return array The configuration
      */
-    public function getConfiguration(string $configurationType, string $extensionName = null, string $pluginName = null): array
+    public function getConfiguration(string $configurationType, ?string $extensionName = null, ?string $pluginName = null): array
     {
         switch ($configurationType) {
             case self::CONFIGURATION_TYPE_SETTINGS:

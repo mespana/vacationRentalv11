@@ -36,7 +36,7 @@ class BackendUserConfiguration
     /**
      * @param BackendUserAuthentication|null $backendUser
      */
-    public function __construct(BackendUserAuthentication $backendUser = null)
+    public function __construct(?BackendUserAuthentication $backendUser = null)
     {
         $this->backendUser = $backendUser ?: $GLOBALS['BE_USER'];
     }
@@ -49,7 +49,7 @@ class BackendUserConfiguration
      */
     public function get(string $key)
     {
-        return (strpos($key, '.') !== false) ? $this->getFromDottedNotation($key) : $this->backendUser->uc[$key];
+        return (str_contains($key, '.')) ? $this->getFromDottedNotation($key) : $this->backendUser->uc[$key];
     }
 
     /**
@@ -70,13 +70,13 @@ class BackendUserConfiguration
      */
     public function set(string $key, $value): void
     {
-        if (strpos($key, '.') !== false) {
+        if (str_contains($key, '.')) {
             $this->setFromDottedNotation($key, $value);
         } else {
             $this->backendUser->uc[$key] = $value;
         }
 
-        $this->backendUser->writeUC($this->backendUser->uc);
+        $this->backendUser->writeUC();
     }
 
     /**
@@ -134,7 +134,7 @@ class BackendUserConfiguration
     {
         if (isset($this->backendUser->uc[$key])) {
             unset($this->backendUser->uc[$key]);
-            $this->backendUser->writeUC($this->backendUser->uc);
+            $this->backendUser->writeUC();
         }
     }
 

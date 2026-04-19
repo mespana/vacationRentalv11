@@ -23,6 +23,7 @@ use Doctrine\DBAL\Schema\Column;
 use Doctrine\DBAL\Schema\Table;
 use Doctrine\DBAL\Types\BlobType;
 use Doctrine\DBAL\Types\TextType;
+use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -33,16 +34,16 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 class Comparator extends \Doctrine\DBAL\Schema\Comparator
 {
     /**
-     * @var AbstractPlatform
+     * @var AbstractPlatform|null
      */
     protected $databasePlatform;
 
     /**
      * Comparator constructor.
      *
-     * @param \Doctrine\DBAL\Platforms\AbstractPlatform $platform
+     * @param \Doctrine\DBAL\Platforms\AbstractPlatform|null $platform
      */
-    public function __construct(AbstractPlatform $platform = null)
+    public function __construct(?AbstractPlatform $platform = null)
     {
         $this->databasePlatform = $platform;
     }
@@ -54,13 +55,13 @@ class Comparator extends \Doctrine\DBAL\Schema\Comparator
      *
      * @param \Doctrine\DBAL\Schema\Table $fromTable
      * @param \Doctrine\DBAL\Schema\Table $toTable
-     * @return bool|\Doctrine\DBAL\Schema\TableDiff|\TYPO3\CMS\Core\Database\Schema\TableDiff
+     * @return false|\Doctrine\DBAL\Schema\TableDiff|\TYPO3\CMS\Core\Database\Schema\TableDiff
      * @throws \InvalidArgumentException
      */
     public function diffTable(Table $fromTable, Table $toTable)
     {
         $newTableOptions = array_merge($fromTable->getOptions(), $toTable->getOptions());
-        $optionDiff = array_diff_assoc($newTableOptions, $fromTable->getOptions());
+        $optionDiff = ArrayUtility::arrayDiffAssocRecursive($newTableOptions, $fromTable->getOptions(), true);
         $tableDifferences = parent::diffTable($fromTable, $toTable);
 
         // No changed table options, return parent result

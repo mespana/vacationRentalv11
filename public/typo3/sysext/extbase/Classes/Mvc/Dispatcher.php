@@ -17,9 +17,12 @@ namespace TYPO3\CMS\Extbase\Mvc;
 
 use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\Http\Message\ResponseInterface;
+use TYPO3\CMS\Core\Http\RedirectResponse;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Extbase\Annotation\IgnoreValidation;
 use TYPO3\CMS\Extbase\Event\Mvc\AfterRequestDispatchedEvent;
+use TYPO3\CMS\Extbase\Http\ForwardResponse;
 use TYPO3\CMS\Extbase\Mvc\Controller\ControllerInterface;
 use TYPO3\CMS\Extbase\Mvc\Exception\InfiniteLoopException;
 use TYPO3\CMS\Extbase\Mvc\Exception\InvalidControllerException;
@@ -35,6 +38,7 @@ class Dispatcher implements SingletonInterface
 {
     /**
      * @var ObjectManagerInterface A reference to the object manager
+     * @deprecated since v11, will be removed in v12
      */
     protected $objectManager;
 
@@ -65,6 +69,7 @@ class Dispatcher implements SingletonInterface
         ContainerInterface $container,
         EventDispatcherInterface $eventDispatcher
     ) {
+        // @deprecated since v11, will be removed in v12
         $this->objectManager = $objectManager;
         $this->container = $container;
         $this->eventDispatcher = $eventDispatcher;
@@ -74,24 +79,43 @@ class Dispatcher implements SingletonInterface
      * Dispatches a request to a controller and initializes the security framework.
      *
      * @param RequestInterface $request The request to dispatch
-     * @param ResponseInterface $response The response, to be modified by the controller
+     * @return ResponseInterface
      * @throws Exception\InfiniteLoopException
      */
-    public function dispatch(RequestInterface $request, ResponseInterface $response)
+    public function dispatch(RequestInterface $request): ResponseInterface
     {
         $dispatchLoopCount = 0;
-        while (!$request->isDispatched()) {
+        $isDispatched = false;
+        // @deprecated since v11, will be changed in v12 to: while (!$isDispatched) {
+        while (!$isDispatched || !$request->isDispatched()) {
             if ($dispatchLoopCount++ > 99) {
                 throw new InfiniteLoopException('Could not ultimately dispatch the request after ' . $dispatchLoopCount . ' iterations. Most probably, a @' . IgnoreValidation::class . ' annotation is missing on re-displaying a form with validation errors.', 1217839467);
             }
             $controller = $this->resolveController($request);
             try {
-                $controller->processRequest($request, $response);
+                $response = $controller->processRequest($request);
+                if ($response instanceof ForwardResponse) {
+                    // The controller action returned an extbase internal Forward response:
+                    // Another action should be dispatched.
+                    $request = static::buildRequestFromCurrentRequestAndForwardResponse($request, $response);
+                } elseif ($response instanceof RedirectResponse) {
+                    // The controller action returned a core HTTP redirect response.
+                    // Dispatching ends here and response is sent to client.
+                    $isDispatched = true;
+                } else {
+                    // Some casual response returned by action.
+                    // Dispatching ends here and response is sent to client.
+                    $isDispatched = true;
+                }
             } catch (StopActionException $ignoredException) {
+                // @deprecated since v11, will be removed in v12
+                $isDispatched = true;
+                $response = $ignoredException->getResponse();
             }
         }
 
         $this->eventDispatcher->dispatch(new AfterRequestDispatchedEvent($request, $response));
+        return $response;
     }
 
     /**
@@ -108,6 +132,7 @@ class Dispatcher implements SingletonInterface
         if ($this->container->has($controllerObjectName)) {
             $controller = $this->container->get($controllerObjectName);
         } else {
+            // @deprecated since v11, will be removed in v12.
             $controller = $this->objectManager->get($controllerObjectName);
         }
         if (!$controller instanceof ControllerInterface) {
@@ -117,5 +142,36 @@ class Dispatcher implements SingletonInterface
             );
         }
         return $controller;
+    }
+
+    /**
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     * @todo: make this a private method again as soon as the tests, that fake the dispatching of requests, are refactored.
+     */
+    public static function buildRequestFromCurrentRequestAndForwardResponse(Request $currentRequest, ForwardResponse $forwardResponse): Request
+    {
+        $extbaseAttribute = clone $currentRequest->getAttribute('extbase');
+        $request = $currentRequest->withAttribute('extbase', $extbaseAttribute);
+
+        // @deprecated since v11, will be removed in v12.
+        $request->setDispatched(false);
+        $request->setControllerActionName($forwardResponse->getActionName());
+
+        if ($forwardResponse->getControllerName() !== null) {
+            $request->setControllerName($forwardResponse->getControllerName());
+        }
+
+        if ($forwardResponse->getExtensionName() !== null) {
+            $request->setControllerExtensionName($forwardResponse->getExtensionName());
+        }
+
+        if ($forwardResponse->getArguments() !== null) {
+            $request->setArguments($forwardResponse->getArguments());
+        }
+
+        $request->setOriginalRequest($currentRequest);
+        $request->setOriginalRequestMappingResults($forwardResponse->getArgumentsValidationResult());
+
+        return $request;
     }
 }

@@ -30,11 +30,13 @@ use TYPO3\CMS\Backend\Form\FormDataCompiler;
 use TYPO3\CMS\Backend\Form\FormDataGroup\TcaDatabaseRecord;
 use TYPO3\CMS\Backend\Form\FormResultCompiler;
 use TYPO3\CMS\Backend\Form\NodeFactory;
-use TYPO3\CMS\Backend\Form\Utility\FormEngineUtility;
+use TYPO3\CMS\Backend\Routing\PreviewUriBuilder;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Template\Components\ButtonBar;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
@@ -45,9 +47,15 @@ use TYPO3\CMS\Core\Domain\Repository\PageRepository;
 use TYPO3\CMS\Core\Http\HtmlResponse;
 use TYPO3\CMS\Core\Http\RedirectResponse;
 use TYPO3\CMS\Core\Imaging\Icon;
+use TYPO3\CMS\Core\Imaging\IconFactory;
+use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessageService;
 use TYPO3\CMS\Core\Page\PageRenderer;
+use TYPO3\CMS\Core\Resource\Exception\FileDoesNotExistException;
+use TYPO3\CMS\Core\Resource\Exception\InsufficientUserPermissionsException;
+use TYPO3\CMS\Core\Resource\FileInterface;
+use TYPO3\CMS\Core\Resource\ResourceFactory;
 use TYPO3\CMS\Core\Routing\UnableToLinkToPageException;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -137,10 +145,8 @@ class EditDocumentController
      * Main DataHandler datamap array
      *
      * @var array
-     * @todo: Will be set protected later, still used by ConditionMatcher
-     * @internal Will be removed / protected in TYPO3 v10.x without further notice
      */
-    public $data;
+    protected $data;
 
     /**
      * Main DataHandler cmdmap array
@@ -165,14 +171,6 @@ class EditDocumentController
     protected $returnNewPageId = false;
 
     /**
-     * Updated values for backendUser->uc. Used for new inline records to mark them
-     * as expanded: uc[inlineView][...]
-     *
-     * @var array|null
-     */
-    protected $uc;
-
-    /**
      * ID for displaying the page in the frontend, "save and view"
      *
      * @var int
@@ -185,6 +183,11 @@ class EditDocumentController
      * @var string
      */
     protected $viewUrl;
+
+    /**
+     * @var string|null
+     */
+    protected $previewCode;
 
     /**
      * Alternative title for the document handler.
@@ -290,10 +293,8 @@ class EditDocumentController
      * Array of the elements to create edit forms for.
      *
      * @var array
-     * @todo: Will be set protected later, still used by ConditionMatcher
-     * @internal Will be removed / protected in TYPO3 v10.x without further notice
      */
-    public $elementsData;
+    protected $elementsData;
 
     /**
      * Pointer to the first element in $elementsData
@@ -310,26 +311,12 @@ class EditDocumentController
     protected $errorC;
 
     /**
-     * Counter, used to count the number of new record forms displayed
-     *
-     * @var int
-     */
-    protected $newC;
-
-    /**
      * Is set to the pid value of the last shown record - thus indicating which page to
      * show when clicking the SAVE/VIEW button
      *
      * @var int
      */
     protected $viewId;
-
-    /**
-     * Is set to additional parameters (like "&L=xxx") if the record supports it.
-     *
-     * @var string
-     */
-    protected $viewId_addParams;
 
     /**
      * @var FormResultCompiler
@@ -371,25 +358,24 @@ class EditDocumentController
      */
     protected $isPageInFreeTranslationMode = false;
 
-    /**
-     * @var EventDispatcherInterface
-     */
-    protected $eventDispatcher;
+    protected EventDispatcherInterface $eventDispatcher;
+    protected IconFactory $iconFactory;
+    protected PageRenderer $pageRenderer;
+    protected UriBuilder $uriBuilder;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
 
-    /**
-     * @var UriBuilder
-     */
-    protected $uriBuilder;
-
-    public function __construct(EventDispatcherInterface $eventDispatcher)
-    {
+    public function __construct(
+        EventDispatcherInterface $eventDispatcher,
+        IconFactory $iconFactory,
+        PageRenderer $pageRenderer,
+        UriBuilder $uriBuilder,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
         $this->eventDispatcher = $eventDispatcher;
-        $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        $this->moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
-        $this->moduleTemplate->setUiBlock(true);
-        // @todo Used by TYPO3\CMS\Backend\Configuration\TypoScript\ConditionMatching
-        $GLOBALS['SOBE'] = $this;
-        $this->getLanguageService()->includeLLFile('EXT:backend/Resources/Private/Language/locallang_alt_doc.xlf');
+        $this->iconFactory = $iconFactory;
+        $this->pageRenderer = $pageRenderer;
+        $this->uriBuilder = $uriBuilder;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
     }
 
     /**
@@ -400,6 +386,12 @@ class EditDocumentController
      */
     public function mainAction(ServerRequestInterface $request): ResponseInterface
     {
+        $this->moduleTemplate = $this->moduleTemplateFactory->create($request);
+        $this->moduleTemplate->setUiBlock(true);
+        $this->moduleTemplate->setTitle($this->getShortcutTitle($request));
+
+        $this->getLanguageService()->includeLLFile('EXT:backend/Resources/Private/Language/locallang_alt_doc.xlf');
+
         // Unlock all locked records
         BackendUtility::lockRecords();
         if ($response = $this->preInit($request)) {
@@ -408,19 +400,35 @@ class EditDocumentController
 
         // Process incoming data via DataHandler?
         $parsedBody = $request->getParsedBody();
-        if ($this->doSave
-            || isset($parsedBody['_savedok'])
-            || isset($parsedBody['_saveandclosedok'])
-            || isset($parsedBody['_savedokview'])
-            || isset($parsedBody['_savedoknew'])
-            || isset($parsedBody['_duplicatedoc'])
+        if ((
+            $this->doSave
+                || isset($parsedBody['_savedok'])
+                || isset($parsedBody['_saveandclosedok'])
+                || isset($parsedBody['_savedokview'])
+                || isset($parsedBody['_savedoknew'])
+                || isset($parsedBody['_duplicatedoc'])
+        )
+            && $request->getMethod() === 'POST'
+            && $response = $this->processData($request)
         ) {
-            if ($response = $this->processData($request)) {
-                return $response;
-            }
+            return $response;
         }
 
         $this->init($request);
+
+        if ($request->getMethod() === 'POST') {
+            // In case save&view is requested, we have to add this information to the redirect
+            // URL, since the ImmediateAction will be added to the module body afterwards.
+            if (isset($parsedBody['_savedokview'])) {
+                $this->R_URI = rtrim($this->R_URI, '&') .
+                    HttpUtility::buildQueryString([
+                        'showPreview' => true,
+                        'popViewId' => $parsedBody['popViewId'] ?? $this->getPreviewPageId(),
+                    ], (empty($this->R_URL_getvars) ? '?' : '&'));
+            }
+            return new RedirectResponse($this->R_URI, 302);
+        }
+
         $this->main($request);
 
         return new HtmlResponse($this->moduleTemplate->renderContent());
@@ -445,11 +453,10 @@ class EditDocumentController
         $this->defVals = $parsedBody['defVals'] ?? $queryParams['defVals'] ?? null;
         $this->overrideVals = $parsedBody['overrideVals'] ?? $queryParams['overrideVals'] ?? null;
         $this->columnsOnly = $parsedBody['columnsOnly'] ?? $queryParams['columnsOnly'] ?? null;
-        $this->returnUrl = GeneralUtility::sanitizeLocalUrl($parsedBody['returnUrl'] ?? $queryParams['returnUrl'] ?? null);
+        $this->returnUrl = GeneralUtility::sanitizeLocalUrl($parsedBody['returnUrl'] ?? $queryParams['returnUrl'] ?? '');
         $this->closeDoc = (int)($parsedBody['closeDoc'] ?? $queryParams['closeDoc'] ?? self::DOCUMENT_CLOSE_MODE_DEFAULT);
-        $this->doSave = (bool)($parsedBody['doSave'] ?? $queryParams['doSave'] ?? false);
+        $this->doSave = (bool)($parsedBody['doSave'] ?? false) && $request->getMethod() === 'POST';
         $this->returnEditConf = (bool)($parsedBody['returnEditConf'] ?? $queryParams['returnEditConf'] ?? false);
-        $this->uc = $parsedBody['uc'] ?? $queryParams['uc'] ?? null;
 
         // Set overrideVals as default values if defVals does not exist.
         // @todo: Why?
@@ -465,15 +472,15 @@ class EditDocumentController
         $this->fixWSversioningInEditConf();
 
         // Prepare R_URL (request url)
-        $this->R_URL_parts = parse_url($request->getAttribute('normalizedParams')->getRequestUri());
+        $this->R_URL_parts = parse_url($request->getAttribute('normalizedParams')->getRequestUri()) ?: [];
         $this->R_URL_getvars = $queryParams;
         $this->R_URL_getvars['edit'] = $this->editconf;
 
         // Prepare 'open documents' url, this is later modified again various times
-        $this->compileStoreData();
+        $this->compileStoreData($request);
         // Backend user session data of this module
         $this->docDat = $this->getBackendUser()->getModuleData('FormEngine', 'ses');
-        $this->docHandler = $this->docDat[0];
+        $this->docHandler = $this->docDat[0] ?? [];
 
         // Close document if a request for closing the document has been sent
         if ((int)$this->closeDoc > self::DOCUMENT_CLOSE_MODE_DEFAULT) {
@@ -522,24 +529,23 @@ class EditDocumentController
     protected function processData(ServerRequestInterface $request): ?ResponseInterface
     {
         $parsedBody = $request->getParsedBody();
-        $queryParams = $request->getQueryParams();
 
         $beUser = $this->getBackendUser();
 
         // Processing related GET / POST vars
-        $this->data = $parsedBody['data'] ?? $queryParams['data'] ?? [];
-        $this->cmd = $parsedBody['cmd'] ?? $queryParams['cmd'] ?? [];
-        $this->mirror = $parsedBody['mirror'] ?? $queryParams['mirror'] ?? [];
-        $this->returnNewPageId = (bool)($parsedBody['returnNewPageId'] ?? $queryParams['returnNewPageId'] ?? false);
+        $this->data = $parsedBody['data'] ?? [];
+        $this->cmd = $parsedBody['cmd'] ?? [];
+        $this->mirror = $parsedBody['mirror']  ?? [];
+        $this->returnNewPageId = (bool)($parsedBody['returnNewPageId'] ?? false);
 
         // Only options related to $this->data submission are included here
         $tce = GeneralUtility::makeInstance(DataHandler::class);
 
-        $tce->setControl($parsedBody['control'] ?? $queryParams['control'] ?? []);
+        $tce->setControl($parsedBody['control'] ?? []);
 
         // Set internal vars
         if (isset($beUser->uc['neverHideAtCopy']) && $beUser->uc['neverHideAtCopy']) {
-            $tce->neverHideAtCopy = 1;
+            $tce->neverHideAtCopy = true;
         }
 
         // Set default values fetched previously from GET / POST vars
@@ -557,6 +563,22 @@ class EditDocumentController
         if ($this->doSave === true) {
             $tce->process_datamap();
             $tce->process_cmdmap();
+
+            // Update the module menu for the current backend user, as they updated their UI language
+            $currentUserId = (int)($beUser->user[$beUser->userid_column] ?? 0);
+            if ($currentUserId
+                && (string)($this->data['be_users'][$currentUserId]['lang'] ?? '') !== ''
+                && $this->data['be_users'][$currentUserId]['lang'] !== $beUser->user['lang']
+            ) {
+                $newLanguageKey = $this->data['be_users'][$currentUserId]['lang'];
+                // Update the current backend user language as well
+                $beUser->user['lang'] = $newLanguageKey;
+                // Re-create LANG to have the current request updated the translated page as well
+                $this->getLanguageService()->init($newLanguageKey);
+                $this->getLanguageService()->includeLLFile('EXT:backend/Resources/Private/Language/locallang_alt_doc.xlf');
+                BackendUtility::setUpdateSignal('updateModuleMenu');
+                BackendUtility::setUpdateSignal('updateTopbar');
+            }
         }
         // If pages are being edited, we set an instruction about updating the page tree after this operation.
         if ($tce->pagetreeNeedsRefresh
@@ -567,7 +589,7 @@ class EditDocumentController
         // If there was saved any new items, load them:
         if (!empty($tce->substNEWwithIDs_table)) {
             // Save the expanded/collapsed states for new inline records, if any
-            FormEngineUtility::updateInlineView($this->uc, $tce);
+            $this->updateInlineView($request->getParsedBody()['uc'] ?? $request->getQueryParams()['uc'] ?? null, $tce);
             $newEditConf = [];
             foreach ($this->editconf as $tableName => $tableCmds) {
                 $keys = array_keys($tce->substNEWwithIDs_table, $tableName);
@@ -575,7 +597,7 @@ class EditDocumentController
                     foreach ($keys as $key) {
                         $editId = $tce->substNEWwithIDs[$key];
                         // Check if the $editId isn't a child record of an IRRE action
-                        if (!(is_array($tce->newRelatedIDs[$tableName])
+                        if (!(is_array($tce->newRelatedIDs[$tableName] ?? null)
                             && in_array($editId, $tce->newRelatedIDs[$tableName]))
                         ) {
                             // Translate new id to the workspace version
@@ -611,7 +633,7 @@ class EditDocumentController
             // Unset default values since we don't need them anymore.
             unset($this->R_URL_getvars['defVals']);
             // Recompile the store* values since editconf changed
-            $this->compileStoreData();
+            $this->compileStoreData($request);
         }
         // See if any records was auto-created as new versions?
         if (!empty($tce->autoVersionIdMap)) {
@@ -660,7 +682,7 @@ class EditDocumentController
             // Finally, set the editconf array in the "getvars" so they will be passed along in URLs as needed.
             $this->R_URL_getvars['edit'] = $this->editconf;
             // Recompile the store* values since editconf changed...
-            $this->compileStoreData();
+            $this->compileStoreData($request);
         }
         // If a document should be duplicated.
         if (isset($parsedBody['_duplicatedoc']) && is_array($this->editconf)) {
@@ -690,15 +712,14 @@ class EditDocumentController
                 $relatedPageId = -$nRec['t3ver_oid'];
             }
 
-            /** @var \TYPO3\CMS\Core\DataHandling\DataHandler $duplicateTce */
             $duplicateTce = GeneralUtility::makeInstance(DataHandler::class);
 
             $duplicateCmd = [
                 $nTable => [
                     $nUid => [
-                        'copy' => $relatedPageId
-                    ]
-                ]
+                        'copy' => $relatedPageId,
+                    ],
+                ],
             ];
 
             $duplicateTce->start([], $duplicateCmd);
@@ -715,7 +736,7 @@ class EditDocumentController
             // Finally, set the editconf array in the "getvars" so they will be passed along in URLs as needed.
             $this->R_URL_getvars['edit'] = $this->editconf;
             // Recompile the store* values since editconf changed...
-            $this->compileStoreData();
+            $this->compileStoreData($request);
 
             // Inform the user of the duplication
             $flashMessage = GeneralUtility::makeInstance(
@@ -727,20 +748,6 @@ class EditDocumentController
             $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
             $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
             $defaultFlashMessageQueue->enqueue($flashMessage);
-        }
-        // If a preview is requested
-        if (isset($parsedBody['_savedokview'])) {
-            $array_keys = array_keys($this->data);
-            // Get the first table and id of the data array from DataHandler
-            $table = reset($array_keys);
-            $array_keys = array_keys($this->data[$table]);
-            $id = reset($array_keys);
-            if (!MathUtility::canBeInterpretedAsInteger($id)) {
-                $id = $tce->substNEWwithIDs[$id];
-            }
-            // Store this information for later use
-            $this->previewData['table'] = $table;
-            $this->previewData['id'] = $id;
         }
         $tce->printLogErrorMessages();
 
@@ -770,65 +777,53 @@ class EditDocumentController
         $this->recTitle = (string)($parsedBody['recTitle'] ?? $queryParams['recTitle'] ?? '');
         $this->noView = (bool)($parsedBody['noView'] ?? $queryParams['noView'] ?? false);
         $this->perms_clause = $beUser->getPagePermsClause(Permission::PAGE_SHOW);
+
+        // Preview code is implicit only generated for GET requests, having the query
+        // parameters "popViewId" (the preview page id) and "showPreview" set.
+        if ($this->popViewId && ($queryParams['showPreview'] ?? false)) {
+            // Generate the preview code (markup), which is added to the module body later
+            $this->previewCode = $this->generatePreviewCode();
+            // After generating the preview code, those params should not longer be applied to the form
+            // action, as this would otherwise always refresh the preview window on saving the record.
+            unset($this->R_URL_getvars['showPreview'], $this->R_URL_getvars['popViewId']);
+        }
+
         // Set other internal variables:
         $this->R_URL_getvars['returnUrl'] = $this->retUrl;
         $this->R_URI = $this->R_URL_parts['path'] . HttpUtility::buildQueryString($this->R_URL_getvars, '?');
 
-        $pageRenderer = GeneralUtility::makeInstance(PageRenderer::class);
-        $pageRenderer->addInlineLanguageLabelFile('EXT:backend/Resources/Private/Language/locallang_alt_doc.xlf');
+        $this->pageRenderer->addInlineLanguageLabelFile('EXT:backend/Resources/Private/Language/locallang_alt_doc.xlf');
+        $this->pageRenderer->addInlineSetting('ShowItem', 'moduleUrl', (string)$this->uriBuilder->buildUriFromRoute('show_item'));
 
-        $this->moduleTemplate->addJavaScriptCode(
-            'previewCode',
-            (isset($parsedBody['_savedokview']) && $this->popViewId ? $this->generatePreviewCode() : '')
-        );
         // Set context sensitive menu
-        $this->moduleTemplate->getPageRenderer()->loadRequireJsModule('TYPO3/CMS/Backend/ContextMenu');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/ContextMenu');
 
         $event = new AfterFormEnginePageInitializedEvent($this, $request);
         $this->eventDispatcher->dispatch($event);
     }
 
     /**
-     * Generate the Javascript for opening the preview window
+     * Generates markup for immediate action dispatching.
      *
      * @return string
      */
-    protected function generatePreviewCode(): string
+    protected function generatePreviewCode(): ?string
     {
-        $previewPageId = $this->getPreviewPageId();
-        $previewPageRootLine = BackendUtility::BEgetRootLine($previewPageId);
-        $anchorSection = $this->getPreviewUrlAnchorSection();
+        $array_keys = array_keys($this->editconf);
+        $this->previewData['table'] = reset($array_keys) ?: null;
+        $array_keys = array_keys($this->editconf[$this->previewData['table']]);
+        $this->previewData['id'] = reset($array_keys) ?: null;
 
-        try {
-            $previewUrlParameters = $this->getPreviewUrlParameters($previewPageId);
-            return '
-            if (window.opener) {
-                '
-                . BackendUtility::viewOnClick(
-                    $previewPageId,
-                    '',
-                    $previewPageRootLine,
-                    $anchorSection,
-                    $this->viewUrl,
-                    $previewUrlParameters,
-                    false
-                )
-                . '
-            } else {
-            '
-                . BackendUtility::viewOnClick(
-                    $previewPageId,
-                    '',
-                    $previewPageRootLine,
-                    $anchorSection,
-                    $this->viewUrl,
-                    $previewUrlParameters
-                )
-                . '
-            }';
-        } catch (UnableToLinkToPageException $e) {
-            return '';
-        }
+        $previewPageId = $this->getPreviewPageId();
+        $anchorSection = $this->getPreviewUrlAnchorSection();
+        $previewPageRootLine = BackendUtility::BEgetRootLine($previewPageId);
+        $previewUrlParameters = $this->getPreviewUrlParameters($previewPageId);
+
+        return PreviewUriBuilder::create($previewPageId, $this->viewUrl)
+            ->withRootLine($previewPageRootLine)
+            ->withSection($anchorSection)
+            ->withAdditionalQueryParameters($previewUrlParameters)
+            ->buildImmediateActionElement([PreviewUriBuilder::OPTION_SWITCH_FOCUS => null]);
     }
 
     /**
@@ -840,8 +835,8 @@ class EditDocumentController
     protected function getPreviewUrlParameters(int $previewPageId): string
     {
         $linkParameters = [];
-        $table = $this->previewData['table'] ?: $this->firstEl['table'];
-        $recordId = $this->previewData['id'] ?: $this->firstEl['uid'];
+        $table = ($this->previewData['table'] ?? '') ?: ($this->firstEl['table'] ?? '');
+        $recordId = ($this->previewData['id'] ?? '') ?: ($this->firstEl['uid'] ?? '');
         $previewConfiguration = BackendUtility::getPagesTSconfig($previewPageId)['TCEMAIN.']['preview.'][$table . '.'] ?? [];
         $recordArray = BackendUtility::getRecord($table, $recordId);
 
@@ -863,7 +858,7 @@ class EditDocumentController
         // map record data to GET parameters
         if (isset($previewConfiguration['fieldToParameterMap.'])) {
             foreach ($previewConfiguration['fieldToParameterMap.'] as $field => $parameterName) {
-                $value = $recordArray[$field];
+                $value = $recordArray[$field] ?? '';
                 if ($field === 'uid') {
                     $value = $recordId;
                 }
@@ -915,8 +910,8 @@ class EditDocumentController
      */
     protected function getPreviewUrlAnchorSection(): string
     {
-        $table = $this->previewData['table'] ?: $this->firstEl['table'];
-        $recordId = $this->previewData['id'] ?: $this->firstEl['uid'];
+        $table = ($this->previewData['table'] ?? '') ?: ($this->firstEl['table'] ?? '');
+        $recordId = ($this->previewData['id'] ?? '') ?: ($this->firstEl['uid'] ?? '');
 
         return $table === 'tt_content' ? '#c' . (int)$recordId : '';
     }
@@ -929,8 +924,8 @@ class EditDocumentController
     protected function getPreviewPageId(): int
     {
         $previewPageId = 0;
-        $table = $this->previewData['table'] ?: $this->firstEl['table'];
-        $recordId = $this->previewData['id'] ?: $this->firstEl['uid'];
+        $table = ($this->previewData['table'] ?? '') ?: ($this->firstEl['table'] ?? '');
+        $recordId = ($this->previewData['id'] ?? '') ?: ($this->firstEl['uid'] ?? '');
         $pageId = $this->popViewId ?: $this->viewId;
 
         if ($table === 'pages') {
@@ -1020,7 +1015,7 @@ class EditDocumentController
      */
     protected function main(ServerRequestInterface $request): void
     {
-        $body = '';
+        $body = $this->previewCode ?? '';
         // Begin edit
         if (is_array($this->editconf)) {
             $this->formResultCompiler = GeneralUtility::makeInstance(FormResultCompiler::class);
@@ -1028,37 +1023,46 @@ class EditDocumentController
             // Creating the editing form, wrap it with buttons, document selector etc.
             $editForm = $this->makeEditForm();
             if ($editForm) {
-                $this->firstEl = reset($this->elementsData);
+                $this->firstEl = $this->elementsData ? reset($this->elementsData) : null;
                 // Checking if the currently open document is stored in the list of "open documents" - if not, add it:
-                if (($this->docDat[1] !== $this->storeUrlMd5 || !isset($this->docHandler[$this->storeUrlMd5]))
+                if ((($this->docDat[1] ?? null) !== $this->storeUrlMd5 || !isset($this->docHandler[$this->storeUrlMd5]))
                     && !$this->dontStoreDocumentRef
                 ) {
                     $this->docHandler[$this->storeUrlMd5] = [
                         $this->storeTitle,
                         $this->storeArray,
                         $this->storeUrl,
-                        $this->firstEl
+                        $this->firstEl,
                     ];
                     $this->getBackendUser()->pushModuleData('FormEngine', [$this->docHandler, $this->storeUrlMd5]);
                     BackendUtility::setUpdateSignal('OpendocsController::updateNumber', count($this->docHandler));
                 }
-                $body = $this->formResultCompiler->addCssFiles();
+                $body .= $this->formResultCompiler->addCssFiles();
                 $body .= $this->compileForm($editForm);
                 $body .= $this->formResultCompiler->printNeededJSFunctions();
                 $body .= '</form>';
             }
         }
+
+        if ($this->firstEl === null) {
+            // In case firstEl is null, no edit form could not be created. Therefore, add an
+            // info box and remove the spinner, since it will never be resolved by FormEnigne.
+            $this->moduleTemplate->setUiBlock(false);
+            $body .= $this->getInfobox(
+                $this->getLanguageService()->getLL('noEditForm.message'),
+                $this->getLanguageService()->getLL('noEditForm'),
+            );
+        }
+
         // Access check...
         // The page will show only if there is a valid page and if this page may be viewed by the user
-        $this->pageinfo = BackendUtility::readPageAccess($this->viewId, $this->perms_clause);
-        if ($this->pageinfo) {
-            $this->moduleTemplate->getDocHeaderComponent()->setMetaInformation($this->pageinfo);
-        }
+        $this->pageinfo = BackendUtility::readPageAccess($this->viewId, $this->perms_clause) ?: [];
         // Setting up the buttons and markers for doc header
+        $this->resolveMetaInformation();
         $this->getButtons($request);
 
-        // Create language switch options if the record is already persisted
-        if ($this->isSavedRecord) {
+        // Create language switch options if the record is already persisted and it is a single record to edit
+        if ($this->isSavedRecord && $this->isSingleRecordView()) {
             $this->languageSwitch(
                 (string)($this->firstEl['table'] ?? ''),
                 (int)($this->firstEl['uid'] ?? 0),
@@ -1066,6 +1070,24 @@ class EditDocumentController
             );
         }
         $this->moduleTemplate->setContent($body);
+    }
+
+    protected function resolveMetaInformation(): void
+    {
+        $file = null;
+        if (($this->firstEl['table'] ?? '') === 'sys_file_metadata' && (int)($this->firstEl['uid'] ?? 0) > 0) {
+            $fileUid = (int)(BackendUtility::getRecord('sys_file_metadata', (int)$this->firstEl['uid'], 'file')['file'] ?? 0);
+            try {
+                $file = GeneralUtility::makeInstance(ResourceFactory::class)->getFileObject($fileUid);
+            } catch (FileDoesNotExistException|InsufficientUserPermissionsException $e) {
+                // do nothing when file is not accessible
+            }
+        }
+        if ($file instanceof FileInterface) {
+            $this->moduleTemplate->getDocHeaderComponent()->setMetaInformationForResource($file);
+        } elseif ($this->pageinfo !== []) {
+            $this->moduleTemplate->getDocHeaderComponent()->setMetaInformation($this->pageinfo);
+        }
     }
 
     /**
@@ -1078,164 +1100,163 @@ class EditDocumentController
         // Initialize variables
         $this->elementsData = [];
         $this->errorC = 0;
-        $this->newC = 0;
         $editForm = '';
         $beUser = $this->getBackendUser();
         // Traverse the GPvar edit array tables
         foreach ($this->editconf as $table => $conf) {
-            if (is_array($conf) && $GLOBALS['TCA'][$table] && $beUser->check('tables_modify', $table)) {
-                // Traverse the keys/comments of each table (keys can be a comma list of uids)
-                foreach ($conf as $cKey => $command) {
-                    if ($command === 'edit' || $command === 'new') {
-                        // Get the ids:
-                        $ids = GeneralUtility::trimExplode(',', $cKey, true);
-                        // Traverse the ids:
-                        foreach ($ids as $theUid) {
-                            // Don't save this document title in the document selector if the document is new.
-                            if ($command === 'new') {
-                                $this->dontStoreDocumentRef = 1;
-                            }
-
-                            try {
-                                $formDataGroup = GeneralUtility::makeInstance(TcaDatabaseRecord::class);
-                                $formDataCompiler = GeneralUtility::makeInstance(FormDataCompiler::class, $formDataGroup);
-                                $nodeFactory = GeneralUtility::makeInstance(NodeFactory::class);
-
-                                // Reset viewId - it should hold data of last entry only
-                                $this->viewId = 0;
-                                $this->viewId_addParams = '';
-
-                                $formDataCompilerInput = [
-                                    'tableName' => $table,
-                                    'vanillaUid' => (int)$theUid,
-                                    'command' => $command,
-                                    'returnUrl' => $this->R_URI,
-                                ];
-                                if (is_array($this->overrideVals) && is_array($this->overrideVals[$table])) {
-                                    $formDataCompilerInput['overrideValues'] = $this->overrideVals[$table];
-                                }
-                                if (!empty($this->defVals) && is_array($this->defVals)) {
-                                    $formDataCompilerInput['defaultValues'] = $this->defVals;
-                                }
-
-                                $formData = $formDataCompiler->compile($formDataCompilerInput);
-
-                                // Set this->viewId if possible
-                                if ($command === 'new'
-                                    && $table !== 'pages'
-                                    && !empty($formData['parentPageRow']['uid'])
-                                ) {
-                                    $this->viewId = $formData['parentPageRow']['uid'];
-                                } else {
-                                    if ($table === 'pages') {
-                                        $this->viewId = $formData['databaseRow']['uid'];
-                                    } elseif (!empty($formData['parentPageRow']['uid'])) {
-                                        $this->viewId = $formData['parentPageRow']['uid'];
-                                        // Adding "&L=xx" if the record being edited has a languageField with a value larger than zero!
-                                        if (!empty($formData['processedTca']['ctrl']['languageField'])
-                                            && is_array($formData['databaseRow'][$formData['processedTca']['ctrl']['languageField']])
-                                            && $formData['databaseRow'][$formData['processedTca']['ctrl']['languageField']][0] > 0
-                                        ) {
-                                            $this->viewId_addParams = '&L=' . $formData['databaseRow'][$formData['processedTca']['ctrl']['languageField']][0];
-                                        }
-                                    }
-                                }
-
-                                // Determine if delete button can be shown
-                                $deleteAccess = false;
-                                if (
-                                    $command === 'edit'
-                                    || $command === 'new'
-                                ) {
-                                    $permission = $formData['userPermissionOnPage'];
-                                    if ($formData['tableName'] === 'pages') {
-                                        $deleteAccess = $permission & Permission::PAGE_DELETE ? true : false;
-                                    } else {
-                                        $deleteAccess = $permission & Permission::CONTENT_EDIT ? true : false;
-                                    }
-                                }
-
-                                // Display "is-locked" message
-                                if ($command === 'edit') {
-                                    $lockInfo = BackendUtility::isRecordLocked($table, $formData['databaseRow']['uid']);
-                                    if ($lockInfo) {
-                                        $flashMessage = GeneralUtility::makeInstance(
-                                            FlashMessage::class,
-                                            $lockInfo['msg'],
-                                            '',
-                                            FlashMessage::WARNING
-                                        );
-                                        $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
-                                        $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
-                                        $defaultFlashMessageQueue->enqueue($flashMessage);
-                                    }
-                                }
-
-                                // Record title
-                                if (!$this->storeTitle) {
-                                    $this->storeTitle = htmlspecialchars($this->recTitle ?: ($formData['recordTitle'] ?? ''));
-                                }
-
-                                $this->elementsData[] = [
-                                    'table' => $table,
-                                    'uid' => $formData['databaseRow']['uid'],
-                                    'pid' => $formData['databaseRow']['pid'],
-                                    'cmd' => $command,
-                                    'deleteAccess' => $deleteAccess
-                                ];
-
-                                if ($command !== 'new') {
-                                    BackendUtility::lockRecords($table, $formData['databaseRow']['uid'], $table === 'tt_content' ? $formData['databaseRow']['pid'] : 0);
-                                }
-
-                                // Set list if only specific fields should be rendered. This will trigger
-                                // ListOfFieldsContainer instead of FullRecordContainer in OuterWrapContainer
-                                if ($this->columnsOnly) {
-                                    if (is_array($this->columnsOnly)) {
-                                        $formData['fieldListToRender'] = $this->columnsOnly[$table];
-                                    } else {
-                                        $formData['fieldListToRender'] = $this->columnsOnly;
-                                    }
-                                }
-
-                                $formData['renderType'] = 'outerWrapContainer';
-                                $formResult = $nodeFactory->create($formData)->render();
-
-                                $html = $formResult['html'];
-
-                                $formResult['html'] = '';
-                                $formResult['doSaveFieldName'] = 'doSave';
-
-                                // @todo: Put all the stuff into FormEngine as final "compiler" class
-                                // @todo: This is done here for now to not rewrite addCssFiles()
-                                // @todo: and printNeededJSFunctions() now
-                                $this->formResultCompiler->mergeResult($formResult);
-
-                                // Seems the pid is set as hidden field (again) at end?!
-                                if ($command === 'new') {
-                                    // @todo: looks ugly
-                                    $html .= LF
-                                        . '<input type="hidden"'
-                                        . ' name="data[' . htmlspecialchars($table) . '][' . htmlspecialchars($formData['databaseRow']['uid']) . '][pid]"'
-                                        . ' value="' . (int)$formData['databaseRow']['pid'] . '" />';
-                                    $this->newC++;
-                                }
-
-                                $editForm .= $html;
-                            } catch (AccessDeniedException $e) {
-                                $this->errorC++;
-                                // Try to fetch error message from "recordInternals" be user object
-                                // @todo: This construct should be logged and localized and de-uglified
-                                $message = (!empty($beUser->errorMsg)) ? $beUser->errorMsg : $message = $e->getMessage() . ' ' . $e->getCode();
-                                $title = $this->getLanguageService()
-                                    ->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.noEditPermission');
-                                $editForm .= $this->getInfobox($message, $title);
-                            } catch (DatabaseRecordException | DatabaseRecordWorkspaceDeletePlaceholderException $e) {
-                                $editForm .= $this->getInfobox($e->getMessage());
-                            }
-                        } // End of for each uid
-                    }
+            if (!is_array($conf) || !($GLOBALS['TCA'][$table] ?? false)) {
+                // Skip for invalid config or in case no TCA exists
+                continue;
+            }
+            if (!$beUser->check('tables_modify', $table)) {
+                // Skip in case the user has insufficient permissions and increment the error counter
+                $this->errorC++;
+                continue;
+            }
+            // Traverse the keys/comments of each table (keys can be a comma list of uids)
+            foreach ($conf as $cKey => $command) {
+                if ($command !== 'edit' && $command !== 'new') {
+                    // Skip if invalid command
+                    continue;
                 }
+                // Get the ids:
+                $ids = GeneralUtility::trimExplode(',', $cKey, true);
+                // Traverse the ids:
+                foreach ($ids as $theUid) {
+                    // Don't save this document title in the document selector if the document is new.
+                    if ($command === 'new') {
+                        $this->dontStoreDocumentRef = 1;
+                    }
+
+                    try {
+                        $formDataGroup = GeneralUtility::makeInstance(TcaDatabaseRecord::class);
+                        $formDataCompiler = GeneralUtility::makeInstance(FormDataCompiler::class, $formDataGroup);
+                        $nodeFactory = GeneralUtility::makeInstance(NodeFactory::class);
+
+                        // Reset viewId - it should hold data of last entry only
+                        $this->viewId = 0;
+
+                        $formDataCompilerInput = [
+                            'tableName' => $table,
+                            'vanillaUid' => (int)$theUid,
+                            'command' => $command,
+                            'returnUrl' => $this->R_URI,
+                        ];
+                        if (is_array($this->overrideVals) && is_array($this->overrideVals[$table])) {
+                            $formDataCompilerInput['overrideValues'] = $this->overrideVals[$table];
+                        }
+                        if (!empty($this->defVals) && is_array($this->defVals)) {
+                            $formDataCompilerInput['defaultValues'] = $this->defVals;
+                        }
+
+                        $formData = $formDataCompiler->compile($formDataCompilerInput);
+
+                        // Set this->viewId if possible
+                        if ($command === 'new'
+                            && $table !== 'pages'
+                            && !empty($formData['parentPageRow']['uid'])
+                        ) {
+                            $this->viewId = $formData['parentPageRow']['uid'];
+                        } else {
+                            if ($table === 'pages') {
+                                $this->viewId = $formData['databaseRow']['uid'];
+                            } elseif (!empty($formData['parentPageRow']['uid'])) {
+                                $this->viewId = $formData['parentPageRow']['uid'];
+                            }
+                        }
+
+                        // Determine if delete button can be shown
+                        $deleteAccess = false;
+                        if (
+                            $command === 'edit'
+                            || $command === 'new'
+                        ) {
+                            $permission = new Permission($formData['userPermissionOnPage']);
+                            if ($formData['tableName'] === 'pages') {
+                                $deleteAccess = $permission->get(Permission::PAGE_DELETE);
+                            } else {
+                                $deleteAccess = $permission->get(Permission::CONTENT_EDIT);
+                            }
+                        }
+
+                        // Display "is-locked" message
+                        if ($command === 'edit') {
+                            $lockInfo = BackendUtility::isRecordLocked($table, $formData['databaseRow']['uid']);
+                            if ($lockInfo) {
+                                $flashMessage = GeneralUtility::makeInstance(
+                                    FlashMessage::class,
+                                    $lockInfo['msg'],
+                                    '',
+                                    FlashMessage::WARNING
+                                );
+                                $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
+                                $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
+                                $defaultFlashMessageQueue->enqueue($flashMessage);
+                            }
+                        }
+
+                        // Record title
+                        if (!$this->storeTitle) {
+                            $this->storeTitle = htmlspecialchars($this->recTitle ?: ($formData['recordTitle'] ?? ''));
+                        }
+
+                        $this->elementsData[] = [
+                            'table' => $table,
+                            'uid' => $formData['databaseRow']['uid'],
+                            'pid' => $formData['databaseRow']['pid'],
+                            'cmd' => $command,
+                            'deleteAccess' => $deleteAccess,
+                        ];
+
+                        if ($command !== 'new') {
+                            BackendUtility::lockRecords($table, $formData['databaseRow']['uid'], $table === 'tt_content' ? $formData['databaseRow']['pid'] : 0);
+                        }
+
+                        // Set list if only specific fields should be rendered. This will trigger
+                        // ListOfFieldsContainer instead of FullRecordContainer in OuterWrapContainer
+                        if ($this->columnsOnly) {
+                            if (is_array($this->columnsOnly)) {
+                                $formData['fieldListToRender'] = $this->columnsOnly[$table];
+                            } else {
+                                $formData['fieldListToRender'] = $this->columnsOnly;
+                            }
+                        }
+
+                        $formData['renderType'] = 'outerWrapContainer';
+                        $formResult = $nodeFactory->create($formData)->render();
+
+                        $html = $formResult['html'];
+
+                        $formResult['html'] = '';
+                        $formResult['doSaveFieldName'] = 'doSave';
+
+                        // @todo: Put all the stuff into FormEngine as final "compiler" class
+                        // @todo: This is done here for now to not rewrite addCssFiles()
+                        // @todo: and printNeededJSFunctions() now
+                        $this->formResultCompiler->mergeResult($formResult);
+
+                        // Seems the pid is set as hidden field (again) at end?!
+                        if ($command === 'new') {
+                            // @todo: looks ugly
+                            $html .= LF
+                                . '<input type="hidden"'
+                                . ' name="data[' . htmlspecialchars($table) . '][' . htmlspecialchars($formData['databaseRow']['uid']) . '][pid]"'
+                                . ' value="' . (int)$formData['databaseRow']['pid'] . '" />';
+                        }
+
+                        $editForm .= $html;
+                    } catch (AccessDeniedException $e) {
+                        $this->errorC++;
+                        // Try to fetch error message from "recordInternals" be user object
+                        // @todo: This construct should be logged and localized and de-uglified
+                        $message = (!empty($beUser->errorMsg)) ? $beUser->errorMsg : $e->getMessage() . ' ' . $e->getCode();
+                        $title = $this->getLanguageService()
+                            ->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.noEditPermission');
+                        $editForm .= $this->getInfobox($message, $title);
+                    } catch (DatabaseRecordException | DatabaseRecordWorkspaceDeletePlaceholderException $e) {
+                        $editForm .= $this->getInfobox($e->getMessage());
+                    }
+                } // End of for each uid
             }
         }
         return $editForm;
@@ -1273,61 +1294,63 @@ class EditDocumentController
      */
     protected function getButtons(ServerRequestInterface $request): void
     {
-        $record = BackendUtility::getRecord($this->firstEl['table'], $this->firstEl['uid']);
-        $TCActrl = $GLOBALS['TCA'][$this->firstEl['table']]['ctrl'];
-
-        $this->setIsSavedRecord();
-
-        $sysLanguageUid = 0;
-        if (
-            $this->isSavedRecord
-            && isset($TCActrl['languageField'], $record[$TCActrl['languageField']])
-        ) {
-            $sysLanguageUid = (int)$record[$TCActrl['languageField']];
-        } elseif (isset($this->defVals['sys_language_uid'])) {
-            $sysLanguageUid = (int)$this->defVals['sys_language_uid'];
-        }
-
-        $l18nParent = isset($TCActrl['transOrigPointerField'], $record[$TCActrl['transOrigPointerField']])
-            ? (int)$record[$TCActrl['transOrigPointerField']]
-            : 0;
-
-        $this->setIsPageInFreeTranslationMode($record, $sysLanguageUid);
-
         $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
 
-        $this->registerCloseButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 1);
+        if (!empty($this->firstEl)) {
+            $record = BackendUtility::getRecord($this->firstEl['table'], $this->firstEl['uid']);
+            $TCActrl = $GLOBALS['TCA'][$this->firstEl['table']]['ctrl'];
 
-        // Show buttons when table is not read-only
-        if (
-            !$this->errorC
-            && !$GLOBALS['TCA'][$this->firstEl['table']]['ctrl']['readOnly']
-        ) {
-            $this->registerSaveButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 2);
-            $this->registerViewButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 3);
-            if ($this->firstEl['cmd'] !== 'new') {
-                $this->registerNewButtonToButtonBar(
-                    $buttonBar,
-                    ButtonBar::BUTTON_POSITION_LEFT,
-                    4,
-                    $sysLanguageUid,
-                    $l18nParent
-                );
-                $this->registerDuplicationButtonToButtonBar(
-                    $buttonBar,
-                    ButtonBar::BUTTON_POSITION_LEFT,
-                    5,
-                    $sysLanguageUid,
-                    $l18nParent
-                );
+            $this->setIsSavedRecord();
+
+            $sysLanguageUid = 0;
+            if (
+                $this->isSavedRecord
+                && isset($TCActrl['languageField'], $record[$TCActrl['languageField']])
+            ) {
+                $sysLanguageUid = (int)$record[$TCActrl['languageField']];
+            } elseif (isset($this->defVals['sys_language_uid'])) {
+                $sysLanguageUid = (int)$this->defVals['sys_language_uid'];
             }
-            $this->registerDeleteButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 6);
-            $this->registerColumnsOnlyButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 7);
-            $this->registerHistoryButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_RIGHT, 1);
+
+            $l18nParent = isset($TCActrl['transOrigPointerField'], $record[$TCActrl['transOrigPointerField']])
+                ? (int)$record[$TCActrl['transOrigPointerField']]
+                : 0;
+
+            $this->setIsPageInFreeTranslationMode($record, $sysLanguageUid);
+
+            $this->registerCloseButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 1);
+
+            // Show buttons when table is not read-only
+            if (
+                !$this->errorC
+                && !($GLOBALS['TCA'][$this->firstEl['table']]['ctrl']['readOnly'] ?? false)
+            ) {
+                $this->registerSaveButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 2);
+                $this->registerViewButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 3);
+                if ($this->firstEl['cmd'] !== 'new') {
+                    $this->registerNewButtonToButtonBar(
+                        $buttonBar,
+                        ButtonBar::BUTTON_POSITION_LEFT,
+                        4,
+                        $sysLanguageUid,
+                        $l18nParent
+                    );
+                    $this->registerDuplicationButtonToButtonBar(
+                        $buttonBar,
+                        ButtonBar::BUTTON_POSITION_LEFT,
+                        5,
+                        $sysLanguageUid,
+                        $l18nParent
+                    );
+                }
+                $this->registerDeleteButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 6);
+                $this->registerColumnsOnlyButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_LEFT, 7);
+                $this->registerHistoryButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_RIGHT, 1);
+            }
         }
 
-        $this->registerOpenInNewWindowButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_RIGHT, 2);
-        $this->registerShortcutButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_RIGHT, 3);
+        $this->registerOpenInNewWindowButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_RIGHT, 2, $request);
+        $this->registerShortcutButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_RIGHT, 3, $request);
         $this->registerCshButtonToButtonBar($buttonBar, ButtonBar::BUTTON_POSITION_RIGHT, 4);
     }
 
@@ -1352,8 +1375,8 @@ class EditDocumentController
     protected function isInconsistentLanguageHandlingAllowed(): bool
     {
         $allowInconsistentLanguageHandling = BackendUtility::getPagesTSconfig(
-            $this->pageinfo['uid']
-        )['mod']['web_layout']['allowInconsistentLanguageHandling'];
+            $this->pageinfo['uid'] ?? 0
+        )['mod']['web_layout']['allowInconsistentLanguageHandling'] ?? ['value' => '0'];
 
         return $allowInconsistentLanguageHandling['value'] === '1';
     }
@@ -1369,14 +1392,14 @@ class EditDocumentController
         if ($this->firstEl['table'] === 'tt_content') {
             if (!$this->isSavedRecord) {
                 $this->isPageInFreeTranslationMode = $this->getFreeTranslationMode(
-                    (int)$this->pageinfo['uid'],
-                    (int)$this->defVals['colPos'],
+                    (int)($this->pageinfo['uid'] ?? 0),
+                    (int)($this->defVals['colPos'] ?? 0),
                     $sysLanguageUid
                 );
             } else {
                 $this->isPageInFreeTranslationMode = $this->getFreeTranslationMode(
-                    (int)$this->pageinfo['uid'],
-                    (int)$record['colPos'],
+                    (int)($this->pageinfo['uid'] ?? 0),
+                    (int)($record['colPos'] ?? 0),
                     $sysLanguageUid
                 );
             }
@@ -1421,10 +1444,7 @@ class EditDocumentController
                 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:rm.closeDoc'
             ))
             ->setShowLabelText(true)
-            ->setIcon($this->moduleTemplate->getIconFactory()->getIcon(
-                'actions-close',
-                Icon::SIZE_SMALL
-            ));
+            ->setIcon($this->iconFactory->getIcon('actions-close', Icon::SIZE_SMALL));
 
         $buttonBar->addButton($closeButton, $position, $group);
     }
@@ -1440,7 +1460,7 @@ class EditDocumentController
     {
         $saveButton = $buttonBar->makeInputButton()
             ->setForm('EditDocumentController')
-            ->setIcon($this->moduleTemplate->getIconFactory()->getIcon('actions-document-save', Icon::SIZE_SMALL))
+            ->setIcon($this->iconFactory->getIcon('actions-document-save', Icon::SIZE_SMALL))
             ->setName('_savedok')
             ->setShowLabelText(true)
             ->setTitle($this->getLanguageService()->sL(
@@ -1470,7 +1490,7 @@ class EditDocumentController
         ) {
             $classNames = 't3js-editform-view';
 
-            $pagesTSconfig = BackendUtility::getPagesTSconfig($this->pageinfo['uid']);
+            $pagesTSconfig = BackendUtility::getPagesTSconfig($this->pageinfo['uid'] ?? 0);
 
             if (isset($pagesTSconfig['TCEMAIN.']['preview.']['disableButtonForDokType'])) {
                 $excludeDokTypes = GeneralUtility::intExplode(
@@ -1483,12 +1503,12 @@ class EditDocumentController
                 $excludeDokTypes = [
                     PageRepository::DOKTYPE_RECYCLER,
                     PageRepository::DOKTYPE_SYSFOLDER,
-                    PageRepository::DOKTYPE_SPACER
+                    PageRepository::DOKTYPE_SPACER,
                 ];
             }
 
             if (
-                !in_array((int)$this->pageinfo['doktype'], $excludeDokTypes, true)
+                !in_array((int)($this->pageinfo['doktype'] ?? 0), $excludeDokTypes, true)
                 || isset($pagesTSconfig['TCEMAIN.']['preview.'][$this->firstEl['table'] . '.']['previewPageId'])
             ) {
                 $previewPageId = $this->getPreviewPageId();
@@ -1504,10 +1524,7 @@ class EditDocumentController
 
                     $viewButton = $buttonBar->makeLinkButton()
                         ->setHref($previewUrl)
-                        ->setIcon($this->moduleTemplate->getIconFactory()->getIcon(
-                            'actions-view',
-                            Icon::SIZE_SMALL
-                        ))
+                        ->setIcon($this->iconFactory->getIcon('actions-view', Icon::SIZE_SMALL))
                         ->setShowLabelText(true)
                         ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:rm.viewDoc'));
 
@@ -1570,10 +1587,7 @@ class EditDocumentController
 
             $newButton = $buttonBar->makeLinkButton()
                 ->setHref('#')
-                ->setIcon($this->moduleTemplate->getIconFactory()->getIcon(
-                    'actions-add',
-                    Icon::SIZE_SMALL
-                ))
+                ->setIcon($this->iconFactory->getIcon('actions-add', Icon::SIZE_SMALL))
                 ->setShowLabelText(true)
                 ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:rm.newDoc'));
 
@@ -1632,10 +1646,7 @@ class EditDocumentController
                 ->setHref('#')
                 ->setShowLabelText(true)
                 ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:rm.duplicateDoc'))
-                ->setIcon($this->moduleTemplate->getIconFactory()->getIcon(
-                    'actions-document-duplicates-select',
-                    Icon::SIZE_SMALL
-                ));
+                ->setIcon($this->iconFactory->getIcon('actions-document-duplicates-select', Icon::SIZE_SMALL));
 
             if (!$this->isSavedRecord) {
                 $duplicateButton->setDataAttributes(['is-new' => '']);
@@ -1663,7 +1674,7 @@ class EditDocumentController
             && !$this->getDisableDelete()
             && !$this->isRecordCurrentBackendUser()
             && $this->isSavedRecord
-            && count($this->elementsData) === 1
+            && $this->isSingleRecordView()
         ) {
             $classNames = 't3js-editform-delete-record';
             $returnUrl = $this->retUrl;
@@ -1679,7 +1690,6 @@ class EditDocumentController
                 }
             }
 
-            /** @var ReferenceIndex $referenceIndex */
             $referenceIndex = GeneralUtility::makeInstance(ReferenceIndex::class);
             $numberOfReferences = $referenceIndex->getNumberOfReferencedRecords(
                 $this->firstEl['table'],
@@ -1706,11 +1716,11 @@ class EditDocumentController
                 'cmd' => [
                     $this->firstEl['table'] => [
                         $this->firstEl['uid'] => [
-                            'delete' => '1'
-                        ]
-                    ]
+                            'delete' => '1',
+                        ],
+                    ],
                 ],
-                'redirect' => $this->retUrl
+                'redirect' => $this->retUrl,
             ]);
 
             $deleteButton = $buttonBar->makeLinkButton()
@@ -1720,13 +1730,10 @@ class EditDocumentController
                     'uid' => $this->firstEl['uid'],
                     'table' => $this->firstEl['table'],
                     'reference-count-message' => $referenceCountMessage,
-                    'translation-count-message' => $translationCountMessage
+                    'translation-count-message' => $translationCountMessage,
                 ])
                 ->setHref($deleteUrl)
-                ->setIcon($this->moduleTemplate->getIconFactory()->getIcon(
-                    'actions-edit-delete',
-                    Icon::SIZE_SMALL
-                ))
+                ->setIcon($this->iconFactory->getIcon('actions-edit-delete', Icon::SIZE_SMALL))
                 ->setShowLabelText(true)
                 ->setTitle($this->getLanguageService()->getLL('deleteItem'));
 
@@ -1744,7 +1751,7 @@ class EditDocumentController
     protected function registerHistoryButtonToButtonBar(ButtonBar $buttonBar, string $position, int $group)
     {
         if (
-            count($this->elementsData) === 1
+            $this->isSingleRecordView()
             && !empty($this->firstEl['table'])
             && $this->getTsConfigOption($this->firstEl['table'], 'showHistory')
         ) {
@@ -1754,11 +1761,8 @@ class EditDocumentController
             ]);
             $historyButton = $buttonBar->makeLinkButton()
                 ->setHref($historyUrl)
-                ->setTitle('Open history of this record')
-                ->setIcon($this->moduleTemplate->getIconFactory()->getIcon(
-                    'actions-document-history-open',
-                    Icon::SIZE_SMALL
-                ));
+                ->setTitle($this->getLanguageService()->getLL('recordHistory'))
+                ->setIcon($this->iconFactory->getIcon('actions-document-history-open', Icon::SIZE_SMALL));
 
             $buttonBar->addButton($historyButton, $position, $group);
         }
@@ -1775,15 +1779,12 @@ class EditDocumentController
     {
         if (
             $this->columnsOnly
-            && count($this->elementsData) === 1
+            && $this->isSingleRecordView()
         ) {
             $columnsOnlyButton = $buttonBar->makeLinkButton()
                 ->setHref($this->R_URI . '&columnsOnly=')
                 ->setTitle($this->getLanguageService()->getLL('editWholeRecord'))
-                ->setIcon($this->moduleTemplate->getIconFactory()->getIcon(
-                    'actions-open',
-                    Icon::SIZE_SMALL
-                ));
+                ->setIcon($this->iconFactory->getIcon('actions-open', Icon::SIZE_SMALL));
 
             $buttonBar->addButton($columnsOnlyButton, $position, $group);
         }
@@ -1796,25 +1797,28 @@ class EditDocumentController
      * @param string $position
      * @param int $group
      */
-    protected function registerOpenInNewWindowButtonToButtonBar(ButtonBar $buttonBar, string $position, int $group)
+    protected function registerOpenInNewWindowButtonToButtonBar(ButtonBar $buttonBar, string $position, int $group, ServerRequestInterface $request)
     {
         $closeUrl = $this->getCloseUrl();
         if ($this->returnUrl !== $closeUrl) {
-            $requestUri = GeneralUtility::linkThisScript([
-                'returnUrl' => $closeUrl,
-            ]);
-            $aOnClick = 'vHWin=window.open('
-                . GeneralUtility::quoteJSvalue($requestUri) . ','
-                . GeneralUtility::quoteJSvalue(md5($this->R_URI))
-                . ',\'width=670,height=500,status=0,menubar=0,scrollbars=1,resizable=1\');vHWin.focus();return false;';
-
+            // Generate a URL to the current edit form
+            $arguments = $this->getUrlQueryParamsForCurrentRequest($request);
+            $arguments['returnUrl'] = $closeUrl;
+            $requestUri = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $arguments);
             $openInNewWindowButton = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar()
                 ->makeLinkButton()
                 ->setHref('#')
                 ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.openInNewWindow'))
-                ->setIcon($this->moduleTemplate->getIconFactory()->getIcon('actions-window-open', Icon::SIZE_SMALL))
-                ->setOnClick($aOnClick);
-
+                ->setIcon($this->iconFactory->getIcon('actions-window-open', Icon::SIZE_SMALL))
+                ->setDataAttributes([
+                    'dispatch-action' => 'TYPO3.WindowManager.localOpen',
+                    'dispatch-args' => GeneralUtility::jsonEncodeForHtmlAttribute([
+                        $requestUri,
+                        true, // switchFocus
+                        md5($this->R_URI), // windowName,
+                        'width=670,height=500,status=0,menubar=0,scrollbars=1,resizable=1', // windowFeatures
+                    ]),
+                ]);
             $buttonBar->addButton($openInNewWindowButton, $position, $group);
         }
     }
@@ -1825,23 +1829,39 @@ class EditDocumentController
      * @param ButtonBar $buttonBar
      * @param string $position
      * @param int $group
+     * @param ServerRequestInterface $request
      */
-    protected function registerShortcutButtonToButtonBar(ButtonBar $buttonBar, string $position, int $group)
+    protected function registerShortcutButtonToButtonBar(ButtonBar $buttonBar, string $position, int $group, ServerRequestInterface $request)
     {
         if ($this->returnUrl !== $this->getCloseUrl()) {
+            $arguments = $this->getUrlQueryParamsForCurrentRequest($request);
             $shortCutButton = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar()->makeShortcutButton();
-            $shortCutButton->setModuleName('xMOD_alt_doc.php')
-                ->setGetVariables([
-                    'returnUrl',
-                    'edit',
-                    'defVals',
-                    'overrideVals',
-                    'columnsOnly',
-                    'returnNewPageId',
-                    'noView']);
-
+            $shortCutButton
+                ->setRouteIdentifier('record_edit')
+                ->setDisplayName($this->getShortcutTitle($request))
+                ->setArguments($arguments);
             $buttonBar->addButton($shortCutButton, $position, $group);
         }
+    }
+
+    protected function getUrlQueryParamsForCurrentRequest(ServerRequestInterface $request): array
+    {
+        $queryParams = $request->getQueryParams();
+        $potentialArguments = [
+            'edit',
+            'defVals',
+            'overrideVals',
+            'columnsOnly',
+            'returnNewPageId',
+            'noView',
+        ];
+        $arguments = [];
+        foreach ($potentialArguments as $argument) {
+            if (!empty($queryParams[$argument])) {
+                $arguments[$argument] = $queryParams[$argument];
+            }
+        }
+        return $arguments;
     }
 
     /**
@@ -1874,11 +1894,11 @@ class EditDocumentController
             ->andWhere(
                 $queryBuilder->expr()->gt(
                     $GLOBALS['TCA']['tt_content']['ctrl']['transOrigPointerField'],
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                 )
             )
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
     }
 
     /**
@@ -1897,11 +1917,11 @@ class EditDocumentController
             ->andWhere(
                 $queryBuilder->expr()->eq(
                     $GLOBALS['TCA']['tt_content']['ctrl']['transOrigPointerField'],
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                 )
             )
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
     }
 
     /**
@@ -1930,15 +1950,15 @@ class EditDocumentController
             ->where(
                 $queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($page, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($page, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     $languageField,
-                    $queryBuilder->createNamedParameter($language, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($language, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     'colPos',
-                    $queryBuilder->createNamedParameter($column, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($column, Connection::PARAM_INT)
                 )
             );
     }
@@ -1964,18 +1984,54 @@ class EditDocumentController
             <input type="hidden" name="viewUrl" value="' . htmlspecialchars($this->viewUrl) . '" />
             <input type="hidden" name="popViewId" value="' . htmlspecialchars((string)$this->viewId) . '" />
             <input type="hidden" name="closeDoc" value="0" />
-            <input type="hidden" name="doSave" value="0" />
-            <input type="hidden" name="_serialNumber" value="' . md5(microtime()) . '" />
-            <input type="hidden" name="_scrollPosition" value="" />';
+            <input type="hidden" name="doSave" value="0" />';
         if ($this->returnNewPageId) {
             $formContent .= '<input type="hidden" name="returnNewPageId" value="1" />';
-        }
-        if ($this->viewId_addParams) {
-            $formContent .= '<input type="hidden" name="popViewId_addParams" value="' . htmlspecialchars($this->viewId_addParams) . '" />';
         }
         return $formContent;
     }
 
+    /**
+     * Update expanded/collapsed states on new inline records if any within backendUser->uc.
+     *
+     * @param array|null $uc The uc array to be processed and saved - uc[inlineView][...]
+     * @param DataHandler $dataHandler Instance of DataHandler that saved data before
+     */
+    protected function updateInlineView($uc, DataHandler $dataHandler)
+    {
+        $backendUser = $this->getBackendUser();
+        if (!isset($uc['inlineView']) || !is_array($uc['inlineView'])) {
+            return;
+        }
+        $inlineView = (array)json_decode(is_string($backendUser->uc['inlineView'] ?? false) ? $backendUser->uc['inlineView'] : '', true);
+        foreach ($uc['inlineView'] as $topTable => $topRecords) {
+            foreach ($topRecords as $topUid => $childElements) {
+                foreach ($childElements as $childTable => $childRecords) {
+                    $uids = array_keys($dataHandler->substNEWwithIDs_table, $childTable);
+                    if (!empty($uids)) {
+                        $newExpandedChildren = [];
+                        foreach ($childRecords as $childUid => $state) {
+                            if ($state && in_array($childUid, $uids)) {
+                                $newChildUid = $dataHandler->substNEWwithIDs[$childUid];
+                                $newExpandedChildren[] = $newChildUid;
+                            }
+                        }
+                        // Add new expanded child records to UC (if any):
+                        if (!empty($newExpandedChildren)) {
+                            $inlineViewCurrent = &$inlineView[$topTable][$topUid][$childTable];
+                            if (is_array($inlineViewCurrent)) {
+                                $inlineViewCurrent = array_unique(array_merge($inlineViewCurrent, $newExpandedChildren));
+                            } else {
+                                $inlineViewCurrent = $newExpandedChildren;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        $backendUser->uc['inlineView'] = json_encode($inlineView);
+        $backendUser->writeUC();
+    }
     /**
      * Returns if delete for the current table is disabled by configuration.
      * For sys_file_metadata in default language delete is always disabled.
@@ -2018,8 +2074,7 @@ class EditDocumentController
      */
     protected function getCloseUrl(): string
     {
-        $closeUrl = GeneralUtility::getFileAbsFileName('EXT:backend/Resources/Public/Html/Close.html');
-        return PathUtility::getAbsoluteWebPath($closeUrl);
+        return PathUtility::getPublicResourceWebPath('EXT:backend/Resources/Public/Html/Close.html');
     }
 
     /***************************
@@ -2038,8 +2093,8 @@ class EditDocumentController
     protected function languageSwitch(string $table, int $uid, $pid = null)
     {
         $backendUser = $this->getBackendUser();
-        $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'];
-        $transOrigPointerField = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'];
+        $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? '';
+        $transOrigPointerField = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? '';
         // Table editable and activated for languages?
         if ($backendUser->check('tables_modify', $table)
             && $languageField
@@ -2113,20 +2168,20 @@ class EditDocumentController
                             ->where(
                                 $queryBuilder->expr()->eq(
                                     'pid',
-                                    $queryBuilder->createNamedParameter($pid, \PDO::PARAM_INT)
+                                    $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)
                                 ),
                                 $queryBuilder->expr()->gt(
                                     $languageField,
-                                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                                 ),
                                 $queryBuilder->expr()->eq(
                                     $transOrigPointerField,
-                                    $queryBuilder->createNamedParameter($rowsByLang[0]['uid'], \PDO::PARAM_INT)
+                                    $queryBuilder->createNamedParameter($rowsByLang[0]['uid'], Connection::PARAM_INT)
                                 )
                             )
-                            ->execute();
+                            ->executeQuery();
 
-                        while ($row = $result->fetch()) {
+                        while ($row = $result->fetchAssociative()) {
                             if ($backendUser->workspace !== 0 && BackendUtility::isTableWorkspaceEnabled($table)) {
                                 $workspaceVersion = BackendUtility::getWorkspaceVersionOfRecord($backendUser->workspace, $table, $row['uid'], 'uid,t3ver_state');
                                 if (!empty($workspaceVersion)) {
@@ -2153,31 +2208,34 @@ class EditDocumentController
                         $href = '';
                         if (!isset($rowsByLang[$languageId])) {
                             // Translation in this language does not exist
-                            $selectorOptionLabel .= ' [' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.new')) . ']';
-                            $redirectUrl = (string)$this->uriBuilder->buildUriFromRoute('record_edit', [
-                                'justLocalized' => $table . ':' . $rowsByLang[0]['uid'] . ':' . $languageId,
-                                'returnUrl' => $this->retUrl
-                            ]);
-
-                            if (array_key_exists(0, $rowsByLang)) {
+                            if (!isset($rowsByLang[0]['uid'])) {
+                                // Don't add option since no default row to localize from exists
+                                // TODO: Actually tt_content is able to localize from another l10n_source then L=0.
+                                //       This however is currently only possible via the translation wizard.
+                                $addOption = false;
+                            } else {
+                                // Build the link to add the localization
+                                $selectorOptionLabel .= ' [' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.new')) . ']';
+                                $redirectUrl = (string)$this->uriBuilder->buildUriFromRoute('record_edit', [
+                                    'justLocalized' => $table . ':' . $rowsByLang[0]['uid'] . ':' . $languageId,
+                                    'returnUrl' => $this->retUrl,
+                                ]);
                                 $href = BackendUtility::getLinkToDataHandlerAction(
                                     '&cmd[' . $table . '][' . $rowsByLang[0]['uid'] . '][localize]=' . $languageId,
                                     $redirectUrl
                                 );
-                            } else {
-                                $addOption = false;
                             }
                         } else {
                             $params = [
                                 'edit[' . $table . '][' . $rowsByLang[$languageId]['uid'] . ']' => 'edit',
-                                'returnUrl' => $this->retUrl
+                                'returnUrl' => $this->retUrl,
                             ];
                             if ($table === 'pages') {
                                 // Disallow manual adjustment of the language field for pages
                                 $params['overrideVals'] = [
                                     'pages' => [
-                                        'sys_language_uid' => $languageId
-                                    ]
+                                        'sys_language_uid' => $languageId,
+                                    ],
                                 ];
                             }
                             $href = (string)$this->uriBuilder->buildUriFromRoute('record_edit', $params);
@@ -2206,7 +2264,7 @@ class EditDocumentController
      */
     protected function localizationRedirect(ServerRequestInterface $request): ?ResponseInterface
     {
-        $justLocalized = $request->getQueryParams()['justLocalized'];
+        $justLocalized = $request->getQueryParams()['justLocalized'] ?? null;
 
         if (empty($justLocalized)) {
             return null;
@@ -2231,15 +2289,15 @@ class EditDocumentController
                 ->where(
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA'][$table]['ctrl']['languageField'],
-                        $queryBuilder->createNamedParameter($language, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($language, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
-                        $queryBuilder->createNamedParameter($origUid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($origUid, Connection::PARAM_INT)
                     )
                 )
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
             $returnUrl = $parsedBody['returnUrl'] ?? $queryParams['returnUrl'] ?? '';
             if (is_array($localizedRecord)) {
                 // Create redirect response to self to edit just created record
@@ -2248,7 +2306,7 @@ class EditDocumentController
                         'record_edit',
                         [
                             'edit[' . $table . '][' . $localizedRecord['uid'] . ']' => 'edit',
-                            'returnUrl' => GeneralUtility::sanitizeLocalUrl($returnUrl)
+                            'returnUrl' => GeneralUtility::sanitizeLocalUrl($returnUrl),
                         ]
                     ),
                     303
@@ -2288,9 +2346,7 @@ class EditDocumentController
         // Fetch the current translations of this page, to only show the ones where there is a page translation
         $allLanguages = array_filter(
             GeneralUtility::makeInstance(TranslationConfigurationProvider::class)->getSystemLanguages($pageId),
-            static function (array $language): bool {
-                return (int)$language['uid'] !== -1;
-            }
+            static fn($language) => (int)$language['uid'] !== -1
         );
         if ($table !== 'pages' && $id > 0) {
             $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('pages');
@@ -2302,20 +2358,20 @@ class EditDocumentController
                 ->where(
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'],
-                        $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                     )
                 )
-                ->execute();
+                ->executeQuery();
 
             $availableLanguages = [];
 
             if ($allLanguages[0] ?? false) {
                 $availableLanguages = [
-                    0 => $allLanguages[0]
+                    0 => $allLanguages[0],
                 ];
             }
 
-            while ($row = $statement->fetch()) {
+            while ($row = $statement->fetchAssociative()) {
                 $languageId = (int)$row[$GLOBALS['TCA']['pages']['ctrl']['languageField']];
                 if (isset($allLanguages[$languageId])) {
                     $availableLanguages[$languageId] = $allLanguages[$languageId];
@@ -2346,7 +2402,7 @@ class EditDocumentController
                             $ids = GeneralUtility::trimExplode(',', $cKey, true);
                             foreach ($ids as $idKey => $theUid) {
                                 if (is_array($mapArray)) {
-                                    if ($mapArray[$table][$theUid]) {
+                                    if ($mapArray[$table][$theUid] ?? false) {
                                         $ids[$idKey] = $mapArray[$table][$theUid];
                                     }
                                 } else {
@@ -2389,7 +2445,7 @@ class EditDocumentController
                 // Check for versioning support of the table:
                 if ($tableSupportsVersioning) {
                     // If the record is already a version of "something" pass it by.
-                    if ($reqRecord['t3ver_oid'] > 0) {
+                    if ($reqRecord['t3ver_oid'] > 0 || (int)($reqRecord['t3ver_state'] ?? 0) === VersionState::NEW_PLACEHOLDER) {
                         // (If it turns out not to be a version of the current workspace there will be trouble, but
                         // that is handled inside DataHandler then and in the interface it would clearly be an error of
                         // links if the user accesses such a scenario)
@@ -2420,13 +2476,19 @@ class EditDocumentController
      * Populates the variables $this->storeArray, $this->storeUrl, $this->storeUrlMd5
      * to prepare 'open documents' urls
      */
-    protected function compileStoreData(): void
+    protected function compileStoreData(ServerRequestInterface $request): void
     {
-        // @todo: Refactor in TYPO3 v10: This GeneralUtility method fiddles with _GP()
-        $this->storeArray = GeneralUtility::compileSelectedGetVarsFromArray(
-            'edit,defVals,overrideVals,columnsOnly,noView',
-            $this->R_URL_getvars
-        );
+        $queryParams = $request->getQueryParams();
+        $parsedBody = $request->getParsedBody();
+
+        foreach (['edit', 'defVals', 'overrideVals' , 'columnsOnly' , 'noView'] as $key) {
+            if (isset($this->R_URL_getvars[$key])) {
+                $this->storeArray[$key] = $this->R_URL_getvars[$key];
+            } else {
+                $this->storeArray[$key] = $parsedBody[$key] ?? $queryParams[$key] ?? null;
+            }
+        }
+
         $this->storeUrl = HttpUtility::buildQueryString($this->storeArray, '&');
         $this->storeUrlMd5 = md5($this->storeUrl);
     }
@@ -2512,6 +2574,103 @@ class EditDocumentController
     }
 
     /**
+     * Returns the shortcut title for the current element
+     *
+     * @param ServerRequestInterface $request
+     * @return string
+     */
+    protected function getShortcutTitle(ServerRequestInterface $request): string
+    {
+        $queryParameters = $request->getQueryParams();
+        $languageService = $this->getLanguageService();
+
+        if (!is_array($queryParameters['edit'] ?? false)) {
+            return '';
+        }
+
+        // @todo There may be a more efficient way in using FormEngine FormData.
+        // @todo Therefore, the button initialization however has to take place at a later stage.
+
+        $table = (string)key($queryParameters['edit']);
+        $tableTitle = $languageService->sL($GLOBALS['TCA'][$table]['ctrl']['title'] ?? '') ?: $table;
+        $recordId = (int)key($queryParameters['edit'][$table]);
+        $action = (string)($queryParameters['edit'][$table][$recordId] ?? '');
+
+        if ($action === 'new') {
+            if ($table === 'pages') {
+                return sprintf(
+                    $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.createNewPage'),
+                    $tableTitle
+                );
+            }
+
+            if ($recordId === 0) {
+                return sprintf(
+                    $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.createNewRecordRootLevel'),
+                    $tableTitle
+                );
+            }
+
+            $pageRecord = null;
+            if ($recordId < 0) {
+                $parentRecord = BackendUtility::getRecord($table, abs($recordId));
+                if ($parentRecord['pid'] ?? false) {
+                    $pageRecord = BackendUtility::getRecord('pages', (int)($parentRecord['pid']), 'title');
+                }
+            } else {
+                $pageRecord = BackendUtility::getRecord('pages', $recordId, 'title');
+            }
+
+            if ($pageRecord !== null) {
+                $pageTitle = BackendUtility::getRecordTitle('pages', $pageRecord);
+                if ($pageTitle !== '') {
+                    return sprintf(
+                        $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.createNewRecord'),
+                        $tableTitle,
+                        $pageTitle
+                    );
+                }
+            }
+
+            return $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.createNew') . ' ' . $tableTitle;
+        }
+
+        if ($action === 'edit') {
+            $record = BackendUtility::getRecord($table, $recordId) ?? [];
+            $recordTitle = BackendUtility::getRecordTitle($table, $record);
+            if ($table === 'pages') {
+                return sprintf($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.editPage'), $tableTitle, $recordTitle);
+            }
+            if (!isset($record['pid'])) {
+                return $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.edit');
+            }
+            $pageId = (int)$record['pid'];
+            if ($pageId === 0) {
+                return sprintf($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.editRecordRootLevel'), $tableTitle, $recordTitle);
+            }
+            $pageRow = BackendUtility::getRecord('pages', $pageId) ?? [];
+            $pageTitle = BackendUtility::getRecordTitle('pages', $pageRow);
+            if ($recordTitle !== '') {
+                return sprintf($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.editRecord'), $tableTitle, $recordTitle, $pageTitle);
+            }
+            return sprintf($languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.editRecordNoTitle'), $tableTitle, $pageTitle);
+        }
+
+        return '';
+    }
+
+    /**
+     * Whether a single record view is requested. This
+     * means, only one element exists in $elementsData.
+     *
+     * @return bool
+     */
+    protected function isSingleRecordView(): bool
+    {
+        return count($this->elementsData) === 1;
+    }
+
+    /**
      * @return \TYPO3\CMS\Core\Authentication\BackendUserAuthentication
      */
     protected function getBackendUser()
@@ -2519,12 +2678,7 @@ class EditDocumentController
         return $GLOBALS['BE_USER'];
     }
 
-    /**
-     * Returns LanguageService
-     *
-     * @return \TYPO3\CMS\Core\Localization\LanguageService
-     */
-    protected function getLanguageService()
+    protected function getLanguageService(): LanguageService
     {
         return $GLOBALS['LANG'];
     }

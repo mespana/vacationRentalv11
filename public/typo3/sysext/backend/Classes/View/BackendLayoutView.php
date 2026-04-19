@@ -21,6 +21,7 @@ use TYPO3\CMS\Backend\View\BackendLayout\BackendLayout;
 use TYPO3\CMS\Backend\View\BackendLayout\DataProviderCollection;
 use TYPO3\CMS\Backend\View\BackendLayout\DataProviderContext;
 use TYPO3\CMS\Backend\View\BackendLayout\DefaultDataProvider;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\SingletonInterface;
@@ -95,10 +96,16 @@ class BackendLayoutView implements SingletonInterface
      * Gets backend layout items to be shown in the forms engine.
      * This method is called as "itemsProcFunc" with the accordant context
      * for pages.backend_layout and pages.backend_layout_next_level.
+     * Also used in the info module, since we need those items with
+     * the appropriate labels and backend layout identifiers there, too.
      *
      * @param array $parameters
+     * @todo This method should return the items array instead of
+     *       using the whole parameters array as reference. This
+     *       has to be adjusted, as soon as the itemsProcFunc
+     *       functionality is changed in this regard.
      */
-    public function addBackendLayoutItems(array $parameters)
+    public function addBackendLayoutItems(array &$parameters)
     {
         $pageId = $this->determinePageId($parameters['table'], $parameters['row']) ?: 0;
         $pageTsConfig = (array)BackendUtility::getPagesTSconfig($pageId);
@@ -143,7 +150,7 @@ class BackendLayoutView implements SingletonInterface
      */
     protected function determinePageId($tableName, array $data)
     {
-        if (strpos($data['uid'], 'NEW') === 0) {
+        if (strpos((string)$data['uid'], 'NEW') === 0) {
             // negative uid_pid values of content elements indicate that the element
             // has been inserted after an existing element so there is no pid to get
             // the backendLayout for and we have to get that first
@@ -158,11 +165,11 @@ class BackendLayoutView implements SingletonInterface
                     ->where(
                         $queryBuilder->expr()->eq(
                             'uid',
-                            $queryBuilder->createNamedParameter(abs($data['pid']), \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter(abs($data['pid']), Connection::PARAM_INT)
                         )
                     )
-                    ->execute()
-                    ->fetchColumn();
+                    ->executeQuery()
+                    ->fetchOne();
             } else {
                 $pageId = $data['pid'];
             }
@@ -185,7 +192,7 @@ class BackendLayoutView implements SingletonInterface
     {
         if (!isset($this->selectedCombinedIdentifier[$pageId])) {
             $page = $this->getPage($pageId);
-            $this->selectedCombinedIdentifier[$pageId] = (string)$page['backend_layout'];
+            $this->selectedCombinedIdentifier[$pageId] = (string)($page['backend_layout'] ?? null);
 
             if ($this->selectedCombinedIdentifier[$pageId] === '-1') {
                 // If it is set to "none" - don't use any
@@ -262,7 +269,7 @@ class BackendLayoutView implements SingletonInterface
     protected function addColPosListLayoutItems($pageId, $items)
     {
         $layout = $this->getSelectedBackendLayout($pageId);
-        if ($layout && $layout['__items']) {
+        if ($layout && !empty($layout['__items'])) {
             $items = $layout['__items'];
         }
         return $items;
@@ -277,9 +284,9 @@ class BackendLayoutView implements SingletonInterface
     public function getColPosListItemsParsed($id)
     {
         $tsConfig = BackendUtility::getPagesTSconfig($id)['TCEFORM.']['tt_content.']['colPos.'] ?? [];
-        $tcaConfig = $GLOBALS['TCA']['tt_content']['columns']['colPos']['config'];
+        $tcaConfig = $GLOBALS['TCA']['tt_content']['columns']['colPos']['config'] ?? [];
         $tcaItems = $tcaConfig['items'];
-        $tcaItems = $this->addItems($tcaItems, $tsConfig['addItems.']);
+        $tcaItems = $this->addItems($tcaItems, $tsConfig['addItems.'] ?? []);
         if (isset($tcaConfig['itemsProcFunc']) && $tcaConfig['itemsProcFunc']) {
             $tcaItems = $this->addColPosListLayoutItems($id, $tcaItems);
         }
@@ -308,7 +315,7 @@ class BackendLayoutView implements SingletonInterface
      */
     protected function addItems($items, $iArray)
     {
-        $languageService = static::getLanguageService();
+        $languageService = $this->getLanguageService();
         if (is_array($iArray)) {
             foreach ($iArray as $value => $label) {
                 // if the label is an array (that means it is a subelement
@@ -390,7 +397,9 @@ class BackendLayoutView implements SingletonInterface
 
         // create items and colPosList
         if (!empty($backendLayoutData['__config']['backend_layout.']['rows.'])) {
-            foreach ($backendLayoutData['__config']['backend_layout.']['rows.'] as $row) {
+            $rows = $backendLayoutData['__config']['backend_layout.']['rows.'];
+            ksort($rows);
+            foreach ($rows as $row) {
                 if (!empty($row['columns.'])) {
                     foreach ($row['columns.'] as $column) {
                         if (!isset($column['colPos'])) {
@@ -399,7 +408,7 @@ class BackendLayoutView implements SingletonInterface
                         $backendLayoutData['__items'][] = [
                             $this->getColumnName($column),
                             $column['colPos'],
-                            null
+                            null,
                         ];
                         $backendLayoutData['__colPosList'][] = $column['colPos'];
                         $backendLayoutData['usedColumns'][(int)$column['colPos']] = $column['name'];
@@ -440,7 +449,7 @@ class BackendLayoutView implements SingletonInterface
      * Gets a page record.
      *
      * @param int $pageId
-     * @return array|null
+     * @return array|false|null
      */
     protected function getPage($pageId)
     {
@@ -454,11 +463,11 @@ class BackendLayoutView implements SingletonInterface
             ->where(
                 $queryBuilder->expr()->eq(
                     'uid',
-                    $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                 )
             )
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
         BackendUtility::workspaceOL('pages', $page);
 
         return $page;
@@ -501,7 +510,7 @@ class BackendLayoutView implements SingletonInterface
     {
         $columnName = $column['name'];
 
-        if (GeneralUtility::isFirstPartOfStr($columnName, 'LLL:')) {
+        if (str_starts_with($columnName, 'LLL:')) {
             $columnName = $this->getLanguageService()->sL($columnName);
         }
 

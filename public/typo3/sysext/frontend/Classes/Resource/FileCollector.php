@@ -197,11 +197,10 @@ class FileCollector implements \Countable, LoggerAwareInterface
                     $this->addFileObjects(array_values($files));
                 }
             } catch (Exception $e) {
-                $this->logger->warning(
-                    'The folder with identifier  "' . $folderIdentifier
-                    . '" could not be found and won\'t be included in frontend output',
-                    ['exception' => $e]
-                );
+                $this->logger->warning('The folder with identifier "{folder}" could not be found and won\'t be included in frontend output', [
+                    'folder' => $folderIdentifier,
+                    'exception' => $e,
+                ]);
             }
         }
     }
@@ -217,12 +216,12 @@ class FileCollector implements \Countable, LoggerAwareInterface
         if ($sortingProperty !== '' && count($this->files) > 1) {
             @usort(
                 $this->files,
-                function (
+                static function (
                     FileInterface $a,
                     FileInterface $b
                 ) use ($sortingProperty) {
                     if ($a->hasProperty($sortingProperty) && $b->hasProperty($sortingProperty)) {
-                        return strnatcasecmp($a->getProperty($sortingProperty), $b->getProperty($sortingProperty));
+                        return strnatcasecmp((string)$a->getProperty($sortingProperty), (string)$b->getProperty($sortingProperty));
                     }
                     return 0;
                 }
@@ -274,7 +273,7 @@ class FileCollector implements \Countable, LoggerAwareInterface
     /**
      * @return int
      */
-    public function count()
+    public function count(): int
     {
         return count($this->files);
     }
@@ -290,7 +289,6 @@ class FileCollector implements \Countable, LoggerAwareInterface
      */
     protected function getFileReferences($tableName, $fieldName, array $element): array
     {
-        /** @var FileRepository $fileRepository */
         $fileRepository = GeneralUtility::makeInstance(FileRepository::class);
         $currentId = !empty($element['uid']) ? $element['uid'] : 0;
 
@@ -308,8 +306,12 @@ class FileCollector implements \Countable, LoggerAwareInterface
              * The storage does not exist anymore
              * Log the exception message for admins as they maybe can restore the storage
              */
-            $logMessage = $e->getMessage() . ' (table: "' . $tableName . '", fieldName: "' . $fieldName . '", currentId: ' . $currentId . ')';
-            $this->logger->error($logMessage, ['exception' => $e]);
+            $this->logger->error('{exception_message}: table: {table}, field: {field}, currentId: {current_id}', [
+                'table' => $tableName,
+                'field' => $fieldName,
+                'currentId' => $currentId,
+                'exception' => $e,
+            ]);
             return [];
         }
 

@@ -44,10 +44,10 @@ final class ConsoleCommandPass implements CompilerPassInterface
      */
     public function process(ContainerBuilder $container)
     {
-        $commandRegistryDefinition = $container->findDefinition(CommandRegistry::class);
-        if (!$commandRegistryDefinition) {
+        if (!$container->hasDefinition(CommandRegistry::class)) {
             return;
         }
+        $commandRegistryDefinition = $container->findDefinition(CommandRegistry::class);
 
         foreach ($container->findTaggedServiceIds($this->tagName) as $serviceName => $tags) {
             $commandServiceDefinition = $container->findDefinition($serviceName)->setPublic(true);
@@ -56,22 +56,31 @@ final class ConsoleCommandPass implements CompilerPassInterface
             $hidden = false;
             $aliases = [];
             foreach ($tags as $attributes) {
-                if (!isset($attributes['command'])) {
-                    continue;
-                }
+                $command = $attributes['command'] ?? null;
                 $description = $attributes['description'] ?? $description;
                 $hidden = (bool)($attributes['hidden'] ?? $hidden);
-                $commandRegistryDefinition->addMethodCall('addLazyCommand', [
-                    $attributes['command'],
-                    $serviceName,
-                    (bool)($attributes['schedulable'] ?? true)
-                ]);
-                $isAlias = isset($commandName) || ($attributes['alias'] ?? false);
+                $schedulable = (bool)($attributes['schedulable'] ?? true);
+                $aliasFor = null;
+                if ($command === null) {
+                    continue;
+                }
+
+                $isAlias = $commandName !== null || ($attributes['alias'] ?? false);
                 if (!$isAlias) {
                     $commandName = $attributes['command'];
                 } else {
+                    $aliasFor = $commandName;
                     $aliases[] = $attributes['command'];
                 }
+
+                $commandRegistryDefinition->addMethodCall('addLazyCommand', [
+                    $command,
+                    $serviceName,
+                    $description,
+                    $hidden,
+                    $schedulable,
+                    $aliasFor,
+                ]);
             }
             $commandServiceDefinition->addMethodCall('setName', [$commandName]);
             if ($description) {

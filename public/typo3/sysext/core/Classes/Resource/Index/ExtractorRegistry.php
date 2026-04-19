@@ -40,9 +40,11 @@ class ExtractorRegistry implements SingletonInterface
      * Returns an instance of this class
      *
      * @return ExtractorRegistry
+     * @deprecated will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.
      */
     public static function getInstance()
     {
+        trigger_error(__CLASS__ . '::getInstance() will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.', E_USER_DEPRECATED);
         return GeneralUtility::makeInstance(self::class);
     }
 
@@ -57,7 +59,7 @@ class ExtractorRegistry implements SingletonInterface
         if (!class_exists($className)) {
             throw new \InvalidArgumentException('The class "' . $className . '" you are registering is not available', 1422705270);
         }
-        if (!in_array(ExtractorInterface::class, class_implements($className))) {
+        if (!in_array(ExtractorInterface::class, class_implements($className) ?: [])) {
             throw new \InvalidArgumentException('The extractor needs to implement the ExtractorInterface', 1422705271);
         }
         $this->extractors[] = $className;
@@ -75,7 +77,6 @@ class ExtractorRegistry implements SingletonInterface
 
             $extractors = array_reverse($this->extractors);
             foreach ($extractors as $className) {
-                /** @var ExtractorInterface $object */
                 $object = $this->createExtractorInstance($className);
                 $this->instances[] = $object;
             }

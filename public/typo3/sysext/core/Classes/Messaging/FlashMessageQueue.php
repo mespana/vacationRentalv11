@@ -57,7 +57,9 @@ class FlashMessageQueue extends \SplQueue implements \JsonSerializable
      * @param FlashMessage $message Instance of \TYPO3\CMS\Core\Messaging\FlashMessage, representing a message
      * @throws \TYPO3\CMS\Core\Exception
      * @return FlashMessageQueue Self to allow chaining
+     * @todo: Set return type to void in v12 as breaking patch and drop #[\ReturnTypeWillChange]
      */
+    #[\ReturnTypeWillChange]
     public function enqueue($message): FlashMessageQueue
     {
         if (!($message instanceof FlashMessage)) {
@@ -84,7 +86,10 @@ class FlashMessageQueue extends \SplQueue implements \JsonSerializable
 
     /**
      * This method is empty, as it will not move any flash message (e.g. from the session)
+     *
+     * @todo: Set return type to mixed when PHP >= 8.0 is required and drop #[\ReturnTypeWillChange]
      */
+    #[\ReturnTypeWillChange]
     public function dequeue()
     {
         // deliberately empty
@@ -148,11 +153,17 @@ class FlashMessageQueue extends \SplQueue implements \JsonSerializable
     /**
      * Stores given flash messages in the session
      *
-     * @param FlashMessage[] $flashMessages
+     * @param FlashMessage[]|null $flashMessages
      */
-    protected function storeFlashMessagesInSession(array $flashMessages = null)
+    protected function storeFlashMessagesInSession(?array $flashMessages = null)
     {
-        $this->getUserByContext()->setAndSaveSessionData($this->identifier, $flashMessages);
+        if (is_array($flashMessages)) {
+            $flashMessages = array_map('json_encode', $flashMessages);
+        }
+        $user = $this->getUserByContext();
+        if ($user instanceof AbstractUserAuthentication) {
+            $user->setAndSaveSessionData($this->identifier, $flashMessages);
+        }
     }
 
     /**
@@ -189,23 +200,27 @@ class FlashMessageQueue extends \SplQueue implements \JsonSerializable
         $sessionMessages = [];
         $user = $this->getUserByContext();
         if ($user instanceof AbstractUserAuthentication) {
-            $sessionMessages = $user->getSessionData($this->identifier);
-            $sessionMessages = is_array($sessionMessages) ? $sessionMessages : [];
+            $messagesFromSession = $user->getSessionData($this->identifier);
+            $messagesFromSession = is_array($messagesFromSession) ? $messagesFromSession : [];
+            foreach ($messagesFromSession as $messageData) {
+                $sessionMessages[] = FlashMessage::createFromArray(json_decode($messageData, true));
+            }
         }
         return $sessionMessages;
     }
 
     /**
-     * Gets user object by context
+     * Gets user object by context.
+     * This class is also used in install tool, where $GLOBALS['BE_USER'] is not set and can be null.
      *
-     * @return AbstractUserAuthentication
+     * @return AbstractUserAuthentication|null
      */
-    protected function getUserByContext()
+    protected function getUserByContext(): ?AbstractUserAuthentication
     {
         if (($GLOBALS['TSFE'] ?? null) instanceof TypoScriptFrontendController && $GLOBALS['TSFE']->fe_user instanceof FrontendUserAuthentication) {
             return $GLOBALS['TSFE']->fe_user;
         }
-        return $GLOBALS['BE_USER'];
+        return $GLOBALS['BE_USER'] ?? null;
     }
 
     /**
@@ -214,7 +229,7 @@ class FlashMessageQueue extends \SplQueue implements \JsonSerializable
      * @param FlashMessageRendererInterface|null $flashMessageRenderer
      * @return string All flash messages in the queue rendered by context based FlashMessageRendererResolver.
      */
-    public function renderFlashMessages(FlashMessageRendererInterface $flashMessageRenderer = null)
+    public function renderFlashMessages(?FlashMessageRendererInterface $flashMessageRenderer = null)
     {
         $content = '';
         $flashMessages = $this->getAllMessagesAndFlush();

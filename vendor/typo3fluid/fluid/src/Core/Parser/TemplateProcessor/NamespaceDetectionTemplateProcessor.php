@@ -1,14 +1,14 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser\TemplateProcessor;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\Parser\TemplateProcessor;
+
 use TYPO3Fluid\Fluid\Core\Parser\Patterns;
 use TYPO3Fluid\Fluid\Core\Parser\TemplateProcessorInterface;
-use TYPO3Fluid\Fluid\Core\Parser\UnknownNamespaceException;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 
 /**
@@ -17,12 +17,10 @@ use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
  *   - replace cdata sections with empty lines (including nested cdata)
  *   - register/ignore namespaces through xmlns and shorthand syntax
  *   - report any unregistered/unignored namespaces through exception
- *
  */
 class NamespaceDetectionTemplateProcessor implements TemplateProcessorInterface
 {
-
-    const NAMESPACE_DECLARATION = '/(?<!\\\\){namespace\s*(?P<identifier>[a-zA-Z\*]+[a-zA-Z0-9\.\*]*)\s*(=\s*(?P<phpNamespace>(?:[A-Za-z0-9\.]+|Tx)(?:\\\\\w+)+)\s*)?}/m';
+    public const NAMESPACE_DECLARATION = '/(?<!\\\\){namespace\s*(?P<identifier>[a-zA-Z\*]+[a-zA-Z0-9\.\*]*)\s*(=\s*(?P<phpNamespace>(?:[A-Za-z0-9\.]+|Tx)(?:\\\\\w+)+)\s*)?}/m';
 
     /**
      * @var RenderingContextInterface
@@ -30,13 +28,7 @@ class NamespaceDetectionTemplateProcessor implements TemplateProcessorInterface
     protected $renderingContext;
 
     /**
-     * @var array
-     */
-    protected $localNamespaces = [];
-
-    /**
      * @param RenderingContextInterface $renderingContext
-     * @return void
      */
     public function setRenderingContext(RenderingContextInterface $renderingContext)
     {
@@ -104,7 +96,7 @@ class NamespaceDetectionTemplateProcessor implements TemplateProcessorInterface
             preg_match_all('/' . $namespacePattern . '/', $matches[0], $namespaces, PREG_SET_ORDER);
             foreach ($namespaces as $set) {
                 $namespaceUrl = trim($set[2], '"\'');
-                if (strpos($namespaceUrl, 'http://typo3.org/ns/') === 0) {
+                if (strpos($namespaceUrl, Patterns::NAMESPACEPREFIX) === 0) {
                     $namespaceUri = substr($namespaceUrl, 20);
                     $namespacePhp = str_replace('/', '\\', $namespaceUri);
                 } elseif (!preg_match('/([^a-z0-9_\\\\]+)/i', $namespaceUrl)) {
@@ -150,7 +142,6 @@ class NamespaceDetectionTemplateProcessor implements TemplateProcessorInterface
             foreach ($namespaces[0] as $removal) {
                 $templateSource = str_replace($removal, '', $templateSource);
             }
-
         }
 
         return $templateSource;

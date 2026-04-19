@@ -42,7 +42,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
     /**
      * @var string
      */
-    const UNSAFE_FILENAME_CHARACTER_EXPRESSION = '\\x00-\\x2C\\/\\x3A-\\x3F\\x5B-\\x60\\x7B-\\xBF';
+    public const UNSAFE_FILENAME_CHARACTER_EXPRESSION = '\\x00-\\x2C\\/\\x3A-\\x3F\\x5B-\\x60\\x7B-\\xBF';
 
     /**
      * The absolute base path. It always contains a trailing slash.
@@ -119,9 +119,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
      * Initializes this object. This is called by the storage after the driver
      * has been attached.
      */
-    public function initialize()
-    {
-    }
+    public function initialize() {}
 
     /**
      * Determines the base URL for this driver, from the configuration or
@@ -133,7 +131,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
         if ($this->hasCapability(ResourceStorage::CAPABILITY_PUBLIC)) {
             if (!empty($this->configuration['baseUri'])) {
                 $this->baseUri = rtrim($this->configuration['baseUri'], '/') . '/';
-            } elseif (GeneralUtility::isFirstPartOfStr($this->absoluteBasePath, Environment::getPublicPath())) {
+            } elseif (str_starts_with($this->absoluteBasePath, Environment::getPublicPath())) {
                 // use site-relative URLs
                 $temporaryBaseUri = rtrim(PathUtility::stripPathSitePrefix($this->absoluteBasePath), '/');
                 if ($temporaryBaseUri !== '') {
@@ -171,6 +169,12 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
         }
         $absoluteBasePath = $this->canonicalizeAndCheckFilePath($absoluteBasePath);
         $absoluteBasePath = rtrim($absoluteBasePath, '/') . '/';
+        if (!$this->isAllowedAbsolutePath($absoluteBasePath)) {
+            throw new InvalidConfigurationException(
+                'Base path "' . $absoluteBasePath . '" is not within the allowed project root path or allowed lockRootPath.',
+                1704807715
+            );
+        }
         if (!is_dir($absoluteBasePath)) {
             throw new InvalidConfigurationException(
                 'Base path "' . $absoluteBasePath . '" does not exist or is no directory.',
@@ -298,7 +302,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
             'name' => PathUtility::basename($folderIdentifier),
             'mtime' => filemtime($absolutePath),
             'ctime' => filectime($absolutePath),
-            'storage' => $this->storageUid
+            'storage' => $this->storageUid,
         ];
     }
 
@@ -316,6 +320,10 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
      */
     public function sanitizeFileName($fileName, $charset = 'utf-8')
     {
+        if ($charset === 'utf-8') {
+            $fileName = \Normalizer::normalize((string)$fileName) ?: $fileName;
+        }
+
         // Handle UTF-8 characters
         if ($GLOBALS['TYPO3_CONF_VARS']['SYS']['UTF8filesystem']) {
             // Allow ".", "-", 0-9, a-z, A-Z and everything beyond U+C0 (latin capital letter a with grave)
@@ -352,10 +360,11 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
      *                     If a driver does not support the given property, it
      *                     should fall back to "name".
      * @param bool $sortRev TRUE to indicate reverse sorting (last to first)
-     * @return array
+     * @return array<string|int, string> folder identifiers (where key and value are identical, but int-like identifiers
+     *         will get converted to int array keys)
      * @throws \InvalidArgumentException
      */
-    protected function getDirectoryItemList($folderIdentifier, $start = 0, $numberOfItems = 0, array $filterMethods, $includeFiles = true, $includeDirs = true, $recursive = false, $sort = '', $sortRev = false)
+    protected function getDirectoryItemList($folderIdentifier, $start, $numberOfItems, array $filterMethods, $includeFiles = true, $includeDirs = true, $recursive = false, $sort = '', $sortRev = false)
     {
         $folderIdentifier = $this->canonicalizeAndCheckFolderIdentifier($folderIdentifier);
         $realPath = $this->getAbsolutePath($folderIdentifier);
@@ -373,7 +382,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
         }
 
         // $c is the counter for how many items we still have to fetch (-1 is unlimited)
-        $c = $numberOfItems > 0 ? $numberOfItems : - 1;
+        $c = $numberOfItems > 0 ? $numberOfItems : -1;
         $items = [];
         while ($iterator->valid() && ($numberOfItems === 0 || $c > 0)) {
             // $iteratorItem is the file or folder name
@@ -383,18 +392,19 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
 
             try {
                 if (
-                !$this->applyFilterMethodsToDirectoryItem(
-                    $filterMethods,
-                    $iteratorItem['name'],
-                    $iteratorItem['identifier'],
-                    $this->getParentFolderIdentifierOfIdentifier($iteratorItem['identifier'])
-                )
+                    !$this->applyFilterMethodsToDirectoryItem(
+                        $filterMethods,
+                        $iteratorItem['name'],
+                        $iteratorItem['identifier'],
+                        $this->getParentFolderIdentifierOfIdentifier($iteratorItem['identifier'])
+                    )
                 ) {
                     continue;
                 }
                 if ($start > 0) {
                     $start--;
                 } else {
+                    // The identifier can also be an int-like string, resulting in int array keys.
                     $items[$iteratorItem['identifier']] = $iteratorItem['identifier'];
                     // Decrement item counter to make sure we only return $numberOfItems
                     // we cannot do this earlier in the method (unlike moving the iterator forward) because we only add the
@@ -422,9 +432,9 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
     {
         foreach ($filterMethods as $filter) {
             if (is_callable($filter)) {
-                $result = call_user_func($filter, $itemName, $itemIdentifier, $parentIdentifier, [], $this);
-                // We have to use -1 as the „don't include“ return value, as call_user_func() will return FALSE
-                // If calling the method succeeded and thus we can't use that as a return value.
+                $result = $filter($itemName, $itemIdentifier, $parentIdentifier, [], $this);
+                // We use -1 as the "don't include“ return value, for historic reasons,
+                // as call_user_func() used to return FALSE if calling the method failed.
                 if ($result === -1) {
                     return false;
                 }
@@ -499,7 +509,8 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
      *                     If a driver does not support the given property, it
      *                     should fall back to "name".
      * @param bool $sortRev TRUE to indicate reverse sorting (last to first)
-     * @return array of Folder Identifier
+     * @return array<string|int, string> folder identifiers (where key and value are identical, but int-like identifiers
+     *         will get converted to int array keys)
      */
     public function getFoldersInFolder($folderIdentifier, $start = 0, $numberOfItems = 0, $recursive = false, array $folderNameFilterCallbacks = [], $sort = '', $sortRev = false)
     {
@@ -572,7 +583,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
             $entryArray = [
                 'identifier' => $entryIdentifier,
                 'name' => $entryName,
-                'type' => $isDirectory ? 'dir' : 'file'
+                'type' => $isDirectory ? 'dir' : 'file',
             ];
             $directoryEntries[$entryIdentifier] = $entryArray;
             $iterator->next();
@@ -621,6 +632,11 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
                     // Add a character for a natural order sorting
                     $sortingKey .= 't';
                     break;
+                case 'crdate':
+                    $sortingKey = $this->getSpecificFileInformation($fullPath, $dir, 'ctime');
+                    // Add a character for a natural order sorting
+                    $sortingKey .= 'c';
+                    break;
                 case 'name':
                 case 'file':
                 default:
@@ -654,7 +670,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
         if (empty($propertiesToExtract)) {
             $propertiesToExtract = [
                 'size', 'atime', 'mtime', 'ctime', 'mimetype', 'name', 'extension',
-                'identifier', 'identifier_hash', 'storage', 'folder_hash'
+                'identifier', 'identifier_hash', 'storage', 'folder_hash',
             ];
         }
         $fileInformation = [];
@@ -678,7 +694,6 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
     {
         $identifier = $this->canonicalizeAndCheckFileIdentifier($containerPath . PathUtility::basename($fileIdentifier));
 
-        /** @var FileInfo $fileInfo */
         $fileInfo = GeneralUtility::makeInstance(FileInfo::class, $fileIdentifier);
         switch ($property) {
             case 'size':
@@ -778,7 +793,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
         // as for the "virtual storage" for backwards-compatibility, this check always fails, as the file probably lies under public web path
         // thus, it is not checked here
         // @todo is check in storage
-        if (GeneralUtility::isFirstPartOfStr($localFilePath, $this->absoluteBasePath) && $this->storageUid > 0) {
+        if (str_starts_with($localFilePath, $this->absoluteBasePath) && $this->storageUid > 0) {
             throw new \InvalidArgumentException('Cannot add a file that is already part of this storage.', 1314778269);
         }
         $newFileName = $this->sanitizeFileName($newFileName !== '' ? $newFileName : PathUtility::basename($localFilePath));
@@ -1070,7 +1085,6 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
         $targetFolderPath = $this->getAbsolutePath($newFolderIdentifier);
 
         mkdir($targetFolderPath);
-        /** @var \RecursiveDirectoryIterator $iterator */
         $iterator = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($sourceFolderPath),
             \RecursiveIteratorIterator::SELF_FIRST,
@@ -1281,7 +1295,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
         }
         return [
             'r' => (bool)is_readable($path),
-            'w' => (bool)is_writable($path)
+            'w' => (bool)is_writable($path),
         ];
     }
 
@@ -1306,7 +1320,7 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
         if ($folderIdentifier !== '/') {
             $folderIdentifier .= '/';
         }
-        return GeneralUtility::isFirstPartOfStr($entryIdentifier, $folderIdentifier);
+        return str_starts_with($entryIdentifier, $folderIdentifier);
     }
 
     /**
@@ -1341,12 +1355,12 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
      * processing resources and money) for large files.
      *
      * @param string $fileIdentifier
-     * @return string The file contents
+     * @return string The file contents if file exists and else empty string
      */
     public function getFileContents($fileIdentifier)
     {
         $filePath = $this->getAbsolutePath($fileIdentifier);
-        return file_get_contents($filePath);
+        return is_readable($filePath) ? (string)file_get_contents($filePath) : '';
     }
 
     /**
@@ -1464,5 +1478,14 @@ class LocalDriver extends AbstractHierarchicalFilesystemDriver implements Stream
         }
 
         return '';
+    }
+
+    /**
+     * Wrapper for `GeneralUtility::isAllowedAbsPath`, which implicitly invokes
+     * `GeneralUtility::validPathStr` (like in `parent::isPathValid`).
+     */
+    protected function isAllowedAbsolutePath(string $path): bool
+    {
+        return GeneralUtility::isAllowedAbsPath($path);
     }
 }

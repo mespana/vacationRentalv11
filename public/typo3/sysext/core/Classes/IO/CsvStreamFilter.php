@@ -28,13 +28,6 @@ class CsvStreamFilter extends \php_user_filter
     protected const NAME = 'csv.typo3';
 
     /**
-     * @var array contains 'sequence' key for stream filter
-     * @private
-     * @internal
-     */
-    public $params = [];
-
-    /**
      * Implicitly handles stream filter when writing CSV data - example:
      *
      * @example
@@ -107,7 +100,7 @@ class CsvStreamFilter extends \php_user_filter
      */
     protected static function buildStreamFilterModifier(string $sequence): \Closure
     {
-        return function ($element) use ($sequence) {
+        return static function ($element) use ($sequence) {
             foreach ($element as &$value) {
                 if (is_numeric($value) || $value === '') {
                     continue;

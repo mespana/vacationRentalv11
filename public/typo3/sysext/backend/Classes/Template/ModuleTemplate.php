@@ -15,7 +15,10 @@
 
 namespace TYPO3\CMS\Backend\Template;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Backend\Shortcut\ShortcutRepository;
+use TYPO3\CMS\Backend\Routing\Route;
+use TYPO3\CMS\Backend\Routing\Router;
 use TYPO3\CMS\Backend\Template\Components\DocHeaderComponent;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
@@ -33,7 +36,7 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\HttpUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
 use TYPO3\CMS\Fluid\View\StandaloneView;
-use TYPO3Fluid\Fluid\View\Exception\InvalidTemplateResourceException;
+use TYPO3Fluid\Fluid\View\ViewInterface;
 
 /**
  * A class taking care of the "outer" HTML of a module, especially
@@ -53,6 +56,7 @@ class ModuleTemplate
      * Used for inline JS
      *
      * @var array
+     * @internal Only used internally, will be removed in TYPO3 v12.0
      */
     protected $javascriptCodeArray = [];
 
@@ -99,7 +103,7 @@ class ModuleTemplate
     /**
      * Fluid Standalone View
      *
-     * @var StandaloneView
+     * @var ViewInterface
      */
     protected $view;
 
@@ -110,17 +114,9 @@ class ModuleTemplate
      */
     protected $content = '';
 
-    /**
-     * IconFactory Member
-     *
-     * @var IconFactory
-     */
-    protected $iconFactory;
-
-    /**
-     * @var FlashMessageService
-     */
-    protected $flashMessageService;
+    protected IconFactory $iconFactory;
+    protected FlashMessageQueue $flashMessageQueue;
+    protected ServerRequestInterface $request;
 
     /**
      * Module ID
@@ -137,6 +133,13 @@ class ModuleTemplate
     protected $moduleName = '';
 
     /**
+     * Module Class
+     *
+     * @var string
+     */
+    protected $moduleClass = '';
+
+    /**
      * Title Tag
      *
      * @var string
@@ -149,13 +152,6 @@ class ModuleTemplate
      * @var string
      */
     protected $bodyTag = '<body>';
-
-    /**
-     * Flash message queue
-     *
-     * @var FlashMessageQueue
-     */
-    protected $flashMessageQueue;
 
     /**
      * Returns the current body tag
@@ -205,21 +201,30 @@ class ModuleTemplate
      * Set title tag
      *
      * @param string $title
+     * @param string $context
      * @return self
      */
-    public function setTitle($title): self
+    public function setTitle($title, $context = ''): self
     {
-        $this->title = $title;
+        $titleComponents = [
+            $title,
+        ];
+        if ($context !== '') {
+            $titleComponents[] = $context;
+        }
+        $this->title = implode(' · ', $titleComponents);
         return $this;
     }
 
     /**
-     * Returns the IconFactory
-     *
-     * @return IconFactory
+     * @deprecated since v11, will be removed in v12
      */
-    public function getIconFactory()
+    public function getIconFactory(): IconFactory
     {
+        trigger_error(
+            'Method ' . __METHOD__ . ' is deprecated and will be removed in TYPO3 12.0. Inject the service directly instead.',
+            E_USER_DEPRECATED
+        );
         return $this->iconFactory;
     }
 
@@ -230,21 +235,42 @@ class ModuleTemplate
      * @param PageRenderer $pageRenderer
      * @param IconFactory $iconFactory
      * @param FlashMessageService $flashMessageService
-     * @throws InvalidTemplateResourceException In case a template is invalid
+     * @param ServerRequestInterface|null $request
+     * @param ViewInterface|null $view
      */
     public function __construct(
         PageRenderer $pageRenderer,
         IconFactory $iconFactory,
-        FlashMessageService $flashMessageService
+        FlashMessageService $flashMessageService,
+        ?ServerRequestInterface $request = null,
+        ?ViewInterface $view = null
     ) {
-        $this->view = GeneralUtility::makeInstance(StandaloneView::class);
-        $this->view->setPartialRootPaths($this->partialRootPaths);
-        $this->view->setTemplateRootPaths($this->templateRootPaths);
-        $this->view->setLayoutRootPaths($this->layoutRootPaths);
-        $this->view->setTemplate($this->templateFile);
         $this->pageRenderer = $pageRenderer;
         $this->iconFactory = $iconFactory;
-        $this->flashMessageService = $flashMessageService;
+        $this->flashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
+        // @todo: Make $request argument non-optional in v12.
+        $this->request = $request ?? $GLOBALS['TYPO3_REQUEST'];
+
+        $currentRoute = $this->request->getAttribute('route');
+        if ($currentRoute instanceof Route) {
+            if ($currentRoute->hasOption('module') && $currentRoute->getOption('module')) {
+                $moduleConfiguration = $currentRoute->getOption('moduleConfiguration');
+                if ($moduleConfiguration['name']) {
+                    $this->setModuleName($moduleConfiguration['name']);
+                }
+            } else {
+                $this->setModuleName($currentRoute->getOption('_identifier'));
+            }
+        }
+        if ($view === null) {
+            $this->view = GeneralUtility::makeInstance(StandaloneView::class);
+            $this->view->setPartialRootPaths($this->partialRootPaths);
+            $this->view->setTemplateRootPaths($this->templateRootPaths);
+            $this->view->setLayoutRootPaths($this->layoutRootPaths);
+            $this->view->setTemplate($this->templateFile);
+        } else {
+            $this->view = $view;
+        }
         $this->docHeaderComponent = GeneralUtility::makeInstance(DocHeaderComponent::class);
         $this->setupPage();
         $this->loadJavaScripts();
@@ -315,10 +341,10 @@ class ModuleTemplate
         $this->pageRenderer->setLanguage($this->getLanguageService()->lang);
         $this->pageRenderer->setMetaTag('name', 'viewport', 'width=device-width, initial-scale=1');
         $this->pageRenderer->setFavIcon($this->getBackendFavicon());
-        $this->pageRenderer->enableConcatenateCss();
-        $this->pageRenderer->enableConcatenateJavascript();
-        $this->pageRenderer->enableCompressCss();
-        $this->pageRenderer->enableCompressJavascript();
+        $this->pageRenderer->disableConcatenateCss();
+        $this->pageRenderer->disableConcatenateJavascript();
+        $this->pageRenderer->disableCompressCss();
+        $this->pageRenderer->disableCompressJavascript();
         $languageCode = $this->pageRenderer->getLanguage() === 'default' ? 'en' : $this->pageRenderer->getLanguage();
         $this->pageRenderer->setHtmlTag('<html lang="' . htmlspecialchars($languageCode) . '">');
         if ($GLOBALS['TYPO3_CONF_VARS']['BE']['debug']) {
@@ -328,6 +354,7 @@ class ModuleTemplate
 
     /**
      * Wrapper function for adding JS inline blocks
+     * @internal Only used internally, will be removed in TYPO3 v12.0
      */
     protected function setJavaScriptCodeArray()
     {
@@ -342,6 +369,7 @@ class ModuleTemplate
      * @param string $name Javascript code block name
      * @param string $code Inline Javascript
      * @return self
+     * @internal Not used anymore, will be removed in TYPO3 v12.0
      */
     public function addJavaScriptCode($name = '', $code = ''): self
     {
@@ -376,24 +404,38 @@ class ModuleTemplate
         if ($this->moduleName) {
             $this->view->assign('moduleName', $this->moduleName);
         }
+        if ($this->moduleClass) {
+            $this->view->assign('moduleClass', $this->moduleClass);
+        }
         $this->view->assign('uiBlock', $this->uiBlock);
-        $this->view->assign('flashMessageQueueIdentifier', $this->getFlashMessageQueue()->getIdentifier());
-        $renderedPage = $this->pageRenderer->render(PageRenderer::PART_HEADER);
-        $renderedPage .= $this->bodyTag;
-        $renderedPage .= $this->view->render();
-        $this->pageRenderer->addJsFooterInlineCode('updateSignals', BackendUtility::getUpdateSignalCode());
-        $renderedPage .= $this->pageRenderer->render(PageRenderer::PART_FOOTER);
+        $this->view->assign('flashMessageQueueIdentifier', $this->flashMessageQueue->getIdentifier());
+        $this->pageRenderer->addBodyContent($this->bodyTag . $this->view->render());
 
-        return $renderedPage;
+        $updateSignalDetails = BackendUtility::getUpdateSignalDetails();
+        if (!empty($updateSignalDetails['html'])) {
+            $this->pageRenderer->addHeaderData(
+                implode("\n", $updateSignalDetails['html'])
+            );
+        }
+        // @todo deprecate inline JavaScript in TYPO3 v12.0
+        if (!empty($updateSignalDetails['script'])) {
+            $this->pageRenderer->addJsFooterInlineCode(
+                'updateSignals',
+                implode("\n", $updateSignalDetails['script'])
+            );
+        }
+        return $this->pageRenderer->render();
     }
 
     /**
-     * Get PageRenderer
-     *
-     * @return PageRenderer
+     * @deprecated since v11, will be removed in v12
      */
-    public function getPageRenderer()
+    public function getPageRenderer(): PageRenderer
     {
+        trigger_error(
+            'Method ' . __METHOD__ . ' is deprecated and will be removed in TYPO3 12.0. Inject the service directly instead.',
+            E_USER_DEPRECATED
+        );
         return $this->pageRenderer;
     }
 
@@ -431,6 +473,18 @@ class ModuleTemplate
     public function setModuleName($moduleName): self
     {
         $this->moduleName = $moduleName;
+        return $this;
+    }
+
+    /**
+     * Sets the ModuleClass
+     *
+     * @param string $moduleClass Class of the module
+     * @return self
+     */
+    public function setModuleClass($moduleClass): self
+    {
+        $this->moduleClass = $moduleClass;
         return $this;
     }
 
@@ -483,7 +537,7 @@ class ModuleTemplate
         $view->setTemplatePathAndFilename($templatePath . ($collapsible ? 'Collapse.html' : 'Tabs.html'));
         $view->setPartialRootPaths([$templatePath . 'Partials']);
         $view->assignMultiple([
-            'id' => 'DTM-' . GeneralUtility::shortMD5($domId),
+            'id' => 'DTM-' . md5($domId),
             'items' => $menuItems,
             'defaultTabIndex' => $defaultTabIndex,
             'wrapContent' => $wrapContent,
@@ -526,12 +580,14 @@ class ModuleTemplate
      * @return string HTML content
      * @todo Make this thing return a button object
      * @internal
+     * @deprecated since v11, will be removed in v12
      */
     public function makeShortcutIcon($gvList, $setList, $modName, $motherModName = '', $displayName = '', $classes = 'btn btn-default btn-sm')
     {
+        trigger_error('Method makeShortcutIcon() is deprecated and will be removed in v12. Please use ShortcutButton->setArguments() instead.', E_USER_DEPRECATED);
         $gvList = 'route,id,' . $gvList;
         $storeUrl = $this->makeShortcutUrl($gvList, $setList);
-        $pathInfo = parse_url(GeneralUtility::getIndpEnv('REQUEST_URI'));
+        $pathInfo = parse_url($GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri());
         // Fallback for alt_mod. We still pass in the old xMOD... stuff,
         // but TBE_MODULES only knows about "record_edit".
         // We still need to pass the xMOD name to createShortcut below,
@@ -542,33 +598,38 @@ class ModuleTemplate
         if (GeneralUtility::_GET('route') !== null) {
             $storeUrl = '&route=' . $moduleName . $storeUrl;
         }
-        if ((int)$motherModName === 1) {
-            $motherModule = 'top.currentModuleLoaded';
-        } elseif (is_string($motherModName) && $motherModName !== '') {
-            $motherModule = GeneralUtility::quoteJSvalue($motherModName);
-        } else {
-            $motherModule = '\'\'';
-        }
-        $confirmationText = GeneralUtility::quoteJSvalue(
-            $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.makeBookmark')
-        );
 
         $shortcutUrl = $pathInfo['path'] . '?' . $storeUrl;
-        $shortcutRepository = GeneralUtility::makeInstance(ShortcutRepository::class);
-        $shortcutExist = $shortcutRepository->shortcutExists($shortcutUrl);
 
-        if ($shortcutExist) {
+        // We simply let the above functionality as it is for maximum backwards compatibility and now
+        // just process the generated $shortcutUrl to match the new format (routeIdentifier & arguments)
+        [$routeIdentifier, $arguments] = $this->getCreateShortcutProperties($shortcutUrl);
+
+        if (GeneralUtility::makeInstance(ShortcutRepository::class)->shortcutExists($routeIdentifier, $arguments)) {
             return '<a class="active ' . htmlspecialchars($classes) . '" title="">' .
             $this->iconFactory->getIcon('actions-system-shortcut-active', Icon::SIZE_SMALL)->render() . '</a>';
         }
 
-        $url = GeneralUtility::quoteJSvalue(rawurlencode($shortcutUrl));
-        $onClick = 'top.TYPO3.ShortcutMenu.createShortcut(' . GeneralUtility::quoteJSvalue(rawurlencode($modName)) .
-            ', ' . $url . ', ' . $confirmationText . ', ' . $motherModule . ', this, ' . GeneralUtility::quoteJSvalue($displayName) . ');return false;';
+        $confirmationText =  $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.makeBookmark');
 
-        return '<a href="#" class="' . htmlspecialchars($classes) . '" onclick="' . htmlspecialchars($onClick) . '" title="' .
-        htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.makeBookmark')) . '">' .
-        $this->iconFactory->getIcon('actions-system-shortcut-new', Icon::SIZE_SMALL)->render() . '</a>';
+        $attrs = [
+            'href' => '#',
+            'class' => $classes,
+            'title' => $confirmationText,
+            'data-dispatch-action' => 'TYPO3.ShortcutMenu.createShortcut',
+            'data-dispatch-args' => GeneralUtility::jsonEncodeForHtmlAttribute([
+                $routeIdentifier,
+                $arguments,
+                $displayName,
+                $confirmationText,
+                '{$target}',
+            ], false),
+        ];
+        return sprintf(
+            '<a %s>%s</a>',
+            GeneralUtility::implodeAttributes($attrs, true),
+            $this->iconFactory->getIcon('actions-system-shortcut-new', Icon::SIZE_SMALL)->render()
+        );
     }
 
     /**
@@ -582,6 +643,7 @@ class ModuleTemplate
      *
      * @return string GET-parameters for the shortcut-url only(!). String starts with '&'
      * @internal
+     * @deprecated since v11, will be removed in v12. Deprecation logged by parent method makeShortcutIcon()
      */
     public function makeShortcutUrl($gvList, $setList)
     {
@@ -594,6 +656,41 @@ class ModuleTemplate
     }
 
     /**
+     * Process the generated shortcut url and return properties needed for the
+     * shortcut registration with route identifier and JSON encoded arguments.
+     *
+     * @param string $shortcutUrl
+     *
+     * @return array
+     * @deprecated Only for backwards compatibility. Can be removed in v12
+     */
+    protected function getCreateShortcutProperties(string $shortcutUrl): array
+    {
+        $routeIdentifier = '';
+        $arguments = [];
+
+        parse_str(parse_url($shortcutUrl)['query'] ?? '', $arguments);
+        $routePath = (string)($arguments['route'] ?? '');
+
+        if ($routePath !== '') {
+            foreach (GeneralUtility::makeInstance(Router::class)->getRoutes() as $identifier => $route) {
+                if ($route->getPath() === $routePath
+                    && (
+                        $route->hasOption('moduleName')
+                        || in_array($identifier, ['record_edit', 'file_edit', 'wizard_rte'], true)
+                    )
+                ) {
+                    $routeIdentifier = $identifier;
+                }
+            }
+        }
+
+        unset($arguments['route'], $arguments['returnUrl']);
+
+        return [$routeIdentifier, json_encode($arguments)];
+    }
+
+    /**
      * Retrieves configured favicon for backend (with fallback)
      *
      * @return string
@@ -602,11 +699,10 @@ class ModuleTemplate
     {
         $backendFavicon = GeneralUtility::makeInstance(ExtensionConfiguration::class)->get('backend', 'backendFavicon');
         if (!empty($backendFavicon)) {
-            $path = $this->getUriForFileName($backendFavicon);
-        } else {
-            $path = ExtensionManagementUtility::extPath('backend') . 'Resources/Public/Icons/favicon.ico';
+            return $this->getUriForFileName($backendFavicon);
         }
-        return PathUtility::getAbsoluteWebPath($path);
+
+        return PathUtility::getPublicResourceWebPath('EXT:backend/Resources/Public/Icons/favicon.ico');
     }
 
     /**
@@ -619,16 +715,12 @@ class ModuleTemplate
      */
     protected function getUriForFileName($filename)
     {
-        if (strpos($filename, '://')) {
+        if (PathUtility::hasProtocolAndScheme($filename)) {
             return $filename;
         }
         $urlPrefix = '';
-        if (strpos($filename, 'EXT:') === 0) {
-            $absoluteFilename = GeneralUtility::getFileAbsFileName($filename);
-            $filename = '';
-            if ($absoluteFilename !== '') {
-                $filename = PathUtility::getAbsoluteWebPath($absoluteFilename);
-            }
+        if (PathUtility::isExtensionPath($filename)) {
+            $filename = PathUtility::getPublicResourceWebPath($filename);
         } elseif (strpos($filename, '/') !== 0) {
             $urlPrefix = GeneralUtility::getIndpEnv('TYPO3_SITE_PATH');
         }
@@ -656,44 +748,20 @@ class ModuleTemplate
     }
 
     /**
-     * Returns JavaScript variables setting the returnUrl and thisScript location for use by JavaScript on the page.
-     * Used in fx. db_list.php (Web>List)
-     *
-     * @param string $thisLocation URL to "this location" / current script
-     * @return string Urls are returned as JavaScript variables T3_RETURN_URL and T3_THIS_LOCATION
-     * @internal
-     */
-    public function redirectUrls($thisLocation = '')
-    {
-        $thisLocation = $thisLocation ?: GeneralUtility::linkThisScript([
-            'CB' => '',
-            'SET' => '',
-            'cmd' => '',
-            'popViewId' => ''
-        ]);
-        $out = '
-	// @deprecated
-	var T3_RETURN_URL = ' . GeneralUtility::quoteJSvalue(str_replace('%20', '', rawurlencode(GeneralUtility::sanitizeLocalUrl(GeneralUtility::_GP('returnUrl'))))) . ';
-	// @deprecated
-	var T3_THIS_LOCATION = ' . GeneralUtility::quoteJSvalue(str_replace('%20', '', rawurlencode($thisLocation))) . '
-		';
-        return $out;
-    }
-
-    /**
      * Returns the header-bar in the top of most backend modules
      * Closes section if open.
      *
      * @param string $text The text string for the header
+     * @param bool $inlineEdit Whether the header should be editable (e.g. page title)
      * @return string HTML content
      * @internal
      */
-    public function header($text)
+    public function header(string $text, bool $inlineEdit = true)
     {
         return '
 
 	<!-- MAIN Header in page top -->
-	<h1 class="t3js-title-inlineedit">' . htmlspecialchars($text) . '</h1>
+	<h1 ' . ($inlineEdit ? 'class="t3js-title-inlineedit"' : '') . '>' . htmlspecialchars($text) . '</h1>
 ';
     }
 
@@ -720,7 +788,7 @@ class ModuleTemplate
             $severity,
             $storeInSession
         );
-        $this->getFlashMessageQueue()->enqueue($flashMessage);
+        $this->flashMessageQueue->enqueue($flashMessage);
         return $this;
     }
 
@@ -732,17 +800,6 @@ class ModuleTemplate
     {
         $this->flashMessageQueue = $flashMessageQueue;
         return $this;
-    }
-
-    /**
-     * @return FlashMessageQueue
-     */
-    protected function getFlashMessageQueue()
-    {
-        if (!isset($this->flashMessageQueue)) {
-            $this->flashMessageQueue = $this->flashMessageService->getMessageQueueByIdentifier();
-        }
-        return $this->flashMessageQueue;
     }
 
     /**

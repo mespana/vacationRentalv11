@@ -67,7 +67,7 @@ class CacheHashConfiguration
      */
     protected $data = [];
 
-    public function __construct(array $configuration = null)
+    public function __construct(?array $configuration = null)
     {
         $configuration = $configuration ?? $GLOBALS['TYPO3_CONF_VARS']['FE']['cacheHash'] ?? [];
         $this->configuration = array_filter($configuration, [$this, 'isAllowedProperty'], ARRAY_FILTER_USE_KEY);
@@ -132,7 +132,7 @@ class CacheHashConfiguration
             return false;
         }
         foreach ($data as $item) {
-            if (strpos($value, $item) !== false) {
+            if (str_contains($value, $item)) {
                 return true;
             }
         }

@@ -1,28 +1,22 @@
 <?php
 
-defined('TYPO3_MODE') or die();
+declare(strict_types=1);
+
+use TYPO3\CMS\RteCKEditor\Form\Resolver\RichTextNodeResolver;
+use TYPO3\CMS\RteCKEditor\Hook\PageRendererRenderPreProcess;
+
+defined('TYPO3') or die();
 
 // Register FormEngine node type resolver hook to render RTE in FormEngine if enabled
 $GLOBALS['TYPO3_CONF_VARS']['SYS']['formEngine']['nodeResolver'][1480314091] = [
     'nodeName' => 'text',
     'priority' => 50,
-    'class' => \TYPO3\CMS\RteCKEditor\Form\Resolver\RichTextNodeResolver::class,
+    'class' => RichTextNodeResolver::class,
 ];
 
-if (TYPO3_REQUESTTYPE & TYPO3_REQUESTTYPE_BE) {
-    \TYPO3\CMS\Core\Utility\GeneralUtility::makeInstance(
-        \TYPO3\CMS\Core\Page\PageRenderer::class
-    )->addRequireJsConfiguration([
-        'shim' => [
-            'ckeditor' => ['exports' => 'CKEDITOR']
-        ],
-        'paths' => [
-            'ckeditor' => \TYPO3\CMS\Core\Utility\PathUtility::getAbsoluteWebPath(
-                \TYPO3\CMS\Core\Utility\ExtensionManagementUtility::extPath('rte_ckeditor', 'Resources/Public/JavaScript/Contrib/')
-            ) . 'ckeditor'
-        ]
-    ]);
-}
+// Hook to add rte_ckeditor requirejs config to PageRenderer in backend
+$GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_pagerenderer.php']['render-preProcess'][] =
+    PageRendererRenderPreProcess::class . '->addRequireJsConfiguration';
 
 // Register the presets
 if (empty($GLOBALS['TYPO3_CONF_VARS']['RTE']['Presets']['default'])) {

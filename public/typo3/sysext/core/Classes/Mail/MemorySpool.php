@@ -44,7 +44,7 @@ class MemorySpool extends AbstractTransport implements SingletonInterface, Delay
     /**
      * The logger instance.
      *
-     * @var LoggerInterface
+     * @var LoggerInterface|null
      */
     protected $logger;
 
@@ -67,8 +67,8 @@ class MemorySpool extends AbstractTransport implements SingletonInterface, Delay
      * @param LoggerInterface $logger
      */
     public function __construct(
-        EventDispatcherInterface $dispatcher = null,
-        LoggerInterface $logger = null
+        ?EventDispatcherInterface $dispatcher = null,
+        ?LoggerInterface $logger = null
     ) {
         parent::__construct($dispatcher, $logger);
 
@@ -86,7 +86,9 @@ class MemorySpool extends AbstractTransport implements SingletonInterface, Delay
         try {
             $this->flushQueue($mailer->getRealTransport());
         } catch (TransportExceptionInterface $exception) {
-            $this->logger->error('An Exception occurred while flushing email queue: ' . $exception->getMessage());
+            if ($this->logger instanceof LoggerInterface) {
+                $this->logger->error('An Exception occurred while flushing email queue: {message}', ['exception' => $exception, 'message' => $exception->getMessage()]);
+            }
         }
     }
 
@@ -109,7 +111,7 @@ class MemorySpool extends AbstractTransport implements SingletonInterface, Delay
                     $count++;
                 }
             } catch (TransportExceptionInterface $exception) {
-                if ($retries && $message) {
+                if ($retries) {
                     // re-queue the message at the end of the queue to give a chance
                     // to the other messages to be sent, in case the failure was due to
                     // this message and not just the transport failing

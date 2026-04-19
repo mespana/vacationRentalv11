@@ -45,7 +45,7 @@ class SiteRouteResult implements RouteResultInterface
     protected $site;
 
     /**
-     * @var SiteLanguage
+     * @var SiteLanguage|null
      */
     protected $language;
 
@@ -61,7 +61,7 @@ class SiteRouteResult implements RouteResultInterface
      */
     protected $tail;
 
-    public function __construct(UriInterface $uri, SiteInterface $site, SiteLanguage $language = null, string $tail = '', array $data = [])
+    public function __construct(UriInterface $uri, SiteInterface $site, ?SiteLanguage $language = null, string $tail = '', array $data = [])
     {
         $this->uri = $uri;
         $this->site = $site;
@@ -96,9 +96,23 @@ class SiteRouteResult implements RouteResultInterface
     }
 
     /**
+     * @internal
+     */
+    public function withLanguage(SiteLanguage $language): self
+    {
+        $clone = clone $this;
+        $clone->language = $language;
+
+        return $clone;
+    }
+
+    /**
      * @param mixed $offset
      * @return mixed|UriInterface|string|SiteInterface|SiteLanguage
+     * @todo Set parameter type for $offset to mixed as breaking change in v12.
+     * @todo Set return type to mixed as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function offsetGet($offset)
     {
         switch ($offset) {
@@ -115,6 +129,13 @@ class SiteRouteResult implements RouteResultInterface
         }
     }
 
+    /**
+     * @param mixed $offset
+     * @param mixed $value
+     * @todo Set parameter type for $offset and $value to mixed as breaking change in v12.
+     * @todo Set return type to mixed as breaking change in v12 and remove #[\ReturnTypeWillChange].
+     */
+    #[\ReturnTypeWillChange]
     public function offsetSet($offset, $value)
     {
         switch ($offset) {
@@ -132,6 +153,12 @@ class SiteRouteResult implements RouteResultInterface
         }
     }
 
+    /**
+     * @param mixed $offset
+     * @todo Set parameter type for $offset to mixed as breaking change in v12.
+     * @todo Set return type to void as breaking change in v12 and remove #[\ReturnTypeWillChange].
+     */
+    #[\ReturnTypeWillChange]
     public function offsetUnset($offset)
     {
         switch ($offset) {

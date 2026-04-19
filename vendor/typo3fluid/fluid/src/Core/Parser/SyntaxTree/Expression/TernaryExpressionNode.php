@@ -1,23 +1,25 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\Expression;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\Expression;
+
 use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
 use TYPO3Fluid\Fluid\Core\Parser\BooleanParser;
-use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\BooleanNode;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 
 /**
  * Ternary Condition Node - allows the shorthand version
  * of a condition to be written as `{var ? thenvar : elsevar}`
+ *
+ * @internal
+ * @todo Make class final.
  */
 class TernaryExpressionNode extends AbstractExpressionNode
 {
-
     /**
      * Pattern which detects ternary conditions written in shorthand
      * syntax, e.g. {checkvar ? thenvar : elsevar}.
@@ -50,8 +52,7 @@ class TernaryExpressionNode extends AbstractExpressionNode
     {
         $parts = preg_split('/([\?:])/s', $expression);
         $parts = array_map([__CLASS__, 'trimPart'], $parts);
-        $negated = false;
-        list ($check, $then, $else) = $parts;
+        list($check, $then, $else) = $parts;
 
         if ($then === '') {
             $then = $check[0] === '!' ? $else : $check;
@@ -64,9 +65,8 @@ class TernaryExpressionNode extends AbstractExpressionNode
 
         if ($checkResult) {
             return static::getTemplateVariableOrValueItself($renderingContext->getTemplateParser()->unquoteString($then), $renderingContext);
-        } else {
-            return static::getTemplateVariableOrValueItself($renderingContext->getTemplateParser()->unquoteString($else), $renderingContext);
         }
+        return static::getTemplateVariableOrValueItself($renderingContext->getTemplateParser()->unquoteString($else), $renderingContext);
     }
 
     /**
@@ -95,7 +95,7 @@ class TernaryExpressionNode extends AbstractExpressionNode
         $context = [];
         if (preg_match_all(static::$variableDetection, $expression, $matches) > 0) {
             foreach ($matches[1] as $variable) {
-                if (strtolower($variable) == 'true' || strtolower($variable) == 'false' || empty($variable) === true) {
+                if (strtolower($variable) === 'true' || strtolower($variable) === 'false' || empty($variable) === true) {
                     continue;
                 }
                 $context[$variable] = static::getTemplateVariableOrValueItself($variable, $renderingContext);
@@ -116,35 +116,39 @@ class TernaryExpressionNode extends AbstractExpressionNode
      * can be accessed via the TemplateCompiler.
      *
      * @param TemplateCompiler $templateCompiler
-     * @return string
+     * @return array<string, string>
      */
     public function compile(TemplateCompiler $templateCompiler)
     {
         $parts = preg_split('/([\?:])/s', $this->getExpression());
         $parts = array_map([__CLASS__, 'trimPart'], $parts);
-        list ($check, $then, $else) = $parts;
+        list($check, $then, $else) = $parts;
+
+        if ($then === '') {
+            $then = $check[0] === '!' ? $else : $check;
+        }
 
         $matchesVariable = $templateCompiler->variableName('array');
         $initializationPhpCode = '// Rendering TernaryExpression node' . chr(10);
         $initializationPhpCode .= sprintf('%s = %s;', $matchesVariable, var_export($this->getMatches(), true)) . chr(10);
 
-        $parser = new BooleanParser();
-        $compiledExpression = $parser->compile($check);
         $functionName = $templateCompiler->variableName('ternaryExpression');
         $initializationPhpCode .= sprintf(
-            '%s = function($context, $renderingContext) {
-				if (%s::convertToBoolean(' . $compiledExpression . ', $renderingContext) === TRUE) {
-					return %s::getTemplateVariableOrValueItself(%s, $renderingContext);
-				} else {
-					return %s::getTemplateVariableOrValueItself(%s, $renderingContext);
-				}
-			};' . chr(10),
+            '%s = function($context, $renderingContext) {' . chr(10) .
+            '    $check = %s;' . chr(10) .
+            '    $parser = new \TYPO3Fluid\Fluid\Core\Parser\BooleanParser();' . chr(10) .
+            '    $checkResult = $parser->evaluate($check, $context);' . chr(10) .
+            '    if ($checkResult) {' . chr(10) .
+            '        return %s::getTemplateVariableOrValueItself(%s, $renderingContext);' . chr(10) .
+            '    }' . chr(10) .
+            '    return %s::getTemplateVariableOrValueItself(%s, $renderingContext);' . chr(10) .
+            '};' . chr(10),
             $functionName,
-            BooleanNode::class,
+            var_export($check, true),
             static::class,
             var_export($then, true),
             static::class,
-            var_export($else, true)
+            var_export($else, true),
         );
 
         return [
@@ -153,8 +157,8 @@ class TernaryExpressionNode extends AbstractExpressionNode
                 '%s(%s::gatherContext($renderingContext, %s[1]), $renderingContext)',
                 $functionName,
                 static::class,
-                $matchesVariable
-            )
+                $matchesVariable,
+            ),
         ];
     }
 }

@@ -17,11 +17,12 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Extbase\Reflection;
 
+use Symfony\Component\PropertyAccess\Exception\NoSuchIndexException;
 use Symfony\Component\PropertyAccess\PropertyAccess;
 use Symfony\Component\PropertyAccess\PropertyAccessor;
+use Symfony\Component\PropertyAccess\PropertyAccessorInterface;
 use Symfony\Component\PropertyAccess\PropertyPath;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\CMS\Extbase\Persistence\ObjectStorage;
 use TYPO3\CMS\Extbase\Reflection\Exception\PropertyNotAccessibleException;
 
@@ -37,7 +38,7 @@ use TYPO3\CMS\Extbase\Reflection\Exception\PropertyNotAccessibleException;
 class ObjectAccess
 {
     /**
-     * @var PropertyAccessor
+     * @var PropertyAccessorInterface
      */
     private static $propertyAccessor;
 
@@ -45,7 +46,6 @@ class ObjectAccess
      * Get a property of a given object.
      * Tries to get the property the following ways:
      * - if the target is an array, and has this property, we call it.
-     * - if super cow powers should be used, fetch value through reflection
      * - if public getter method exists, call it.
      * - if the target object is an instance of ArrayAccess, it gets the property
      * on it if it exists.
@@ -54,13 +54,12 @@ class ObjectAccess
      *
      * @param mixed $subject Object or array to get the property from
      * @param string $propertyName name of the property to retrieve
-     * @param bool $forceDirectAccess directly access property using reflection(!)
      *
      * @throws \InvalidArgumentException in case $subject was not an object or $propertyName was not a string
      * @throws Exception\PropertyNotAccessibleException
      * @return mixed Value of the property
      */
-    public static function getProperty($subject, string $propertyName, bool $forceDirectAccess = false)
+    public static function getProperty($subject, string $propertyName)
     {
         if (!is_object($subject) && !is_array($subject)) {
             throw new \InvalidArgumentException(
@@ -68,8 +67,11 @@ class ObjectAccess
                 1237301367
             );
         }
-
-        return self::getPropertyInternal($subject, $propertyName, $forceDirectAccess);
+        try {
+            return self::getPropertyInternal($subject, $propertyName);
+        } catch (NoSuchIndexException $ignoredException) {
+            return null;
+        }
     }
 
     /**
@@ -81,19 +83,14 @@ class ObjectAccess
      *
      * @param mixed $subject Object or array to get the property from
      * @param string $propertyName name of the property to retrieve
-     * @param bool $forceDirectAccess directly access property using reflection(!)
      *
      * @throws Exception\PropertyNotAccessibleException
      * @return mixed Value of the property
      * @internal
      */
-    public static function getPropertyInternal($subject, string $propertyName, bool $forceDirectAccess = false)
+    public static function getPropertyInternal($subject, string $propertyName)
     {
-        if ($forceDirectAccess === true) {
-            trigger_error('Argument $forceDirectAccess will be removed in TYPO3 11.0', E_USER_DEPRECATED);
-        }
-
-        if (!$forceDirectAccess && ($subject instanceof \SplObjectStorage || $subject instanceof ObjectStorage)) {
+        if ($subject instanceof \SplObjectStorage || $subject instanceof ObjectStorage) {
             $subject = iterator_to_array(clone $subject, false);
         }
 
@@ -114,11 +111,15 @@ class ObjectAccess
         }
 
         if (is_object($subject)) {
-            return self::getObjectPropertyValue($subject, $propertyPath, $forceDirectAccess);
+            return self::getObjectPropertyValue($subject, $propertyPath);
         }
 
         if (is_array($subject)) {
-            return self::getArrayIndexValue($subject, self::convertToArrayPropertyPath($propertyPath));
+            try {
+                return self::getArrayIndexValue($subject, self::convertToArrayPropertyPath($propertyPath));
+            } catch (NoSuchIndexException $ignoredException) {
+                return null;
+            }
         }
 
         return null;
@@ -163,18 +164,13 @@ class ObjectAccess
      * @param mixed $subject The target object or array
      * @param string $propertyName Name of the property to set
      * @param mixed $propertyValue Value of the property
-     * @param bool $forceDirectAccess directly access property using reflection(!)
      *
      * @throws \InvalidArgumentException in case $object was not an object or $propertyName was not a string
      * @return bool TRUE if the property could be set, FALSE otherwise
      */
-    public static function setProperty(&$subject, string $propertyName, $propertyValue, bool $forceDirectAccess = false): bool
+    public static function setProperty(&$subject, string $propertyName, $propertyValue): bool
     {
-        if ($forceDirectAccess === true) {
-            trigger_error('Argument $forceDirectAccess will be removed in TYPO3 11.0', E_USER_DEPRECATED);
-        }
-
-        if (is_array($subject) || ($subject instanceof \ArrayAccess && !$forceDirectAccess)) {
+        if (is_array($subject) || $subject instanceof \ArrayAccess) {
             $subject[$propertyName] = $propertyValue;
             return true;
         }
@@ -187,19 +183,6 @@ class ObjectAccess
             $accessor->setValue($subject, $propertyName, $propertyValue);
             return true;
         }
-
-        if ($forceDirectAccess) {
-            if (property_exists($subject, $propertyName)) {
-                $propertyReflection = new \ReflectionProperty($subject, $propertyName);
-                $propertyReflection->setAccessible(true);
-                $propertyReflection->setValue($subject, $propertyValue);
-            } else {
-                $subject->{$propertyName} = $propertyValue;
-            }
-
-            return true;
-        }
-
         return false;
     }
 
@@ -226,13 +209,61 @@ class ObjectAccess
         $classSchema = GeneralUtility::makeInstance(ReflectionService::class)
             ->getClassSchema($object);
 
-        $accessor = self::createAccessor();
-        $propertyNames = array_keys($classSchema->getProperties());
-        $accessiblePropertyNames = array_filter($propertyNames, function ($propertyName) use ($accessor, $object) {
-            return $accessor->isReadable($object, $propertyName);
-        });
+        $accessiblePropertyNames = [];
+        foreach ($classSchema->getProperties() as $propertyName => $propertyDefinition) {
+            if ($propertyDefinition->isPublic()) {
+                $accessiblePropertyNames[] = $propertyName;
+                continue;
+            }
 
+            $accessors = [
+                'get' . ucfirst($propertyName),
+                'has' . ucfirst($propertyName),
+                'is' . ucfirst($propertyName),
+            ];
+
+            foreach ($accessors as $accessor) {
+                if (!$classSchema->hasMethod($accessor)) {
+                    continue;
+                }
+
+                if (!$classSchema->getMethod($accessor)->isPublic()) {
+                    continue;
+                }
+
+                foreach ($classSchema->getMethod($accessor)->getParameters() as $methodParam) {
+                    if (!$methodParam->isOptional()) {
+                        continue 2;
+                    }
+                }
+
+                if (!is_callable([$object, $accessor])) {
+                    continue;
+                }
+
+                $accessiblePropertyNames[] = $propertyName;
+            }
+        }
+
+        // Fallback mechanism to not break former behaviour
+        //
+        // todo: Checking accessor methods of virtual(non-existing) properties should be removed (breaking) in
+        //       upcoming versions. It was an unintentionally added "feature" in the past. It contradicts the method
+        //       name "getGettablePropertyNames".
         foreach ($classSchema->getMethods() as $methodName => $methodDefinition) {
+            $propertyName = null;
+            if (str_starts_with($methodName, 'get') || str_starts_with($methodName, 'has')) {
+                $propertyName = lcfirst(substr($methodName, 3));
+            }
+
+            if (str_starts_with($methodName, 'is')) {
+                $propertyName = lcfirst(substr($methodName, 2));
+            }
+
+            if ($propertyName === null) {
+                continue;
+            }
+
             if (!$methodDefinition->isPublic()) {
                 continue;
             }
@@ -243,19 +274,7 @@ class ObjectAccess
                 }
             }
 
-            if (StringUtility::beginsWith($methodName, 'get')) {
-                $accessiblePropertyNames[] = lcfirst(substr($methodName, 3));
-                continue;
-            }
-
-            if (StringUtility::beginsWith($methodName, 'has')) {
-                $accessiblePropertyNames[] = lcfirst(substr($methodName, 3));
-                continue;
-            }
-
-            if (StringUtility::beginsWith($methodName, 'is')) {
-                $accessiblePropertyNames[] = lcfirst(substr($methodName, 2));
-            }
+            $accessiblePropertyNames[] = $propertyName;
         }
 
         $accessiblePropertyNames = array_unique($accessiblePropertyNames);
@@ -284,12 +303,12 @@ class ObjectAccess
         } else {
             $classSchema = GeneralUtility::makeInstance(ReflectionService::class)->getClassSchema($object);
 
-            $propertyNames = array_filter(array_keys($classSchema->getProperties()), function ($methodName) use ($accessor, $object) {
+            $propertyNames = array_filter(array_keys($classSchema->getProperties()), static function ($methodName) use ($accessor, $object) {
                 return $accessor->isWritable($object, $methodName);
             });
 
-            $setters = array_filter(array_keys($classSchema->getMethods()), function ($methodName) use ($object) {
-                return StringUtility::beginsWith($methodName, 'set') && is_callable([$object, $methodName]);
+            $setters = array_filter(array_keys($classSchema->getMethods()), static function ($methodName) use ($object) {
+                return str_starts_with($methodName, 'set') && is_callable([$object, $methodName]);
             });
 
             foreach ($setters as $setter) {
@@ -333,11 +352,7 @@ class ObjectAccess
      */
     public static function isPropertyGettable($object, $propertyName): bool
     {
-        if (($object instanceof \ArrayAccess) && !$object->offsetExists($propertyName)) {
-            return false;
-        }
-
-        if (is_array($object) || $object instanceof \ArrayAccess) {
+        if (is_array($object) || ($object instanceof \ArrayAccess && $object->offsetExists($propertyName))) {
             $propertyName = self::wrap($propertyName);
         }
 
@@ -364,43 +379,26 @@ class ObjectAccess
     }
 
     /**
-     * Build the setter method name for a given property by capitalizing the
-     * first letter of the property, and prepending it with "set".
-     *
-     * @param string $propertyName Name of the property
-     *
-     * @return string Name of the setter method name
-     * @deprecated
-     */
-    public static function buildSetterMethodName($propertyName): string
-    {
-        trigger_error(__METHOD__ . ' will be removed in TYPO3 11.0', E_USER_DEPRECATED);
-
-        return 'set' . ucfirst($propertyName);
-    }
-
-    /**
      * @return PropertyAccessor
      */
     private static function createAccessor(): PropertyAccessor
     {
-        if (static::$propertyAccessor === null) {
-            static::$propertyAccessor = PropertyAccess::createPropertyAccessorBuilder()
+        if (self::$propertyAccessor === null) {
+            self::$propertyAccessor = PropertyAccess::createPropertyAccessorBuilder()
+                ->enableExceptionOnInvalidIndex()
                 ->getPropertyAccessor();
         }
 
-        return static::$propertyAccessor;
+        return self::$propertyAccessor;
     }
 
     /**
      * @param object $subject
      * @param PropertyPath $propertyPath
-     * @param bool $forceDirectAccess
      * @return mixed
      * @throws Exception\PropertyNotAccessibleException
-     * @throws \ReflectionException
      */
-    private static function getObjectPropertyValue(object $subject, PropertyPath $propertyPath, bool $forceDirectAccess)
+    private static function getObjectPropertyValue(object $subject, PropertyPath $propertyPath)
     {
         $accessor = self::createAccessor();
 
@@ -408,19 +406,7 @@ class ObjectAccess
             return $accessor->getValue($subject, $propertyPath);
         }
 
-        $propertyName = (string)$propertyPath;
-
-        if (!$forceDirectAccess) {
-            throw new PropertyNotAccessibleException('The property "' . $propertyName . '" on the subject does not exist.', 1476109666);
-        }
-
-        if (!property_exists($subject, $propertyName)) {
-            throw new PropertyNotAccessibleException('The property "' . $propertyName . '" on the subject does not exist.', 1302855001);
-        }
-
-        $propertyReflection = new \ReflectionProperty($subject, $propertyName);
-        $propertyReflection->setAccessible(true);
-        return $propertyReflection->getValue($subject);
+        throw new PropertyNotAccessibleException('The property "' . (string)$propertyPath . '" on the subject does not exist.', 1476109666);
     }
 
     /**
@@ -439,7 +425,7 @@ class ObjectAccess
      */
     private static function convertToArrayPropertyPath(PropertyPath $propertyPath): PropertyPath
     {
-        $segments = array_map(function ($segment) {
+        $segments = array_map(static function ($segment) {
             return static::wrap($segment);
         }, $propertyPath->getElements());
 

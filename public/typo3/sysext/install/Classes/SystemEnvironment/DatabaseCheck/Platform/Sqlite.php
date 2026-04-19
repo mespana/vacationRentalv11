@@ -28,13 +28,12 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class Sqlite extends AbstractPlatform
 {
-
     /**
      * Get all status information as array with status objects
      *
      * @return FlashMessageQueue
      * @throws \InvalidArgumentException
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      */
     public function getStatus(): FlashMessageQueue
     {
@@ -85,7 +84,7 @@ class Sqlite extends AbstractPlatform
 
     protected function checkDatabaseName(Connection $connection): void
     {
-        if (static::isValidDatabaseName($connection->getDatabase())) {
+        if (static::isValidDatabaseName((string)$connection->getDatabase())) {
             return;
         }
 

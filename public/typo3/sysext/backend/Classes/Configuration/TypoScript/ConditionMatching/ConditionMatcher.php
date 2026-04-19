@@ -19,6 +19,7 @@ use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Configuration\TypoScript\ConditionMatching\AbstractConditionMatcher;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Frontend\Page\PageLayoutResolver;
 
 /**
  * Matching TypoScript conditions for backend disposal.
@@ -33,7 +34,7 @@ class ConditionMatcher extends AbstractConditionMatcher
      */
     protected $context;
 
-    public function __construct(Context $context = null, int $pageId = null, array $rootLine = null)
+    public function __construct(?Context $context = null, ?int $pageId = null, ?array $rootLine = null)
     {
         $this->context = $context ?? GeneralUtility::makeInstance(Context::class);
         $this->pageId = $pageId ?? $this->determinePageId();
@@ -47,12 +48,16 @@ class ConditionMatcher extends AbstractConditionMatcher
 
     protected function updateExpressionLanguageVariables(): void
     {
+        $page = BackendUtility::getRecord('pages', $this->pageId ?? $this->determinePageId()) ?: [];
+
         $treeLevel = $this->rootline ? count($this->rootline) - 1 : 0;
         $tree = new \stdClass();
         $tree->level = $treeLevel;
         $tree->rootLine = $this->rootline;
         $tree->rootLineIds = array_column($this->rootline, 'uid');
         $tree->rootLineParentIds = array_slice(array_column($this->rootline, 'pid'), 2);
+        // Reverse rootline here to look for first match "up" in rootline starting with deepest nested page.
+        $tree->pagelayout = GeneralUtility::makeInstance(PageLayoutResolver::class)->getLayoutForPage($page, array_reverse($this->rootline));
 
         $backendUserAspect = $this->context->getAspect('backend.user');
         $backend = new \stdClass();
@@ -61,6 +66,7 @@ class ConditionMatcher extends AbstractConditionMatcher
         $backend->user->isLoggedIn = $backendUserAspect->get('isLoggedIn');
         $backend->user->userId = $backendUserAspect->get('id');
         $backend->user->userGroupList = implode(',', $backendUserAspect->get('groupIds'));
+        $backend->user->userGroupIds = $backendUserAspect->get('groupIds');
 
         $workspaceAspect = $this->context->getAspect('workspace');
         $workspace = new \stdClass();
@@ -72,7 +78,7 @@ class ConditionMatcher extends AbstractConditionMatcher
             'tree' => $tree,
             'backend' => $backend,
             'workspace' => $workspace,
-            'page' => BackendUtility::getRecord('pages', $this->pageId ?? $this->determinePageId()) ?: [],
+            'page' => $page,
         ];
     }
 
@@ -95,7 +101,7 @@ class ConditionMatcher extends AbstractConditionMatcher
         } elseif (is_array($editStatement)) {
             $table = key($editStatement);
             $uidAndAction = current($editStatement);
-            $uid = key($uidAndAction);
+            $uid = (int)key($uidAndAction);
             $action = current($uidAndAction);
             if ($action === 'edit') {
                 $pageId = $this->getPageIdByRecord($table, $uid);
@@ -126,16 +132,15 @@ class ConditionMatcher extends AbstractConditionMatcher
      * @param bool $ignoreTable Whether to ignore the page, if TRUE a positive
      * @return int Id of the page the record is persisted on
      */
-    private function getPageIdByRecord($table, $id, $ignoreTable = false): int
+    private function getPageIdByRecord(string $table, int $id, bool $ignoreTable = false): int
     {
         $pageId = 0;
-        $id = (int)$id;
         if ($table && $id) {
             if (($ignoreTable || $table === 'pages') && $id >= 0) {
                 $pageId = $id;
             } else {
                 $record = BackendUtility::getRecordWSOL($table, abs($id), '*', '', false);
-                $pageId = (int)$record['pid'];
+                $pageId = (int)($record['pid'] ?? 0);
             }
         }
         return $pageId;

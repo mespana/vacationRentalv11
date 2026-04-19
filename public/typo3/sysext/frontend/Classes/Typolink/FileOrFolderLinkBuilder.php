@@ -29,9 +29,9 @@ class FileOrFolderLinkBuilder extends AbstractTypolinkBuilder
     /**
      * @inheritdoc
      */
-    public function build(array &$linkDetails, string $linkText, string $target, array $conf): array
+    public function build(array &$linkDetails, string $linkText, string $target, array $conf): LinkResultInterface
     {
-        $fileOrFolderObject = $linkDetails['file'] ?: $linkDetails['folder'];
+        $fileOrFolderObject = ($linkDetails['file'] ?? false) ?: ($linkDetails['folder'] ?? null);
         // check if the file exists or if a / is contained (same check as in detectLinkType)
         if (!($fileOrFolderObject instanceof FileInterface) && !($fileOrFolderObject instanceof Folder)) {
             throw new UnableToLinkException(
@@ -42,7 +42,6 @@ class FileOrFolderLinkBuilder extends AbstractTypolinkBuilder
             );
         }
 
-        $tsfe = $this->getTypoScriptFrontendController();
         $linkLocation = $fileOrFolderObject->getPublicUrl();
         if ($linkLocation === null) {
             // set the linkLocation to an empty string if null,
@@ -51,19 +50,12 @@ class FileOrFolderLinkBuilder extends AbstractTypolinkBuilder
         }
         // Setting title if blank value to link
         $linkText = $this->encodeFallbackLinkTextIfLinkTextIsEmpty($linkText, rawurldecode($linkLocation));
-        if (strpos($linkLocation, '/') !== 0
-            && parse_url($linkLocation, PHP_URL_SCHEME) === null
-        ) {
-            $linkLocation = $tsfe->absRefPrefix . $linkLocation;
-        }
         $url = $this->processUrl(UrlProcessorInterface::CONTEXT_FILE, $linkLocation, $conf) ?? '';
         if (!empty($linkDetails['fragment'])) {
             $url .= '#' . $linkDetails['fragment'];
         }
-        return [
-            $this->forceAbsoluteUrl($url, $conf),
-            $linkText,
-            $target ?: $this->resolveTargetAttribute($conf, 'fileTarget', false, $tsfe->fileTarget)
-        ];
+        return (new LinkResult($linkDetails['type'], $this->forceAbsoluteUrl($url, $conf)))
+            ->withTarget($target ?: $this->resolveTargetAttribute($conf, 'fileTarget', false, $this->getTypoScriptFrontendController()->fileTarget))
+            ->withLinkText($linkText);
     }
 }

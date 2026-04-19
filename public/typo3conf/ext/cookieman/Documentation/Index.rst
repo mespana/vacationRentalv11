@@ -13,6 +13,12 @@
 Cookieman
 =============================================================
 
+.. rst-class:: horizbuttons-tip-m
+
+- :ref:`configuration-howto`
+- :ref:`configuration`
+- :ref:`javascript-api`
+
 :Version:
    |release|
 
@@ -67,5 +73,27 @@ For contributing code, see the section :ref:`contributors`.
    :glob:
    :titlesonly:
 
-   */*
+   Introduction/*
+
+.. toctree::
+   :caption: For Integrators
+   :glob:
+   :titlesonly:
+
+   Installation/*
+   Configuration/*
+   Translation/*
+
+.. toctree::
+   :caption: For Developers
+   :glob:
+   :titlesonly:
+
+   Developer/*
+
+.. toctree::
+   :glob:
+   :titlesonly:
+
+   Links/*
    Sitemap

@@ -16,60 +16,78 @@
 namespace TYPO3\CMS\Extbase\Mvc\Controller;
 
 use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamFactoryInterface;
+use TYPO3\CMS\Core\Http\PropagateResponseException;
+use TYPO3\CMS\Core\Http\RedirectResponse;
+use TYPO3\CMS\Core\Http\Response;
+use TYPO3\CMS\Core\Http\Stream;
 use TYPO3\CMS\Core\Messaging\AbstractMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
+use TYPO3\CMS\Core\Messaging\FlashMessageQueue;
+use TYPO3\CMS\Core\Messaging\FlashMessageService;
 use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
 use TYPO3\CMS\Extbase\Event\Mvc\BeforeActionCallEvent;
+use TYPO3\CMS\Extbase\Http\ForwardResponse;
 use TYPO3\CMS\Extbase\Mvc\Controller\Exception\RequiredArgumentMissingException;
+use TYPO3\CMS\Extbase\Mvc\Exception\InvalidArgumentNameException;
 use TYPO3\CMS\Extbase\Mvc\Exception\InvalidArgumentTypeException;
 use TYPO3\CMS\Extbase\Mvc\Exception\NoSuchActionException;
 use TYPO3\CMS\Extbase\Mvc\Exception\StopActionException;
-use TYPO3\CMS\Extbase\Mvc\Exception\UnsupportedRequestTypeException;
 use TYPO3\CMS\Extbase\Mvc\Request;
 use TYPO3\CMS\Extbase\Mvc\RequestInterface;
-use TYPO3\CMS\Extbase\Mvc\ResponseInterface;
 use TYPO3\CMS\Extbase\Mvc\View\GenericViewResolver;
-use TYPO3\CMS\Extbase\Mvc\View\NotFoundView;
+use TYPO3\CMS\Extbase\Mvc\View\JsonView;
 use TYPO3\CMS\Extbase\Mvc\View\ViewInterface;
 use TYPO3\CMS\Extbase\Mvc\View\ViewResolverInterface;
-use TYPO3\CMS\Extbase\Mvc\Web\ReferringRequest;
 use TYPO3\CMS\Extbase\Mvc\Web\Routing\UriBuilder;
 use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
+use TYPO3\CMS\Extbase\Property\Exception\TargetNotFoundException;
+use TYPO3\CMS\Extbase\Property\PropertyMapper;
 use TYPO3\CMS\Extbase\Reflection\ReflectionService;
 use TYPO3\CMS\Extbase\Security\Cryptography\HashService;
-use TYPO3\CMS\Extbase\Service\CacheService;
+use TYPO3\CMS\Extbase\Service\ExtensionService;
 use TYPO3\CMS\Extbase\SignalSlot\Dispatcher;
 use TYPO3\CMS\Extbase\Validation\Validator\ConjunctionValidator;
 use TYPO3\CMS\Extbase\Validation\Validator\ValidatorInterface;
 use TYPO3\CMS\Extbase\Validation\ValidatorResolver;
-use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
-use TYPO3Fluid\Fluid\View\TemplateView;
+use TYPO3\CMS\Fluid\View\TemplateView;
+use TYPO3Fluid\Fluid\View\AbstractTemplateView;
 
 /**
  * A multi action controller. This is by far the most common base class for Controllers.
  */
-class ActionController implements ControllerInterface
+abstract class ActionController implements ControllerInterface
 {
     /**
+     * @var ResponseFactoryInterface
+     */
+    protected $responseFactory;
+
+    /**
+     * @var StreamFactoryInterface
+     */
+    protected $streamFactory;
+
+    /**
      * @var \TYPO3\CMS\Extbase\Reflection\ReflectionService
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected $reflectionService;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Service\CacheService
-     */
-    protected $cacheService;
-
-    /**
      * @var HashService
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected $hashService;
 
     /**
      * @var ViewResolverInterface
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     private $viewResolver;
 
@@ -77,6 +95,7 @@ class ActionController implements ControllerInterface
      * The current view, as resolved by resolveView()
      *
      * @var ViewInterface
+     * @todo v12: Change signature to TYPO3Fluid\Fluid\View\ViewInterface when extbase ViewInterface is dropped.
      */
     protected $view;
 
@@ -86,12 +105,13 @@ class ActionController implements ControllerInterface
      *
      * @var string
      */
-    protected $defaultViewObjectName = \TYPO3\CMS\Fluid\View\TemplateView::class;
+    protected $defaultViewObjectName = TemplateView::class;
 
     /**
      * Name of the action method
      *
      * @var string
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected $actionMethodName = 'indexAction';
 
@@ -115,24 +135,21 @@ class ActionController implements ControllerInterface
     /**
      * The current request.
      *
-     * @var \TYPO3\CMS\Extbase\Mvc\Request
+     * @var Request
+     * @todo v12: Change @var to RequestInterface, when RequestInterface extends ServerRequestInterface
      */
     protected $request;
 
     /**
-     * The response which will be returned by this action controller
-     *
-     * @var \TYPO3\CMS\Extbase\Mvc\Response
-     */
-    protected $response;
-
-    /**
      * @var \TYPO3\CMS\Extbase\SignalSlot\Dispatcher
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected $signalSlotDispatcher;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
+     * @var ObjectManagerInterface
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     * @deprecated since v11, will be removed in v12
      */
     protected $objectManager;
 
@@ -150,6 +167,7 @@ class ActionController implements ControllerInterface
 
     /**
      * @var \TYPO3\CMS\Extbase\Validation\ValidatorResolver
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected $validatorResolver;
 
@@ -159,26 +177,47 @@ class ActionController implements ControllerInterface
     protected $arguments;
 
     /**
-     * An array of supported request types. By default only web requests are supported.
-     * Modify or replace this array if your specific controller supports certain
-     * (additional) request types.
-     *
-     * @var array
-     */
-    protected $supportedRequestTypes = [Request::class];
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext
+     * @var ControllerContext
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     * @deprecated since v11, will be removed with v12.
      */
     protected $controllerContext;
 
     /**
      * @var ConfigurationManagerInterface
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected $configurationManager;
 
     /**
+     * @var PropertyMapper
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     */
+    private $propertyMapper;
+
+    /**
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     */
+    private FlashMessageService $internalFlashMessageService;
+
+    /**
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     */
+    private ExtensionService $internalExtensionService;
+
+    final public function injectResponseFactory(ResponseFactoryInterface $responseFactory)
+    {
+        $this->responseFactory = $responseFactory;
+    }
+
+    final public function injectStreamFactory(StreamFactoryInterface $streamFactory)
+    {
+        $this->streamFactory = $streamFactory;
+    }
+
+    /**
      * @param ConfigurationManagerInterface $configurationManager
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     public function injectConfigurationManager(ConfigurationManagerInterface $configurationManager)
     {
@@ -189,16 +228,21 @@ class ActionController implements ControllerInterface
     /**
      * Injects the object manager
      *
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
+     * @param ObjectManagerInterface $objectManager
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     * @deprecated since v11, will be removed in v12
      */
     public function injectObjectManager(ObjectManagerInterface $objectManager)
     {
         $this->objectManager = $objectManager;
-        $this->arguments = $this->objectManager->get(Arguments::class);
+        // @todo: Move elsewhere
+        $this->arguments = GeneralUtility::makeInstance(Arguments::class);
     }
 
     /**
      * @param \TYPO3\CMS\Extbase\SignalSlot\Dispatcher $signalSlotDispatcher
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     * @deprecated since v11, will be removed in v12
      */
     public function injectSignalSlotDispatcher(Dispatcher $signalSlotDispatcher)
     {
@@ -207,6 +251,7 @@ class ActionController implements ControllerInterface
 
     /**
      * @param \TYPO3\CMS\Extbase\Validation\ValidatorResolver $validatorResolver
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     public function injectValidatorResolver(ValidatorResolver $validatorResolver)
     {
@@ -215,7 +260,7 @@ class ActionController implements ControllerInterface
 
     /**
      * @param ViewResolverInterface $viewResolver
-     * @internal
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     public function injectViewResolver(ViewResolverInterface $viewResolver)
     {
@@ -224,6 +269,7 @@ class ActionController implements ControllerInterface
 
     /**
      * @param \TYPO3\CMS\Extbase\Reflection\ReflectionService $reflectionService
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     public function injectReflectionService(ReflectionService $reflectionService)
     {
@@ -231,15 +277,8 @@ class ActionController implements ControllerInterface
     }
 
     /**
-     * @param \TYPO3\CMS\Extbase\Service\CacheService $cacheService
-     */
-    public function injectCacheService(CacheService $cacheService)
-    {
-        $this->cacheService = $cacheService;
-    }
-
-    /**
      * @param HashService $hashService
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     public function injectHashService(HashService $hashService)
     {
@@ -260,16 +299,40 @@ class ActionController implements ControllerInterface
     }
 
     /**
+     * @param PropertyMapper $propertyMapper
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     */
+    public function injectPropertyMapper(PropertyMapper $propertyMapper): void
+    {
+        $this->propertyMapper = $propertyMapper;
+    }
+
+    /**
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     */
+    final public function injectInternalFlashMessageService(FlashMessageService $flashMessageService): void
+    {
+        $this->internalFlashMessageService = $flashMessageService;
+    }
+
+    /**
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     */
+    final public function injectInternalExtensionService(ExtensionService $extensionService): void
+    {
+        $this->internalExtensionService = $extensionService;
+    }
+
+    /**
      * Initializes the view before invoking an action method.
      *
      * Override this method to solve assign variables common for all actions
      * or prepare the view in another way before the action is called.
      *
      * @param ViewInterface $view The view to be initialized
+     * @deprecated since v11, will be removed in v12: Drop method along with extbase ViewInterface.
      */
-    protected function initializeView(ViewInterface $view)
-    {
-    }
+    protected function initializeView(ViewInterface $view) {}
 
     /**
      * Initializes the controller before invoking an action method.
@@ -277,9 +340,7 @@ class ActionController implements ControllerInterface
      * Override this method to solve tasks which all actions have in
      * common.
      */
-    protected function initializeAction()
-    {
-    }
+    protected function initializeAction() {}
 
     /**
      * Implementation of the arguments initialization in the action controller:
@@ -289,6 +350,8 @@ class ActionController implements ControllerInterface
      *
      * @throws \TYPO3\CMS\Extbase\Mvc\Exception\InvalidArgumentTypeException
      * @see initializeArguments()
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function initializeActionMethodArguments()
     {
@@ -318,6 +381,8 @@ class ActionController implements ControllerInterface
      * - Custom validators specified with validate annotations.
      * - Model-based validators (validate annotations in the model)
      * - Custom model validator classes
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function initializeActionMethodValidators()
     {
@@ -328,31 +393,34 @@ class ActionController implements ControllerInterface
         $classSchemaMethod = $this->reflectionService->getClassSchema(static::class)
             ->getMethod($this->actionMethodName);
 
-        /** @var \TYPO3\CMS\Extbase\Mvc\Controller\Argument $argument */
+        /** @var Argument $argument */
         foreach ($this->arguments as $argument) {
             $classSchemaMethodParameter = $classSchemaMethod->getParameter($argument->getName());
-            /*
-             * At this point validation is skipped if there is an IgnoreValidation annotation.
-             *
-             * todo: IgnoreValidation annotations could be evaluated in the ClassSchema and result in
-             * todo: no validators being applied to the method parameter.
-             */
+            // At this point validation is skipped if there is an IgnoreValidation annotation.
+            // @todo: IgnoreValidation annotations could be evaluated in the ClassSchema and result in
+            //        no validators being applied to the method parameter.
             if ($classSchemaMethodParameter->ignoreValidation()) {
                 continue;
             }
 
-            // todo: It's quite odd that an instance of ConjunctionValidator is created directly here.
-            // todo: \TYPO3\CMS\Extbase\Validation\ValidatorResolver::getBaseValidatorConjunction could/should be used
-            // todo: here, to benefit of the built in 1st level cache of the ValidatorResolver.
-            $validator = $this->objectManager->get(ConjunctionValidator::class);
+            // @todo: It's quite odd that an instance of ConjunctionValidator is created directly here.
+            //        \TYPO3\CMS\Extbase\Validation\ValidatorResolver::getBaseValidatorConjunction could/should be used
+            //        here, to benefit of the built in 1st level cache of the ValidatorResolver.
+            $validator = GeneralUtility::makeInstance(ConjunctionValidator::class);
 
             foreach ($classSchemaMethodParameter->getValidators() as $validatorDefinition) {
-                /** @var ValidatorInterface $validatorInstance */
-                $validatorInstance = $this->objectManager->get(
-                    $validatorDefinition['className'],
-                    $validatorDefinition['options']
-                );
-
+                if (method_exists($validatorDefinition['className'], 'setOptions')) {
+                    /** @var ValidatorInterface $validatorInstance */
+                    $validatorInstance = GeneralUtility::makeInstance($validatorDefinition['className']);
+                    $validatorInstance->setOptions($validatorDefinition['options']);
+                } else {
+                    // @deprecated since v11: v12 ValidatorInterface requires setOptions() to be implemented and skips the above test.
+                    /** @var ValidatorInterface $validatorInstance */
+                    $validatorInstance = GeneralUtility::makeInstance(
+                        $validatorDefinition['className'],
+                        $validatorDefinition['options']
+                    );
+                }
                 $validator->addValidator(
                     $validatorInstance
                 );
@@ -369,10 +437,12 @@ class ActionController implements ControllerInterface
     /**
      * Collects the base validators which were defined for the data type of each
      * controller argument and adds them to the argument's validator chain.
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     public function initializeControllerArgumentsBaseValidators()
     {
-        /** @var \TYPO3\CMS\Extbase\Mvc\Controller\Argument $argument */
+        /** @var Argument $argument */
         foreach ($this->arguments as $argument) {
             $validator = $this->validatorResolver->getBaseValidatorConjunction($argument->getDataType());
             if ($validator !== null) {
@@ -382,27 +452,20 @@ class ActionController implements ControllerInterface
     }
 
     /**
-     * Handles a request. The result output is returned by altering the given response.
+     * Handles an incoming request and returns a response object
      *
      * @param \TYPO3\CMS\Extbase\Mvc\RequestInterface $request The request object
-     * @param \TYPO3\CMS\Extbase\Mvc\ResponseInterface $response The response, modified by this handler
+     * @return ResponseInterface
      *
-     * @throws \TYPO3\CMS\Extbase\Mvc\Exception\UnsupportedRequestTypeException
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
-    public function processRequest(RequestInterface $request, ResponseInterface $response)
+    public function processRequest(RequestInterface $request): ResponseInterface
     {
-        if (!$this->canProcessRequest($request)) {
-            throw new UnsupportedRequestTypeException(static::class . ' does not support requests of type "' . get_class($request) . '". Supported types are: ' . implode(' ', $this->supportedRequestTypes), 1187701131);
-        }
-
-        $setRequestCallable = [$response, 'setRequest'];
-        if (is_callable($setRequestCallable)) {
-            $setRequestCallable($request);
-        }
+        /** @var Request $request */
         $this->request = $request;
+        // @deprecated since v11, will be removed in v12.
         $this->request->setDispatched(true);
-        $this->response = $response;
-        $this->uriBuilder = $this->objectManager->get(UriBuilder::class);
+        $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         $this->uriBuilder->setRequest($request);
         $this->actionMethodName = $this->resolveActionMethodName();
         $this->initializeActionMethodArguments();
@@ -412,19 +475,20 @@ class ActionController implements ControllerInterface
         $actionInitializationMethodName = 'initialize' . ucfirst($this->actionMethodName);
         /** @var callable $callable */
         $callable = [$this, $actionInitializationMethodName];
-        if (method_exists($this, $actionInitializationMethodName)) {
-            // todo: replace method_exists with is_callable or even both
-            //       method_exists alone does not guarantee that $callable is actually callable
-            call_user_func($callable);
+        if (is_callable($callable)) {
+            $callable();
         }
         $this->mapRequestArgumentsToControllerArguments();
+        // @deprecated since v11, will be removed with v12.
         $this->controllerContext = $this->buildControllerContext();
         $this->view = $this->resolveView();
-        if ($this->view !== null) {
+        if ($this->view !== null && method_exists($this, 'initializeView')) {
             $this->initializeView($this->view);
         }
-        $this->callActionMethod();
+        $response = $this->callActionMethod($request);
         $this->renderAssetsForRequest($request);
+
+        return $response;
     }
 
     /**
@@ -441,11 +505,13 @@ class ActionController implements ControllerInterface
      * for example you do this in a plugin that gets used multiple time on a page.
      *
      * @param \TYPO3\CMS\Extbase\Mvc\RequestInterface $request
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function renderAssetsForRequest($request)
     {
-        if (!$this->view instanceof TemplateView) {
-            // Only TemplateView (from Fluid engine, so this includes all TYPO3 Views based
+        if (!$this->view instanceof AbstractTemplateView) {
+            // Only AbstractTemplateView (from Fluid engine, so this includes all TYPO3 Views based
             // on TYPO3's AbstractTemplateView) supports renderSection(). The method is not
             // declared on ViewInterface - so we must assert a specific class. We silently skip
             // asset processing if the View doesn't match, so we don't risk breaking custom Views.
@@ -468,6 +534,8 @@ class ActionController implements ControllerInterface
      *
      * @return string Method name of the current action
      * @throws \TYPO3\CMS\Extbase\Mvc\Exception\NoSuchActionException if the action specified in the request object does not exist (and if there's no default action either).
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function resolveActionMethodName()
     {
@@ -484,11 +552,16 @@ class ActionController implements ControllerInterface
      * If the action returns a string, it is appended to the content in the
      * response object. If the action doesn't return anything and a valid
      * view exists, the view is rendered automatically.
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
-    protected function callActionMethod()
+    protected function callActionMethod(RequestInterface $request): ResponseInterface
     {
+        // incoming request is not needed yet but can be passed into the action in the future like in symfony
+        // todo: support this via method-reflection
+
         $preparedArguments = [];
-        /** @var \TYPO3\CMS\Extbase\Mvc\Controller\Argument $argument */
+        /** @var Argument $argument */
         foreach ($this->arguments as $argument) {
             $preparedArguments[] = $argument->getValue();
         }
@@ -500,27 +573,37 @@ class ActionController implements ControllerInterface
             $actionResult = $this->{$this->errorMethodName}();
         }
 
-        if ($actionResult === null && $this->view instanceof ViewInterface) {
-            $this->response->appendContent($this->view->render());
-        } elseif (is_string($actionResult) && $actionResult !== '') {
-            $this->response->appendContent($actionResult);
-        } elseif (is_object($actionResult) && method_exists($actionResult, '__toString')) {
-            $this->response->appendContent((string)$actionResult);
+        if ($actionResult instanceof ResponseInterface) {
+            return $actionResult;
         }
-    }
 
-    /**
-     * Emits a signal before the current action is called
-     *
-     * @param array $preparedArguments
-     */
-    protected function emitBeforeCallActionMethodSignal(array $preparedArguments)
-    {
         trigger_error(
-            __METHOD__ . ' is deprecated and will be removed in version 11.0 - use PSR-14 events instead.',
+            sprintf(
+                'Controller action %s does not return an instance of %s which is deprecated.',
+                static::class . '::' . $this->actionMethodName,
+                ResponseInterface::class
+            ),
             E_USER_DEPRECATED
         );
-        $this->signalSlotDispatcher->dispatch(__CLASS__, 'beforeCallActionMethod', [static::class, $this->actionMethodName, $preparedArguments]);
+
+        $response = new Response();
+        $body = new Stream('php://temp', 'rw');
+        if ($actionResult === null && $this->view instanceof ViewInterface) {
+            if ($this->view instanceof JsonView) {
+                // This is just a fallback solution until v12, when Extbase requires PSR-7 responses to be
+                // returned in their controller actions. The header, added below, may gets overwritten in
+                // the Extbase bootstrap, depending on the context (FE/BE) and TypoScript configuration.
+                $response = $response->withHeader('Content-Type', 'application/json; charset=utf-8');
+            }
+            $body->write($this->view->render());
+        } elseif (is_string($actionResult) && $actionResult !== '') {
+            $body->write($actionResult);
+        } elseif (is_object($actionResult) && method_exists($actionResult, '__toString')) {
+            $body->write((string)$actionResult);
+        }
+
+        $body->rewind();
+        return $response->withBody($body);
     }
 
     /**
@@ -528,6 +611,9 @@ class ActionController implements ControllerInterface
      * By default, this method tries to locate a view with a name matching the current action.
      *
      * @return ViewInterface
+     * @todo v12: Change signature to TYPO3Fluid\Fluid\View\ViewInterface when extbase ViewInterface is dropped.
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function resolveView()
     {
@@ -546,22 +632,16 @@ class ActionController implements ControllerInterface
             $this->request->getFormat()
         );
 
-        if ($view instanceof ViewInterface) {
-            $this->setViewConfiguration($view);
-            if ($view->canRender($this->controllerContext) === false) {
-                $view = null;
-            }
-        }
-        if (!isset($view)) {
-            $view = $this->objectManager->get(NotFoundView::class);
-            $view->assign('errorMessage', 'No template was found. View could not be resolved for action "'
-                . $this->request->getControllerActionName() . '" in class "' . $this->request->getControllerObjectName() . '"');
-        }
+        $this->setViewConfiguration($view);
+        // @deprecated since v11, will be removed with v12.
         $view->setControllerContext($this->controllerContext);
         if (method_exists($view, 'injectSettings')) {
             $view->injectSettings($this->settings);
         }
-        $view->initializeView();
+        if (method_exists($view, 'initializeView')) {
+            // @deprecated since v11, will be removed with v12. Drop together with removal of extbase ViewInterface.
+            $view->initializeView();
+        }
         // In TYPO3.Flow, solved through Object Lifecycle methods, we need to call it explicitly
         $view->assign('settings', $this->settings);
         // same with settings injection.
@@ -570,6 +650,9 @@ class ActionController implements ControllerInterface
 
     /**
      * @param ViewInterface $view
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     * @todo v12: Change signature to TYPO3Fluid\Fluid\View\ViewInterface when extbase ViewInterface is dropped.
      */
     protected function setViewConfiguration(ViewInterface $view)
     {
@@ -578,36 +661,30 @@ class ActionController implements ControllerInterface
             ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK
         );
 
-        // set TemplateRootPaths
-        $viewFunctionName = 'setTemplateRootPaths';
-        if (method_exists($view, $viewFunctionName)) {
+        if (method_exists($view, 'setTemplateRootPaths')) {
             $setting = 'templateRootPaths';
             $parameter = $this->getViewProperty($extbaseFrameworkConfiguration, $setting);
             // no need to bother if there is nothing to set
             if ($parameter) {
-                $view->$viewFunctionName($parameter);
+                $view->setTemplateRootPaths($parameter);
             }
         }
 
-        // set LayoutRootPaths
-        $viewFunctionName = 'setLayoutRootPaths';
-        if (method_exists($view, $viewFunctionName)) {
+        if (method_exists($view, 'setLayoutRootPaths')) {
             $setting = 'layoutRootPaths';
             $parameter = $this->getViewProperty($extbaseFrameworkConfiguration, $setting);
             // no need to bother if there is nothing to set
             if ($parameter) {
-                $view->$viewFunctionName($parameter);
+                $view->setLayoutRootPaths($parameter);
             }
         }
 
-        // set PartialRootPaths
-        $viewFunctionName = 'setPartialRootPaths';
-        if (method_exists($view, $viewFunctionName)) {
+        if (method_exists($view, 'setPartialRootPaths')) {
             $setting = 'partialRootPaths';
             $parameter = $this->getViewProperty($extbaseFrameworkConfiguration, $setting);
             // no need to bother if there is nothing to set
             if ($parameter) {
-                $view->$viewFunctionName($parameter);
+                $view->setPartialRootPaths($parameter);
             }
         }
     }
@@ -621,6 +698,8 @@ class ActionController implements ControllerInterface
      * @param string $setting parameter name from TypoScript
      *
      * @return array
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function getViewProperty($extbaseFrameworkConfiguration, $setting)
     {
@@ -645,35 +724,24 @@ class ActionController implements ControllerInterface
      * We clear the page cache by default on an error as well, as we need to make sure the
      * data is re-evaluated when the user changes something.
      *
-     * @return string
+     * @return ResponseInterface
      */
     protected function errorAction()
     {
-        $this->clearCacheOnError();
         $this->addErrorFlashMessage();
-        $this->forwardToReferringRequest();
-
-        return $this->getFlattenedValidationErrorMessage();
-    }
-
-    /**
-     * Clear cache of current page on error. Needed because we want a re-evaluation of the data.
-     * Better would be just do delete the cache for the error action, but that is not possible right now.
-     */
-    protected function clearCacheOnError()
-    {
-        $extbaseSettings = $this->configurationManager->getConfiguration(ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK);
-        if (isset($extbaseSettings['persistence']['enableAutomaticCacheClearing']) && $extbaseSettings['persistence']['enableAutomaticCacheClearing'] === '1') {
-            if (isset($GLOBALS['TSFE'])) {
-                $pageUid = $GLOBALS['TSFE']->id;
-                $this->cacheService->clearPageCache([$pageUid]);
-            }
+        if (($response = $this->forwardToReferringRequest()) !== null) {
+            return $response->withStatus(400);
         }
+
+        $response = $this->htmlResponse($this->getFlattenedValidationErrorMessage());
+        return $response->withStatus(400);
     }
 
     /**
      * If an error occurred during this request, this adds a flash message describing the error to the flash
      * message container.
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function addErrorFlashMessage()
     {
@@ -688,7 +756,9 @@ class ActionController implements ControllerInterface
      * display no flash message at all on errors. Override this to customize
      * the flash message in your action controller.
      *
-     * @return string The flash message or FALSE if no flash message should be set
+     * @return string|bool The flash message or FALSE if no flash message should be set
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function getErrorFlashMessage()
     {
@@ -700,11 +770,12 @@ class ActionController implements ControllerInterface
      * to the originating request. This effectively ends processing of the current request, so do not
      * call this method before you have finished the necessary business logic!
      *
-     * @throws StopActionException
+     * @return ResponseInterface|null
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
-    protected function forwardToReferringRequest()
+    protected function forwardToReferringRequest(): ?ResponseInterface
     {
-        $referringRequest = null;
         $referringRequestArguments = $this->request->getInternalArguments()['__referrer'] ?? null;
         if (is_string($referringRequestArguments['@request'] ?? null)) {
             $referrerArray = json_decode(
@@ -717,21 +788,28 @@ class ActionController implements ControllerInterface
                     base64_decode($this->hashService->validateAndStripHmac($referringRequestArguments['arguments']))
                 );
             }
-            $referringRequest = new ReferringRequest();
-            $referringRequest->setArguments(array_replace_recursive($arguments, $referrerArray));
+            $replacedArguments = array_replace_recursive($arguments, $referrerArray);
+            $nonExtbaseBaseArguments = [];
+            foreach ($replacedArguments as $argumentName => $argumentValue) {
+                if (!is_string($argumentName) || $argumentName === '') {
+                    throw new InvalidArgumentNameException('Invalid argument name.', 1623940985);
+                }
+                if (str_starts_with($argumentName, '__')
+                    || in_array($argumentName, ['@extension', '@subpackage', '@controller', '@action', '@format'], true)
+                ) {
+                    // Don't handle internalArguments here, not needed for forwardResponse()
+                    continue;
+                }
+                $nonExtbaseBaseArguments[$argumentName] = $argumentValue;
+            }
+            return (new ForwardResponse((string)($replacedArguments['@action'] ?? 'index')))
+                ->withControllerName((string)($replacedArguments['@controller'] ?? 'Standard'))
+                ->withExtensionName((string)($replacedArguments['@extension'] ?? ''))
+                ->withArguments($nonExtbaseBaseArguments)
+                ->withArgumentsValidationResult($this->arguments->validate());
         }
 
-        if ($referringRequest !== null) {
-            $originalRequest = clone $this->request;
-            $this->request->setOriginalRequest($originalRequest);
-            $this->request->setOriginalRequestMappingResults($this->arguments->validate());
-            $this->forward(
-                $referringRequest->getControllerActionName(),
-                $referringRequest->getControllerName(),
-                $referringRequest->getControllerExtensionName(),
-                $referringRequest->getArguments()
-            );
-        }
+        return null;
     }
 
     /**
@@ -740,6 +818,8 @@ class ActionController implements ControllerInterface
      * but for security reasons (@see #54074) we do not return these here.
      *
      * @return string
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function getFlattenedValidationErrorMessage()
     {
@@ -749,6 +829,7 @@ class ActionController implements ControllerInterface
 
     /**
      * @return ControllerContext
+     * @deprecated since v11, will be removed with v12.
      */
     public function getControllerContext()
     {
@@ -778,40 +859,42 @@ class ActionController implements ControllerInterface
             $severity,
             $storeInSession
         );
-        $this->controllerContext->getFlashMessageQueue()->enqueue($flashMessage);
+
+        $this->getFlashMessageQueue()->enqueue($flashMessage);
     }
 
     /**
-     * Checks if the current request type is supported by the controller.
+     * todo: As soon as the incoming request contains the compiled plugin namespace, extbase will offer a trait to
+     *       create a flash message identifier from the current request. Users then should inject the flash message
+     *       service themselves if needed.
      *
-     * If your controller only supports certain request types, either
-     * replace / modify the supportedRequestTypes property or override this
-     * method.
-     *
-     * @param \TYPO3\CMS\Extbase\Mvc\RequestInterface $request The current request
-     * @return bool TRUE if this request type is supported, otherwise FALSE
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
-    public function canProcessRequest(RequestInterface $request)
+    protected function getFlashMessageQueue(?string $identifier = null): FlashMessageQueue
     {
-        foreach ($this->supportedRequestTypes as $supportedRequestType) {
-            if ($request instanceof $supportedRequestType) {
-                return true;
-            }
+        if ($identifier === null) {
+            $pluginNamespace = $this->internalExtensionService->getPluginNamespace(
+                $this->request->getControllerExtensionName(),
+                $this->request->getPluginName()
+            );
+            $identifier = 'extbase.flashmessages.' . $pluginNamespace;
         }
-        return false;
+
+        return $this->internalFlashMessageService->getMessageQueueByIdentifier($identifier);
     }
 
     /**
      * Initialize the controller context
      *
-     * @return \TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext ControllerContext to be passed to the view
+     * @return ControllerContext ControllerContext to be passed to the view
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
+     * @deprecated since v11, will be removed with v12.
      */
     protected function buildControllerContext()
     {
-        /** @var \TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext $controllerContext */
-        $controllerContext = $this->objectManager->get(ControllerContext::class);
+        $controllerContext = GeneralUtility::makeInstance(ControllerContext::class);
         $controllerContext->setRequest($this->request);
-        $controllerContext->setResponse($this->response);
         if ($this->arguments !== null) {
             $controllerContext->setArguments($this->arguments);
         }
@@ -826,15 +909,22 @@ class ActionController implements ControllerInterface
      * Request is directly transferred to the other action / controller
      * without the need for a new request.
      *
-     * @param string $actionName Name of the action to forward to
+     * @param string|null $actionName Name of the action to forward to
      * @param string|null $controllerName Unqualified object name of the controller to forward to. If not specified, the current controller is used.
      * @param string|null $extensionName Name of the extension containing the controller to forward to. If not specified, the current extension is assumed.
      * @param array|null $arguments Arguments to pass to the target action
+     * @return never
      * @throws StopActionException
      * @see redirect()
+     * @deprecated since TYPO3 11.0, will be removed in 12.0
      */
-    public function forward($actionName, $controllerName = null, $extensionName = null, array $arguments = null)
+    public function forward($actionName, $controllerName = null, $extensionName = null, ?array $arguments = null)
     {
+        trigger_error(
+            sprintf('Method %s is deprecated. To forward to another action, return a %s instead.', __METHOD__, ForwardResponse::class),
+            E_USER_DEPRECATED
+        );
+
         $this->request->setDispatched(false);
         $this->request->setControllerActionName($actionName);
 
@@ -857,20 +947,18 @@ class ActionController implements ControllerInterface
      *
      * Redirect will be sent to the client which then performs another request to the new URI.
      *
-     * NOTE: This method only supports web requests and will thrown an exception
-     * if used with other request types.
-     *
-     * @param string $actionName Name of the action to forward to
+     * @param string|null $actionName Name of the action to forward to
      * @param string|null $controllerName Unqualified object name of the controller to forward to. If not specified, the current controller is used.
      * @param string|null $extensionName Name of the extension containing the controller to forward to. If not specified, the current extension is assumed.
      * @param array|null $arguments Arguments to pass to the target action
      * @param int|null $pageUid Target page uid. If NULL, the current page uid is used
-     * @param int $delay (optional) The delay in seconds. Default is no delay.
+     * @param null $_ (optional) Unused
      * @param int $statusCode (optional) The HTTP status code for the redirect. Default is "303 See Other
-     * @throws StopActionException
-     * @see forward()
+     * @return never
+     * @throws StopActionException deprecated since TYPO3 11.0, method will RETURN a Core\Http\RedirectResponse instead of throwing in v12
+     * @todo: ': ResponseInterface' (without ?) in v12 as method return type together with redirectToUri() cleanup
      */
-    protected function redirect($actionName, $controllerName = null, $extensionName = null, array $arguments = null, $pageUid = null, $delay = 0, $statusCode = 303)
+    protected function redirect($actionName, $controllerName = null, $extensionName = null, ?array $arguments = null, $pageUid = null, $_ = null, $statusCode = 303): void
     {
         if ($controllerName === null) {
             $controllerName = $this->request->getControllerName();
@@ -883,38 +971,25 @@ class ActionController implements ControllerInterface
             $this->uriBuilder->setAbsoluteUriScheme('https');
         }
         $uri = $this->uriBuilder->uriFor($actionName, $arguments, $controllerName, $extensionName);
-        $this->redirectToUri($uri, $delay, $statusCode);
+        $this->redirectToUri($uri, null, $statusCode);
     }
 
     /**
      * Redirects the web request to another uri.
      *
-     * NOTE: This method only supports web requests and will thrown an exception if used with other request types.
-     *
      * @param mixed $uri A string representation of a URI
-     * @param int $delay (optional) The delay in seconds. Default is no delay.
-     * @param int $statusCode (optional) The HTTP status code for the redirect. Default is "303 See Other
-     * @throws StopActionException
+     * @param null $_ (optional) Unused
+     * @param int $statusCode (optional) The HTTP status code for the redirect. Default is "303 See Other"
+     * @return never
+     * @throws StopActionException deprecated since TYPO3 11.0, will be removed in 12.0
+     * @todo: ': ResponseInterface' (without ?) in v12 as method return type together with redirectToUri() cleanup
      */
-    protected function redirectToUri($uri, $delay = 0, $statusCode = 303)
+    protected function redirectToUri($uri, $_ = null, $statusCode = 303): void
     {
-        $this->objectManager->get(CacheService::class)->clearCachesOfRegisteredPageIds();
-
         $uri = $this->addBaseUriIfNecessary($uri);
-        $escapedUri = htmlentities($uri, ENT_QUOTES, 'utf-8');
-        $this->response->setContent('<html><head><meta http-equiv="refresh" content="' . (int)$delay . ';url=' . $escapedUri . '"/></head></html>');
-        $this->response->setStatus($statusCode);
-        $this->response->setHeader('Location', (string)$uri);
-
-        // Avoid caching the plugin when we issue a redirect response
-        // This means that even when an action is configured as cachable
-        // we avoid the plugin to be cached, but keep the page cache untouched
-        $contentObject = $this->configurationManager->getContentObject();
-        if ($contentObject->getUserObjectType() === ContentObjectRenderer::OBJECTTYPE_USER) {
-            $contentObject->convertToUserIntObject();
-        }
-
-        throw new StopActionException('redirectToUri', 1476045828);
+        $response = new RedirectResponse($uri, $statusCode);
+        // @deprecated since v11, will be removed in v12. RETURN the response instead. See Dispatcher class, too.
+        throw new StopActionException('redirectToUri', 1476045828, null, $response);
     }
 
     /**
@@ -922,6 +997,8 @@ class ActionController implements ControllerInterface
      *
      * @param string $uri The URI
      * @return string
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function addBaseUriIfNecessary($uri)
     {
@@ -929,40 +1006,103 @@ class ActionController implements ControllerInterface
     }
 
     /**
-     * Sends the specified HTTP status immediately.
-     *
-     * NOTE: This method only supports web requests and will thrown an exception if used with other request types.
+     * Sends the specified HTTP status immediately and only stops to run back through the middleware stack.
+     * Note: If any other plugin or content or hook is used within a frontend request, this is skipped by design.
      *
      * @param int $statusCode The HTTP status code
      * @param string $statusMessage A custom HTTP status message
      * @param string $content Body content which further explains the status
-     * @throws StopActionException
+     * @return never
+     * @throws PropagateResponseException
      */
     public function throwStatus($statusCode, $statusMessage = null, $content = null)
     {
-        $this->response->setStatus($statusCode, $statusMessage);
         if ($content === null) {
-            $content = $this->response->getStatus();
+            $content = $statusCode . ' ' . $statusMessage;
         }
-        $this->response->setContent($content);
-        throw new StopActionException('throwStatus', 1476045871);
+        $response = $this->responseFactory
+            ->createResponse((int)$statusCode, (string)$statusMessage)
+            ->withBody($this->streamFactory->createStream((string)$content));
+        throw new PropagateResponseException($response, 1476045871);
     }
 
     /**
      * Maps arguments delivered by the request object to the local controller arguments.
      *
      * @throws Exception\RequiredArgumentMissingException
+     *
+     * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
     protected function mapRequestArgumentsToControllerArguments()
     {
-        /** @var \TYPO3\CMS\Extbase\Mvc\Controller\Argument $argument */
+        /** @var Argument $argument */
         foreach ($this->arguments as $argument) {
             $argumentName = $argument->getName();
             if ($this->request->hasArgument($argumentName)) {
-                $argument->setValue($this->request->getArgument($argumentName));
+                $this->setArgumentValue($argument, $this->request->getArgument($argumentName));
             } elseif ($argument->isRequired()) {
                 throw new RequiredArgumentMissingException('Required argument "' . $argumentName . '" is not set for ' . $this->request->getControllerObjectName() . '->' . $this->request->getControllerActionName() . '.', 1298012500);
             }
         }
+    }
+
+    /**
+     * @param Argument $argument
+     * @param mixed $rawValue
+     */
+    private function setArgumentValue(Argument $argument, $rawValue): void
+    {
+        if ($rawValue === null) {
+            $argument->setValue(null);
+            return;
+        }
+        $dataType = $argument->getDataType();
+        if (is_object($rawValue) && $rawValue instanceof $dataType) {
+            $argument->setValue($rawValue);
+            return;
+        }
+        $this->propertyMapper->resetMessages();
+        try {
+            $argument->setValue(
+                $this->propertyMapper->convert(
+                    $rawValue,
+                    $dataType,
+                    $argument->getPropertyMappingConfiguration()
+                )
+            );
+        } catch (TargetNotFoundException $e) {
+            // for optional arguments no exception is thrown.
+            if ($argument->isRequired()) {
+                throw $e;
+            }
+        }
+        $argument->getValidationResults()->merge($this->propertyMapper->getMessages());
+    }
+
+    /**
+     * Returns a response object with either the given html string or the current rendered view as content.
+     *
+     * @param string|null $html
+     * @return ResponseInterface
+     */
+    protected function htmlResponse(?string $html = null): ResponseInterface
+    {
+        return $this->responseFactory->createResponse()
+            ->withHeader('Content-Type', 'text/html; charset=utf-8')
+            ->withBody($this->streamFactory->createStream((string)($html ?? $this->view->render())));
+    }
+
+    /**
+     * Returns a response object with either the given json string or the current rendered
+     * view as content. Mainly to be used for actions / controllers using the JsonView.
+     *
+     * @param string|null $json
+     * @return ResponseInterface
+     */
+    protected function jsonResponse(?string $json = null): ResponseInterface
+    {
+        return $this->responseFactory->createResponse()
+            ->withHeader('Content-Type', 'application/json; charset=utf-8')
+            ->withBody($this->streamFactory->createStream((string)($json ?? $this->view->render())));
     }
 }

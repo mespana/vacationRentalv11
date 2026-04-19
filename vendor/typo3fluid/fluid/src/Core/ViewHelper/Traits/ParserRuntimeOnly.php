@@ -1,4 +1,10 @@
 <?php
+
+/*
+ * This file belongs to the package "TYPO3 Fluid".
+ * See LICENSE.txt that was shipped with this package.
+ */
+
 namespace TYPO3Fluid\Fluid\Core\ViewHelper\Traits;
 
 use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
@@ -6,12 +12,11 @@ use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
 
 /**
  * Class ParserRuntimeOnly
+ *
+ * @deprecated Will be removed in v4. Inline to consumers directly.
  */
 trait ParserRuntimeOnly
 {
-    /**
-     * @return null
-     */
     public function render()
     {
         return null;
@@ -21,12 +26,10 @@ trait ParserRuntimeOnly
      * @param string $argumentsName
      * @param string $closureName
      * @param string $initializationPhpCode
-     * @param ViewHelperNode $node
-     * @param TemplateCompiler $compiler
-     * @return null
+     * @return string
      */
     public function compile($argumentsName, $closureName, &$initializationPhpCode, ViewHelperNode $node, TemplateCompiler $compiler)
     {
-        return null;
+        return '';
     }
 }

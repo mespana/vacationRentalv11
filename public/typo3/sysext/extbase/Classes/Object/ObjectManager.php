@@ -23,6 +23,9 @@ use TYPO3\CMS\Extbase\Object\Container\Container as ExtbaseContainer;
 
 /**
  * Implementation of the default Extbase Object Manager
+ *
+ * @deprecated since v11, will be removed in v12. Use symfony DI and GeneralUtility::makeInstance() instead.
+ *              See TYPO3 explained documentation for more information.
  */
 class ObjectManager implements ObjectManagerInterface
 {
@@ -87,19 +90,18 @@ class ObjectManager implements ObjectManagerInterface
     /**
      * Returns a fresh or existing instance of the class specified by $className.
      *
-     * @template T
+     * @template T of object
      *
      * @param class-string<T> $className the name of the class to return an instance of
      * @param array ...$constructorArguments
      *
-     * @return object&T the class instance
+     * @return T the class instance
      *
      * @deprecated since TYPO3 10.4, will be removed in version 12.0
      */
     public function get(string $className, ...$constructorArguments): object
     {
-        // todo: This method needs to trigger a deprecation error as soon as the core does not use this method any more.
-
+        trigger_error('Class ' . __CLASS__ . ' is deprecated and will be removed in TYPO3 12.0', E_USER_DEPRECATED);
         if ($className === \DateTime::class) {
             return GeneralUtility::makeInstance($className, ...$constructorArguments);
         }
@@ -121,11 +123,14 @@ class ObjectManager implements ObjectManagerInterface
     /**
      * Creates an instance of $className without calling its constructor.
      *
-     * @template T
+     * @template T of object
      *
      * @param class-string<T> $className the name of the class to return an instance of
      *
-     * @return object&T the class instance
+     * @return T the class instance
+     *
+     * @deprecated since v11, will be removed in v12. Does NOT log, has a v11 deprecation.rst file.
+     *      Used in DataMapper, will be removed as breaking change in v12. Also drop doctrine/instantiator.
      */
     public function getEmptyObject(string $className): object
     {

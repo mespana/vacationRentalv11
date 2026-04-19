@@ -60,12 +60,12 @@ class SplitProcessor implements DataProcessorInterface
         }
 
         // The field name to process
-        $fieldName = $cObj->stdWrapValue('fieldName', $processorConfiguration);
+        $fieldName = $cObj->stdWrapValue('fieldName', $processorConfiguration ?? []);
         if (empty($fieldName)) {
             return $processedData;
         }
 
-        $originalValue = $cObj->data[$fieldName];
+        $originalValue = (string)($cObj->data[$fieldName] ?? '');
 
         // Set the target variable
         $targetVariableName = $cObj->stdWrapValue('as', $processorConfiguration, $fieldName);

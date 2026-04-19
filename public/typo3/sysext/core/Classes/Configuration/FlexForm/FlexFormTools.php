@@ -26,8 +26,10 @@ use TYPO3\CMS\Core\Configuration\FlexForm\Exception\InvalidParentRowRootExceptio
 use TYPO3\CMS\Core\Configuration\FlexForm\Exception\InvalidPointerFieldValueException;
 use TYPO3\CMS\Core\Configuration\FlexForm\Exception\InvalidSinglePointerFieldException;
 use TYPO3\CMS\Core\Configuration\FlexForm\Exception\InvalidTcaException;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
+use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 
@@ -58,9 +60,9 @@ class FlexFormTools
             'field' => 'value',
             'field:el' => 'el',
             'el:_IS_NUM' => 'section',
-            'section' => 'itemType'
+            'section' => 'itemType',
         ],
-        'disableTypeAttrib' => 2
+        'disableTypeAttrib' => 2,
     ];
 
     /**
@@ -299,14 +301,14 @@ class FlexFormTools
                     ->where(
                         $queryBuilder->expr()->eq(
                             'uid',
-                            $queryBuilder->createNamedParameter($row[$parentFieldName], \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($row[$parentFieldName], Connection::PARAM_INT)
                         )
                     )
-                    ->execute();
+                    ->executeQuery();
                 $rowCount = $queryBuilder
                     ->count('uid')
-                    ->execute()
-                    ->fetchColumn(0);
+                    ->executeQuery()
+                    ->fetchOne();
                 if ($rowCount !== 1) {
                     throw new InvalidParentRowException(
                         'The data structure for field "' . $fieldName . '" in table "' . $tableName . '" has to be looked up'
@@ -315,7 +317,7 @@ class FlexFormTools
                         1463833794
                     );
                 }
-                $row = $queryStatement->fetch();
+                $row = $queryStatement->fetchAssociative();
                 if (isset($handledUids[$row[$parentFieldName]])) {
                     // Row has been fetched before already -> loop detected!
                     throw new InvalidParentRowLoopException(
@@ -326,7 +328,6 @@ class FlexFormTools
                     );
                 }
                 BackendUtility::workspaceOL($tableName, $row);
-                BackendUtility::fixVersioningPid($tableName, $row, true);
                 // New pointer value: This is the "subField" value if given, else the field value
                 // ds_pointerField_searchParent_subField is the "template on next level" structure from templavoila
                 if ($pointerSubFieldName && $row[$pointerSubFieldName]) {
@@ -560,7 +561,6 @@ class FlexFormTools
      * After the data structure definition is found, the method resolves:
      * * FILE:EXT: prefix of the data structure itself - the ds is in a file
      * * FILE:EXT: prefix for sheets - if single sheets are in files
-     * * EXT: prefix for sheets - if single sheets are in files (slightly different b/w compat syntax)
      * * Create an sDEF sheet if the data structure has non, yet.
      *
      * After that method is run, the data structure is fully resolved to an array,
@@ -644,11 +644,11 @@ class FlexFormTools
                     ->where(
                         $queryBuilder->expr()->eq(
                             'uid',
-                            $queryBuilder->createNamedParameter($identifier['uid'], \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($identifier['uid'], Connection::PARAM_INT)
                         )
                     )
-                    ->execute()
-                    ->fetchColumn(0);
+                    ->executeQuery()
+                    ->fetchOne();
             } elseif ($identifier['type'] === 'tca') {
                 // Handle "tca" type, see getDataStructureIdentifierFromTcaArray
                 if (empty($identifier['tableName']) || empty($identifier['fieldName']) || empty($identifier['dataStructureKey'])) {
@@ -679,7 +679,7 @@ class FlexFormTools
             }
         }
 
-        // Hooks may have parse the data structure already to an array. If that is not the case, parse it now.
+        // Hooks may have parsed the data structure already to an array. If that is not the case, parse it now.
         if (is_string($dataStructure)) {
             // Resolve FILE: prefix pointing to a DS in a file
             if (strpos(trim($dataStructure), 'FILE:') === 0) {
@@ -710,7 +710,7 @@ class FlexFormTools
         // Create default sheet if there is none, yet.
         if (isset($dataStructure['ROOT']) && isset($dataStructure['sheets'])) {
             throw new \RuntimeException(
-                'Parsed data structure has both ROOT and sheets on top level. Thats invalid.',
+                'Parsed data structure has both ROOT and sheets on top level. That is invalid.',
                 1440676540
             );
         }
@@ -733,6 +733,10 @@ class FlexFormTools
                     }
                 }
                 $dataStructure['sheets'][$sheetName] = $sheetStructure;
+
+                if (is_array($dataStructure['sheets'][$sheetName])) {
+                    $dataStructure['sheets'][$sheetName] = $this->prepareCategoryFields($dataStructure['sheets'][$sheetName]);
+                }
             }
         }
 
@@ -796,7 +800,7 @@ class FlexFormTools
         // Traverse languages:
         foreach ($dataStructureArray['sheets'] as $sheetKey => $sheetData) {
             // Render sheet:
-            if (is_array($sheetData['ROOT']) && is_array($sheetData['ROOT']['el'])) {
+            if (isset($sheetData['ROOT']['el']) && is_array($sheetData['ROOT']['el'])) {
                 $PA['vKeys'] = ['DEF'];
                 $PA['lKey'] = 'lDEF';
                 $PA['callBackMethod_value'] = $callBackMethod_value;
@@ -804,7 +808,7 @@ class FlexFormTools
                 $PA['field'] = $field;
                 $PA['uid'] = $row['uid'];
                 // Render flexform:
-                $this->traverseFlexFormXMLData_recurse($sheetData['ROOT']['el'], $editData['data'][$sheetKey]['lDEF'], $PA, 'data/' . $sheetKey . '/lDEF');
+                $this->traverseFlexFormXMLData_recurse($sheetData['ROOT']['el'], $editData['data'][$sheetKey]['lDEF'] ?? [], $PA, 'data/' . $sheetKey . '/lDEF');
             } else {
                 return 'Data Structure ERROR: No ROOT element found for sheet "' . $sheetKey . '".';
             }
@@ -826,7 +830,7 @@ class FlexFormTools
             foreach ($dataStruct as $key => $value) {
                 if (isset($value['type']) && $value['type'] === 'array') {
                     // Array (Section) traversal
-                    if ($value['section']) {
+                    if ($value['section'] ?? false) {
                         if (isset($editData[$key]['el']) && is_array($editData[$key]['el'])) {
                             if ($this->reNumberIndexesOfSectionData) {
                                 $temp = [];
@@ -865,7 +869,7 @@ class FlexFormTools
                                 $editData[$key][$vKey],
                                 $PA,
                                 $path . '/' . $key . '/' . $vKey,
-                                $this
+                                $this,
                             ]);
                         }
                     }
@@ -883,7 +887,7 @@ class FlexFormTools
      */
     protected function executeCallBackMethod($methodName, array $parameterArray)
     {
-        return call_user_func_array([$this->callBackObj, $methodName], $parameterArray);
+        return $this->callBackObj->$methodName(...$parameterArray);
     }
 
     /***********************************
@@ -924,7 +928,7 @@ class FlexFormTools
     public function cleanFlexFormXML_callBackFunction($dsArr, $data, $PA, $path, $pObj)
     {
         // Just setting value in our own result array, basically replicating the structure:
-        $pObj->setArrayValueByPath($path, $this->cleanFlexFormXML, $data);
+        $this->cleanFlexFormXML = ArrayUtility::setValueByPath($this->cleanFlexFormXML, $path, $data);
     }
 
     /***********************************
@@ -938,9 +942,14 @@ class FlexFormTools
      * @param string $pathArray The path pointing to the value field, eg. test/2/title to access $array['test'][2]['title']
      * @param array $array Array to get value from. Passed by reference so the value returned can be used to change the value in the array!
      * @return mixed Value returned
+     * @deprecated since v11, will be removed with v12
      */
     public function &getArrayValueByPath($pathArray, &$array)
     {
+        trigger_error(
+            'Method ' . __METHOD__ . ' of class ' . __CLASS__ . ' is deprecated since v11 and will be removed in v12. Use ArrayUtility::getValueByPath() instead.',
+            E_USER_DEPRECATED
+        );
         if (!is_array($pathArray)) {
             $pathArray = explode('/', $pathArray);
         }
@@ -963,9 +972,14 @@ class FlexFormTools
      * @param array $array Array to set value in. Passed by reference so the value returned can be used to change the value in the array!
      * @param mixed $value Value to set
      * @return mixed Value returned
+     * @deprecated since v11, will be removed with v12
      */
     public function setArrayValueByPath($pathArray, &$array, $value)
     {
+        trigger_error(
+            'Method ' . __METHOD__ . ' of class ' . __CLASS__ . ' is deprecated since v11 and will be removed in v12. Use ArrayUtility::setValueByPath() instead.',
+            E_USER_DEPRECATED
+        );
         if (isset($value)) {
             if (!is_array($pathArray)) {
                 $pathArray = explode('/', $pathArray);
@@ -1001,5 +1015,91 @@ class FlexFormTools
             $output = '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>' . LF . $output;
         }
         return $output;
+    }
+
+    /**
+     * Prepare type=category fields if given.
+     *
+     * NOTE: manyToMany relationships are not supported!
+     *
+     * @param array $dataStructurSheets
+     * @return array The processed $dataStructureSheets
+     */
+    protected function prepareCategoryFields(array $dataStructurSheets): array
+    {
+        if ($dataStructurSheets === []) {
+            // Early return in case the no sheets are given
+            return $dataStructurSheets;
+        }
+
+        foreach ($dataStructurSheets as &$structure) {
+            if (!is_array($structure['el'] ?? false) || $structure['el'] === []) {
+                // Skip if no elements (fields) are defined
+                continue;
+            }
+            foreach ($structure['el'] as $fieldName => &$fieldConfig) {
+                if (($fieldConfig['TCEforms']['config']['type'] ?? '') !== 'category') {
+                    // Skip if type is not "category"
+                    continue;
+                }
+
+                // Add a default label if none is defined
+                if (!isset($fieldConfig['TCEforms']['label'])) {
+                    $fieldConfig['TCEforms']['label'] = 'LLL:EXT:core/Resources/Private/Language/locallang_tca.xlf:sys_category.categories';
+                }
+
+                // Initialize default column configuration and merge it with already defined
+                $fieldConfig['TCEforms']['config']['size'] ??= 20;
+
+                // Force foreign_table_* fields for type category
+                $fieldConfig['TCEforms']['config']['foreign_table'] = 'sys_category';
+                $fieldConfig['TCEforms']['config']['foreign_table_where'] = ' AND {#sys_category}.{#sys_language_uid} IN (-1, 0)';
+
+                if (empty($fieldConfig['TCEforms']['config']['relationship'])) {
+                    // Fall back to "oneToMany" when no relationship is given
+                    $fieldConfig['TCEforms']['config']['relationship'] = 'oneToMany';
+                }
+
+                if (!in_array($fieldConfig['TCEforms']['config']['relationship'], ['oneToOne', 'oneToMany'], true)) {
+                    throw new \UnexpectedValueException(
+                        '"relationship" must be one of "oneToOne" or "oneToMany", "manyToMany" is not supported as "relationship"' .
+                        ' for field ' . $fieldName . ' of type "category" in flexform.',
+                        1627640208
+                    );
+                }
+
+                // Set the maxitems value (necessary for DataHandling and FormEngine)
+                if ($fieldConfig['TCEforms']['config']['relationship'] === 'oneToOne') {
+                    // In case relationship is set to "oneToOne", maxitems must be 1.
+                    if ((int)($fieldConfig['TCEforms']['config']['maxitems'] ?? 0) > 1) {
+                        throw new \UnexpectedValueException(
+                            $fieldName . ' is defined as type category with an "oneToOne" relationship. ' .
+                            'Therefore maxitems must be 1. Otherwise, use oneToMany as relationship instead.',
+                            1627640209
+                        );
+                    }
+                    $fieldConfig['TCEforms']['config']['maxitems'] = 1;
+                } else {
+                    // In case maxitems is not set or set to 0, set the default value "99999"
+                    if (!($fieldConfig['TCEforms']['config']['maxitems'] ?? false)) {
+                        $fieldConfig['TCEforms']['config']['maxitems'] = 99999;
+                    } elseif ((int)($fieldConfig['TCEforms']['config']['maxitems'] ?? 0) === 1) {
+                        throw new \UnexpectedValueException(
+                            'Can not use maxitems=1 for field ' . $fieldName . ' with "relationship" set to "oneToMany". Use "oneToOne" instead.',
+                            1627640210
+                        );
+                    }
+                }
+
+                // Add the default value if not set
+                if (!isset($fieldConfig['TCEforms']['config']['default'])
+                    && $fieldConfig['TCEforms']['config']['relationship'] !== 'oneToMany'
+                ) {
+                    $fieldConfig['TCEforms']['config']['default'] = 0;
+                }
+            }
+        }
+
+        return $dataStructurSheets;
     }
 }

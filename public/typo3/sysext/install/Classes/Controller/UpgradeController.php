@@ -25,6 +25,7 @@ use Psr\Http\Message\ServerRequestInterface;
 use Symfony\Component\Finder\Finder;
 use Symfony\Component\Finder\SplFileInfo;
 use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Schema\Exception\StatementException;
 use TYPO3\CMS\Core\FormProtection\FormProtectionFactory;
@@ -41,6 +42,7 @@ use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\CMS\Install\CoreVersion\CoreRelease;
+use TYPO3\CMS\Install\ExtensionScanner\CodeScannerInterface;
 use TYPO3\CMS\Install\ExtensionScanner\Php\CodeStatistics;
 use TYPO3\CMS\Install\ExtensionScanner\Php\GeneratorClassesResolver;
 use TYPO3\CMS\Install\ExtensionScanner\Php\Matcher\ArrayDimensionMatcher;
@@ -190,7 +192,7 @@ class UpgradeController extends AbstractController
         ],
         [
             'class' => PropertyExistsStaticMatcher::class,
-            'configurationFile' => 'EXT:install/Configuration/ExtensionScanner/Php/PropertyExistsStaticMatcher.php'
+            'configurationFile' => 'EXT:install/Configuration/ExtensionScanner/Php/PropertyExistsStaticMatcher.php',
         ],
         [
             'class' => PropertyProtectedMatcher::class,
@@ -211,7 +213,17 @@ class UpgradeController extends AbstractController
     public function cardsAction(ServerRequestInterface $request): ResponseInterface
     {
         $view = $this->initializeStandaloneView($request, 'Upgrade/Cards.html');
-        $view->assign('extensionFoldersInTypo3conf', (new Finder())->directories()->in(Environment::getExtensionsPath())->depth(0)->count());
+        $hasExtensions = false;
+        foreach ($this->packageManager->getAvailablePackages() as $package) {
+            if (!$package->getPackageMetaData()->isExtensionType() || $package->getPackageMetaData()->isFrameworkType()) {
+                continue;
+            }
+
+            $hasExtensions = true;
+            break;
+        }
+
+        $view->assign('hasExtensions', $hasExtensions);
         return new JsonResponse([
             'success' => true,
             'html' => $view->render(),
@@ -538,7 +550,7 @@ class UpgradeController extends AbstractController
             } catch (\Throwable $e) {
                 $brokenExtensions[] = [
                     'name' => $package->getPackageKey(),
-                    'isProtected' => $package->isProtected()
+                    'isProtected' => $package->isProtected(),
                 ];
             }
         }
@@ -573,7 +585,7 @@ class UpgradeController extends AbstractController
             } catch (\Throwable $e) {
                 $brokenExtensions[] = [
                     'name' => $package->getPackageKey(),
-                    'isProtected' => $package->isProtected()
+                    'isProtected' => $package->isProtected(),
                 ];
             }
         }
@@ -635,11 +647,19 @@ class UpgradeController extends AbstractController
      */
     public function extensionScannerGetDataAction(ServerRequestInterface $request): ResponseInterface
     {
-        $extensionsInTypo3conf = (new Finder())->directories()->in(Environment::getExtensionsPath())->depth(0)->sortByName();
         $view = $this->initializeStandaloneView($request, 'Upgrade/ExtensionScanner.html');
+        $extensions = [];
+        foreach ($this->packageManager->getAvailablePackages() as $package) {
+            if (!$package->getPackageMetaData()->isExtensionType() || $package->getPackageMetaData()->isFrameworkType()) {
+                continue;
+            }
+
+            $extensions[] = $package->getPackageKey();
+        }
+        sort($extensions);
         $formProtection = FormProtectionFactory::get(InstallToolFormProtection::class);
         $view->assignMultiple([
-            'extensionScannerExtensionList' => $extensionsInTypo3conf,
+            'extensionScannerExtensionList' => $extensions,
             'extensionScannerFilesToken' => $formProtection->generateToken('installTool', 'extensionScannerFiles'),
             'extensionScannerScanFileToken' => $formProtection->generateToken('installTool', 'extensionScannerScanFile'),
             'extensionScannerMarkFullyScannedRestFilesToken' => $formProtection->generateToken('installTool', 'extensionScannerMarkFullyScannedRestFiles'),
@@ -666,7 +686,7 @@ class UpgradeController extends AbstractController
     {
         // Get and validate path
         $extension = $request->getParsedBody()['install']['extension'];
-        $extensionBasePath = Environment::getExtensionsPath() . '/' . $extension;
+        $extensionBasePath = $this->packageManager->getPackage($extension)->getPackagePath();
         if (empty($extension) || !GeneralUtility::isAllowedAbsPath($extensionBasePath)) {
             throw new \RuntimeException(
                 'Path to extension ' . $extension . ' not allowed.',
@@ -705,7 +725,7 @@ class UpgradeController extends AbstractController
      */
     public function extensionScannerMarkFullyScannedRestFilesAction(ServerRequestInterface $request): ResponseInterface
     {
-        $foundRestFileHashes = (array)$request->getParsedBody()['install']['hashes'];
+        $foundRestFileHashes = (array)($request->getParsedBody()['install']['hashes'] ?? []);
         // First un-mark files marked as scanned-ok
         $registry = new Registry();
         $registry->removeAllByNamespace('extensionScannerNotAffected');
@@ -755,7 +775,7 @@ class UpgradeController extends AbstractController
     {
         // Get and validate path and file
         $extension = $request->getParsedBody()['install']['extension'];
-        $extensionBasePath = Environment::getExtensionsPath() . '/' . $extension;
+        $extensionBasePath = $this->packageManager->getPackage($extension)->getPackagePath();
         if (empty($extension) || !GeneralUtility::isAllowedAbsPath($extensionBasePath)) {
             throw new \RuntimeException(
                 'Path to extension ' . $extension . ' not allowed.',
@@ -769,7 +789,7 @@ class UpgradeController extends AbstractController
             );
         }
         $file = $request->getParsedBody()['install']['file'];
-        $absoluteFilePath = $extensionBasePath . '/' . $file;
+        $absoluteFilePath = $extensionBasePath . $file;
         if (empty($file) || !GeneralUtility::isAllowedAbsPath($absoluteFilePath)) {
             throw new \RuntimeException(
                 'Path to file ' . $file . ' of extension ' . $extension . ' not allowed.',
@@ -783,7 +803,7 @@ class UpgradeController extends AbstractController
             );
         }
 
-        $parser = (new ParserFactory())->create(ParserFactory::PREFER_PHP7);
+        $parser = (new ParserFactory())->create(ParserFactory::ONLY_PHP7);
         // Parse PHP file to AST and traverse tree calling visitors
         $statements = $parser->parse(file_get_contents($absoluteFilePath));
 
@@ -815,7 +835,7 @@ class UpgradeController extends AbstractController
         // Gather code matches
         $matches = [[]];
         foreach ($matchers as $matcher) {
-            /** @var \TYPO3\CMS\Install\ExtensionScanner\CodeScannerInterface $matcher */
+            /** @var CodeScannerInterface $matcher */
             $matches[] = $matcher->getMatches();
         }
         $matches = array_merge(...$matches);
@@ -1361,11 +1381,11 @@ class UpgradeController extends AbstractController
             ->where(
                 $queryBuilder->expr()->eq(
                     'entry_namespace',
-                    $queryBuilder->createNamedParameter('upgradeAnalysisIgnoredFiles', \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter('upgradeAnalysisIgnoredFiles', Connection::PARAM_STR)
                 )
             )
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
         $hashesMarkedAsRead = [];
         foreach ($filesMarkedAsRead as $file) {
             $hashesMarkedAsRead[] = $file['entry_key'];
@@ -1377,11 +1397,11 @@ class UpgradeController extends AbstractController
             ->where(
                 $queryBuilder->expr()->eq(
                     'entry_namespace',
-                    $queryBuilder->createNamedParameter('extensionScannerNotAffected', \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter('extensionScannerNotAffected', Connection::PARAM_STR)
                 )
             )
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
         $hashesMarkedAsNotAffected = [];
         foreach ($fileMarkedAsNotAffected as $file) {
             $hashesMarkedAsNotAffected[] = $file['entry_key'];

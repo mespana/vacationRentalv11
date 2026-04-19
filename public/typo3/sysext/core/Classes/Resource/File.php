@@ -98,25 +98,9 @@ class File extends AbstractFile
             parent::getProperties(),
             array_diff_key($this->getMetaData()->get(), parent::getProperties()),
             [
-                'metadata_uid' => $this->getMetaData()->get()['uid']
+                'metadata_uid' => $this->getMetaData()->get()['uid'] ?? 0,
             ]
         );
-    }
-
-    /**
-     * Returns the MetaData
-     *
-     * @return array
-     * @internal
-     * @deprecated
-     */
-    public function _getMetaData()
-    {
-        trigger_error(
-            'The method ' . __CLASS__ . '::' . __METHOD__ . ' has been marked as deprecated and will be removed in TYPO3 v11. Use `->getMetaData()->get()` instead.',
-            E_USER_DEPRECATED
-        );
-        return $this->getMetaData()->get();
     }
 
     /******************
@@ -197,7 +181,7 @@ class File extends AbstractFile
             unset($properties['uid']);
         }
         foreach ($properties as $key => $value) {
-            if ($this->properties[$key] !== $value) {
+            if (!isset($this->properties[$key]) || $this->properties[$key] !== $value) {
                 if (!in_array($key, $this->updatedProperties)) {
                     $this->updatedProperties[] = $key;
                 }
@@ -211,7 +195,7 @@ class File extends AbstractFile
             $this->getType();
         }
         if (array_key_exists('storage', $properties) && in_array('storage', $this->updatedProperties)) {
-            $this->storage = GeneralUtility::makeInstance(ResourceFactory::class)->getStorageObject($properties['storage']);
+            $this->storage = GeneralUtility::makeInstance(StorageRepository::class)->findByUid((int)$properties['storage']);
         }
     }
 
@@ -291,9 +275,9 @@ class File extends AbstractFile
             'permissions' => [
                 'read' => $this->checkActionPermission('read'),
                 'write' => $this->checkActionPermission('write'),
-                'delete' => $this->checkActionPermission('delete')
+                'delete' => $this->checkActionPermission('delete'),
             ],
-            'checksum' => $this->calculateChecksum()
+            'checksum' => $this->calculateChecksum(),
         ];
         foreach ($this->properties as $key => $value) {
             $array[$key] = $value;
@@ -328,7 +312,7 @@ class File extends AbstractFile
      * WARNING: Access to the file may be restricted by further means, e.g. some
      * web-based authentication. You have to take care of this yourself.
      *
-     * @param bool  $relativeToCurrentScript   Determines whether the URL returned should be relative to the current script, in case it is relative at all (only for the LocalDriver)
+     * @param bool  $relativeToCurrentScript   Determines whether the URL returned should be relative to the current script, in case it is relative at all (only for the LocalDriver). Deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
      *
      * @return string|null NULL if file is missing or deleted, the generated url otherwise
      */
@@ -337,6 +321,7 @@ class File extends AbstractFile
         if ($this->isMissing() || $this->deleted) {
             return null;
         }
+        // @deprecated $relativeToCurrentScript since v11, will be removed in TYPO3 v12.0
         return $this->getStorage()->getPublicUrl($this, $relativeToCurrentScript);
     }
 

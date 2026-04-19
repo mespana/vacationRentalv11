@@ -15,6 +15,8 @@
 
 namespace TYPO3\CMS\Fluid\ViewHelpers;
 
+use TYPO3\CMS\Core\Http\ApplicationType;
+use TYPO3\CMS\Core\Http\NormalizedParams;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
 use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
@@ -36,6 +38,8 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
  *    <base href="http://yourdomain.tld/" />
  *
  * Depending on your domain.
+ *
+ * @deprecated since v11, will be removed in v12.
  */
 class BaseViewHelper extends AbstractViewHelper
 {
@@ -49,7 +53,7 @@ class BaseViewHelper extends AbstractViewHelper
     protected $escapeOutput = false;
 
     /**
-     * Render the "Base" tag by outputting $request->getBaseUri()
+     * Render the "Base" tag by outputting site URL
      *
      * Note: renders as <base></base>, because IE6 will else refuse to display
      * the page...
@@ -62,6 +66,14 @@ class BaseViewHelper extends AbstractViewHelper
      */
     public static function renderStatic(array $arguments, \Closure $renderChildrenClosure, RenderingContextInterface $renderingContext)
     {
-        return '<base href="' . htmlspecialchars($renderingContext->getControllerContext()->getRequest()->getBaseUri()) . '" />';
+        trigger_error(__CLASS__ . ' will be removed in TYPO3 v12.', E_USER_DEPRECATED);
+        $request = $renderingContext->getRequest();
+        /** @var NormalizedParams $normalizedParams */
+        $normalizedParams = $request->getAttribute('normalizedParams');
+        $baseUri = $normalizedParams->getSiteUrl();
+        if (ApplicationType::fromRequest($request)->isBackend()) {
+            $baseUri .= TYPO3_mainDir;
+        }
+        return '<base href="' . htmlspecialchars($baseUri) . '" />';
     }
 }

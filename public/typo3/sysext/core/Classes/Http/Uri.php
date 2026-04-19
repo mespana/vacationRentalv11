@@ -32,14 +32,14 @@ class Uri implements UriInterface
      *
      * @var string
      */
-    const SUBDELIMITER_CHARLIST = '!\$&\'\(\)\*\+,;=';
+    public const SUBDELIMITER_CHARLIST = '!\$&\'\(\)\*\+,;=';
 
     /**
      * Unreserved characters used in paths, query strings, and fragments.
      *
      * @var string
      */
-    const UNRESERVED_CHARLIST = 'a-zA-Z0-9_\-\.~';
+    public const UNRESERVED_CHARLIST = 'a-zA-Z0-9_\-\.~';
 
     /**
      * The default scheme for the URI
@@ -52,7 +52,7 @@ class Uri implements UriInterface
      */
     protected $supportedSchemes = [
         'http'  => 80,
-        'https' => 443
+        'https' => 443,
     ];
 
     /**
@@ -482,11 +482,11 @@ class Uri implements UriInterface
             throw new \InvalidArgumentException('Invalid path provided. Must be of type string.', 1436717328);
         }
 
-        if (strpos($path, '?') !== false) {
+        if (str_contains($path, '?')) {
             throw new \InvalidArgumentException('Invalid path provided. Must not contain a query string.', 1436717330);
         }
 
-        if (strpos($path, '#') !== false) {
+        if (str_contains($path, '#')) {
             throw new \InvalidArgumentException('Invalid path provided; must not contain a URI fragment', 1436717332);
         }
 
@@ -518,7 +518,7 @@ class Uri implements UriInterface
             throw new \InvalidArgumentException('Query string must be a string.', 1436717334);
         }
 
-        if (strpos($query, '#') !== false) {
+        if (str_contains($query, '#')) {
             throw new \InvalidArgumentException('Query string must not include a URI fragment.', 1436717336);
         }
 
@@ -588,9 +588,10 @@ class Uri implements UriInterface
         }
 
         $path = $this->getPath();
-        if (!empty($path)) {
-            $uri .= '/' . ltrim($path, '/');
+        if ($path !== '' && !str_starts_with($path, '/')) {
+            $path = '/' . $path;
         }
+        $uri .= $path;
 
         if ($this->query) {
             $uri .= '?' . $this->query;
@@ -656,7 +657,7 @@ class Uri implements UriInterface
     {
         return preg_replace_callback(
             '/(?:[^' . self::UNRESERVED_CHARLIST . ':@&=\+\$,\/;%]+|%(?![A-Fa-f0-9]{2}))/',
-            function ($matches) {
+            static function ($matches) {
                 return rawurlencode($matches[0]);
             },
             $path
@@ -734,7 +735,7 @@ class Uri implements UriInterface
     {
         return preg_replace_callback(
             '/(?:[^' . self::UNRESERVED_CHARLIST . self::SUBDELIMITER_CHARLIST . '%:@\/\?]+|%(?![A-Fa-f0-9]{2}))/',
-            function ($matches) {
+            static function ($matches) {
                 return rawurlencode($matches[0]);
             },
             $value

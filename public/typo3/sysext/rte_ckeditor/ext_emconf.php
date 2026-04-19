@@ -5,17 +5,16 @@ $EM_CONF[$_EXTKEY] = [
     'description' => 'Integration of CKEditor as Rich Text Editor.',
     'category' => 'be',
     'state' => 'stable',
-    'clearCacheOnLoad' => 0,
     'author' => 'TYPO3 Core Team',
     'author_email' => 'typo3cms@typo3.org',
-    'version' => '10.4.23',
+    'version' => '11.5.41',
     'constraints' => [
         'depends' => [
-            'typo3' => '10.4.23',
+            'typo3' => '11.5.41',
         ],
         'conflicts' => [],
         'suggests' => [
-            'setup' => '10.4.23',
+            'setup' => '11.5.41',
         ],
     ],
 ];

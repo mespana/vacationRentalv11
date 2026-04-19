@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Parser;
 
 /**
  * The parser configuration. Contains all configuration needed to configure
@@ -20,14 +21,14 @@ class Configuration
     /**
      * Generic interceptors registered with the configuration.
      *
-     * @var \SplObjectStorage[]
+     * @var InterceptorInterface[]
      */
     protected $interceptors = [];
 
     /**
      * Escaping interceptors registered with the configuration.
      *
-     * @var \SplObjectStorage[]
+     * @var InterceptorInterface[]
      */
     protected $escapingInterceptors = [];
 
@@ -44,14 +45,13 @@ class Configuration
      */
     public function setViewHelperArgumentEscapingEnabled($viewHelperArgumentEscapingEnabled): void
     {
-        $this->viewHelperArgumentEscapingEnabled = (bool) $viewHelperArgumentEscapingEnabled;
+        $this->viewHelperArgumentEscapingEnabled = (bool)$viewHelperArgumentEscapingEnabled;
     }
 
     /**
      * Adds an interceptor to apply to values coming from object accessors.
      *
      * @param InterceptorInterface $interceptor
-     * @return void
      */
     public function addInterceptor(InterceptorInterface $interceptor)
     {
@@ -62,7 +62,6 @@ class Configuration
      * Adds an escaping interceptor to apply to values coming from object accessors if escaping is enabled
      *
      * @param InterceptorInterface $interceptor
-     * @return void
      */
     public function addEscapingInterceptor(InterceptorInterface $interceptor)
     {
@@ -73,18 +72,17 @@ class Configuration
      * Adds an interceptor to apply to values coming from object accessors.
      *
      * @param InterceptorInterface $interceptor
-     * @param \SplObjectStorage[] $interceptorArray
-     * @return void
+     * @param array $interceptorArray
      */
     protected function addInterceptorToArray(InterceptorInterface $interceptor, array &$interceptorArray)
     {
         foreach ($interceptor->getInterceptionPoints() as $interceptionPoint) {
             if (!isset($interceptorArray[$interceptionPoint])) {
-                $interceptorArray[$interceptionPoint] = new \SplObjectStorage();
+                $interceptorArray[$interceptionPoint] = [];
             }
-            $interceptors = $interceptorArray[$interceptionPoint];
-            if (!$interceptors->contains($interceptor)) {
-                $interceptors->attach($interceptor);
+            $interceptors = &$interceptorArray[$interceptionPoint];
+            if (!in_array($interceptor, $interceptors, true)) {
+                $interceptors[] = $interceptor;
             }
         }
     }
@@ -92,22 +90,22 @@ class Configuration
     /**
      * Returns all interceptors for a given Interception Point.
      *
-     * @param integer $interceptionPoint one of the InterceptorInterface::INTERCEPT_* constants,
+     * @param int $interceptionPoint one of the InterceptorInterface::INTERCEPT_* constants,
      * @return InterceptorInterface[]
      */
-    public function getInterceptors($interceptionPoint)
+    public function getInterceptors($interceptionPoint): array
     {
-        return isset($this->interceptors[$interceptionPoint]) ? $this->interceptors[$interceptionPoint] : new \SplObjectStorage();
+        return $this->interceptors[$interceptionPoint] ?? [];
     }
 
     /**
      * Returns all escaping interceptors for a given Interception Point.
      *
-     * @param integer $interceptionPoint one of the InterceptorInterface::INTERCEPT_* constants,
+     * @param int $interceptionPoint one of the InterceptorInterface::INTERCEPT_* constants,
      * @return InterceptorInterface[]
      */
-    public function getEscapingInterceptors($interceptionPoint)
+    public function getEscapingInterceptors($interceptionPoint): array
     {
-        return isset($this->escapingInterceptors[$interceptionPoint]) ? $this->escapingInterceptors[$interceptionPoint] : new \SplObjectStorage();
+        return $this->escapingInterceptors[$interceptionPoint] ?? [];
     }
 }

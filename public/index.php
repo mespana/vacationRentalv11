@@ -13,13 +13,8 @@
  * The TYPO3 project - inspiring people to share!
  */
 
-// Exit early if php requirement is not satisfied.
-if (PHP_VERSION_ID < 70200 || PHP_VERSION_ID >= 80000) {
-    die('This version of TYPO3 CMS requires PHP >= 7.2 and < 8.0');
-}
-
 // Set up the application for the frontend
-call_user_func(function () {
+call_user_func(static function () {
     $classLoader = require dirname(__DIR__).'/vendor/autoload.php';
     \TYPO3\CMS\Core\Core\SystemEnvironmentBuilder::run(0, \TYPO3\CMS\Core\Core\SystemEnvironmentBuilder::REQUESTTYPE_FE);
     \TYPO3\CMS\Core\Core\Bootstrap::init($classLoader)->get(\TYPO3\CMS\Frontend\Http\Application::class)->run();

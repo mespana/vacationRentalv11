@@ -17,10 +17,13 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Database\Schema;
 
-use Doctrine\DBAL\DBALException;
+use Doctrine\DBAL\Exception as DBALException;
+use Doctrine\DBAL\Platforms\SqlitePlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\DBAL\Schema\SchemaDiff;
 use Doctrine\DBAL\Schema\Table;
+use Doctrine\DBAL\Types\IntegerType;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Schema\Exception\StatementException;
 use TYPO3\CMS\Core\Database\Schema\Parser\Parser;
@@ -46,7 +49,7 @@ class SchemaMigrator
      * @param string[] $statements The CREATE TABLE statements
      * @param bool $remove TRUE for RENAME/DROP table and column suggestions, FALSE for ADD/CHANGE suggestions
      * @return array[] SQL statements to migrate the database to the expected schema, indexed by performed operation
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      * @throws \Doctrine\DBAL\Schema\SchemaException
      * @throws \InvalidArgumentException
      * @throws \RuntimeException
@@ -61,6 +64,7 @@ class SchemaMigrator
         $updateSuggestions = [];
 
         foreach ($connectionPool->getConnectionNames() as $connectionName) {
+            $this->adoptDoctrineAutoincrementDetectionForSqlite($tables, $connectionPool->getConnectionByName($connectionName));
             $connectionMigrator = ConnectionMigrator::create(
                 $connectionName,
                 $tables
@@ -79,7 +83,7 @@ class SchemaMigrator
      *
      * @param array $statements
      * @return SchemaDiff[]
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      * @throws \Doctrine\DBAL\Schema\SchemaException
      * @throws \InvalidArgumentException
      * @throws \RuntimeException
@@ -111,7 +115,7 @@ class SchemaMigrator
      * @param string[] $statements The CREATE TABLE statements
      * @param string[] $selectedStatements The hashes of the update suggestions to execute
      * @return array
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      * @throws \Doctrine\DBAL\Schema\SchemaException
      * @throws \InvalidArgumentException
      * @throws \TYPO3\CMS\Core\Database\Schema\Exception\UnexpectedSignalReturnValueTypeException
@@ -122,7 +126,7 @@ class SchemaMigrator
     {
         $result = [];
         $connectionPool = GeneralUtility::makeInstance(ConnectionPool::class);
-        $updateSuggestionsPerConnection = array_merge_recursive(
+        $updateSuggestionsPerConnection = array_replace_recursive(
             $this->getUpdateSuggestions($statements),
             $this->getUpdateSuggestions($statements, true)
         );
@@ -156,7 +160,7 @@ class SchemaMigrator
      * @param string[] $statements The CREATE TABLE statements
      * @param bool $createOnly Only perform changes that add fields or create tables
      * @return array[] Error messages for statements that occurred during the installation procedure.
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      * @throws \Doctrine\DBAL\Schema\SchemaException
      * @throws \InvalidArgumentException
      * @throws \RuntimeException
@@ -217,7 +221,7 @@ class SchemaMigrator
 
             foreach ((array)$perTableStatements as $statement) {
                 try {
-                    $connection->executeUpdate($statement);
+                    $connection->executeStatement($statement);
                     $result[$statement] = '';
                 } catch (DBALException $e) {
                     $result[$statement] = $e->getPrevious()->getMessage();
@@ -267,11 +271,6 @@ class SchemaMigrator
         $tables = $defaultTcaSchema->enrich($tables);
         // Ensure the default TCA fields are ordered
         foreach ($tables as $k => $table) {
-            // @deprecated since v10 and will be removed in TYPO3 v11. "pages_language_overlay" is not to be added anymore in TYPO3 v10.
-            if ($table->getName() === 'pages_language_overlay') {
-                unset($tables[$k]);
-                continue;
-            }
             $prioritizedColumnNames = $defaultTcaSchema->getPrioritizedFieldNames($table->getName());
             // no TCA table
             if (empty($prioritizedColumnNames)) {
@@ -300,5 +299,37 @@ class SchemaMigrator
         }
 
         return $tables;
+    }
+
+    /**
+     * doctrine/dbal detects both sqlite autoincrement variants (row_id alias and autoincrement) through assumptions
+     * which have been made. TYPO3 reads the ext_tables.sql files as MySQL/MariaDB variant, thus not setting the
+     * autoincrement value to true for the row_id alias variant, which leads to an endless missmatch during database
+     * comparison. This method adopts the doctrine/dbal assumption and apply it to the meta schema to mitigate
+     * endless database compare detections in these cases.
+     *
+     * @see https://github.com/doctrine/dbal/commit/33555d36e7e7d07a5880e01
+     *
+     * @param Table[] $tables
+     */
+    protected function adoptDoctrineAutoincrementDetectionForSqlite(array $tables, Connection $connection): void
+    {
+        if (!($connection->getDatabasePlatform() instanceof SqlitePlatform)) {
+            return;
+        }
+        array_walk($tables, static function (Table $table): void {
+            $primaryColumns = $table->hasPrimaryKey() ? $table->getPrimaryKey()->getColumns() : [];
+            $primaryKeyColumnCount = count($primaryColumns);
+            $firstPrimaryKeyColumnName = $primaryColumns[0] ?? '';
+            $singlePrimaryKeyColumn = $table->hasColumn($firstPrimaryKeyColumnName)
+                ? $table->getColumn($firstPrimaryKeyColumnName)
+                : null;
+            if ($primaryKeyColumnCount === 1
+                && $singlePrimaryKeyColumn !== null
+                && $singlePrimaryKeyColumn->getType() instanceof IntegerType
+            ) {
+                $singlePrimaryKeyColumn->setAutoincrement(true);
+            }
+        });
     }
 }

@@ -41,12 +41,12 @@ class ConfigurationManager
     /**
      * @var string Path to default TYPO3_CONF_VARS file, relative to the public web folder
      */
-    protected $defaultConfigurationFile = 'core/Configuration/DefaultConfiguration.php';
+    protected $defaultConfigurationFile = __DIR__ . '/../../Configuration/DefaultConfiguration.php';
 
     /**
      * @var string Path to description file for TYPO3_CONF_VARS, relative to the public web folder
      */
-    protected $defaultConfigurationDescriptionFile = 'core/Configuration/DefaultConfigurationDescription.yaml';
+    protected $defaultConfigurationDescriptionFile = 'EXT:core/Configuration/DefaultConfigurationDescription.yaml';
 
     /**
      * @var string Path to local overload TYPO3_CONF_VARS file, relative to the public web folder
@@ -61,7 +61,7 @@ class ConfigurationManager
     /**
      * @var string Path to factory configuration file used during installation as LocalConfiguration boilerplate
      */
-    protected $factoryConfigurationFile = 'core/Configuration/FactoryConfiguration.php';
+    protected $factoryConfigurationFile = __DIR__ . '/../../Configuration/FactoryConfiguration.php';
 
     /**
      * @var string Path to possible additional factory configuration file delivered by packages
@@ -78,6 +78,7 @@ class ConfigurationManager
         'EXTCONF',
         'DB',
         'SYS/caching/cacheConfigurations',
+        'SYS/encryptionKey',
         'SYS/session',
         'EXTENSIONS',
     ];
@@ -101,7 +102,7 @@ class ConfigurationManager
      */
     public function getDefaultConfigurationFileLocation()
     {
-        return Environment::getFrameworkBasePath() . '/' . $this->defaultConfigurationFile;
+        return $this->defaultConfigurationFile;
     }
 
     /**
@@ -113,7 +114,7 @@ class ConfigurationManager
      */
     public function getDefaultConfigurationDescriptionFileLocation()
     {
-        return Environment::getFrameworkBasePath() . '/' . $this->defaultConfigurationDescriptionFile;
+        return $this->defaultConfigurationDescriptionFile;
     }
 
     /**
@@ -169,7 +170,7 @@ class ConfigurationManager
      */
     protected function getFactoryConfigurationFileLocation()
     {
-        return Environment::getFrameworkBasePath() . '/' . $this->factoryConfigurationFile;
+        return $this->factoryConfigurationFile;
     }
 
     /**
@@ -232,6 +233,9 @@ class ConfigurationManager
 
     /**
      * Update a given path in local configuration to a new value.
+     * Warning: TO BE USED ONLY to update a single feature.
+     * NOT TO BE USED within iterations to update multiple features.
+     * To update multiple features use setLocalConfigurationValuesByPathValuePairs().
      *
      * @param string $path Path to update
      * @param mixed $value Value to set
@@ -291,6 +295,9 @@ class ConfigurationManager
     /**
      * Enables a certain feature and writes the option to LocalConfiguration.php
      * Short-hand method
+     * Warning: TO BE USED ONLY to enable a single feature.
+     * NOT TO BE USED within iterations to enable multiple features.
+     * To update multiple features use setLocalConfigurationValuesByPathValuePairs().
      *
      * @param string $featureName something like "InlineSvgImages"
      * @return bool true on successful writing the setting
@@ -303,6 +310,9 @@ class ConfigurationManager
     /**
      * Disables a feature and writes the option to LocalConfiguration.php
      * Short-hand method
+     * Warning: TO BE USED ONLY to disable a single feature.
+     * NOT TO BE USED within iterations to disable multiple features.
+     * To update multiple features use setLocalConfigurationValuesByPathValuePairs().
      *
      * @param string $featureName something like "InlineSvgImages"
      * @return bool true on successful writing the setting
@@ -441,7 +451,7 @@ class ConfigurationManager
     {
         // Early return for white listed paths
         foreach ($this->whiteListedLocalConfigurationPaths as $whiteListedPath) {
-            if (GeneralUtility::isFirstPartOfStr($path, $whiteListedPath)) {
+            if (str_starts_with($path, $whiteListedPath)) {
                 return true;
             }
         }

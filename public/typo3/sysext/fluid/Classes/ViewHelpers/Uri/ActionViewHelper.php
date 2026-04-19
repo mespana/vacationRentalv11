@@ -44,15 +44,14 @@ class ActionViewHelper extends AbstractViewHelper
     public function initializeArguments()
     {
         $this->registerArgument('action', 'string', 'Target action');
-        $this->registerArgument('arguments', 'array', 'Arguments', false, []);
+        $this->registerArgument('arguments', 'array', 'Arguments (do not use reserved keywords "action", "controller" or "format" if not referring to these internal variables specifically)', false, []);
         $this->registerArgument('controller', 'string', 'Target controller. If NULL current controllerName is used');
-        $this->registerArgument('extensionName', 'string', 'Target Extension Name (without "tx_" prefix and no underscores). If NULL the current extension name is used');
+        $this->registerArgument('extensionName', 'string', 'Target Extension Name (without `tx_` prefix and no underscores). If NULL the current extension name is used');
         $this->registerArgument('pluginName', 'string', 'Target plugin. If empty, the current plugin name is used');
         $this->registerArgument('pageUid', 'int', 'Target page. See TypoLink destination');
         $this->registerArgument('pageType', 'int', 'Type of the target page. See typolink.parameter', false, 0);
         $this->registerArgument('noCache', 'bool', 'Set this to disable caching for the target page. You should not need this.', false, null);
-        // @deprecated
-        $this->registerArgument('noCacheHash', 'bool', 'Deprecated: Set this to suppress the cHash query parameter created by TypoLink. You should not need this.', false, null);
+        $this->registerArgument('language', 'string', 'link to a specific language - defaults to the current language, use a language ID or "current" to enforce a specific language', false);
         $this->registerArgument('section', 'string', 'The anchor to be added to the URI', false, '');
         $this->registerArgument('format', 'string', 'The requested format, e.g. ".html', false, '');
         $this->registerArgument('linkAccessRestrictedPages', 'bool', 'If set, links pointing to access restricted pages will still link to the page even though the page cannot be accessed.', false, false);
@@ -60,7 +59,7 @@ class ActionViewHelper extends AbstractViewHelper
         $this->registerArgument('absolute', 'bool', 'If set, an absolute URI is rendered', false, false);
         $this->registerArgument('addQueryString', 'bool', 'If set, the current query parameters will be kept in the URI', false, false);
         $this->registerArgument('argumentsToBeExcludedFromQueryString', 'array', 'arguments to be removed from the URI. Only active if $addQueryString = TRUE', false, []);
-        $this->registerArgument('addQueryStringMethod', 'string', 'Set which parameters will be kept. Only active if $addQueryString = TRUE');
+        $this->registerArgument('addQueryStringMethod', 'string', 'This argument is not evaluated anymore and will be removed in TYPO3 v12.');
     }
 
     /**
@@ -71,31 +70,31 @@ class ActionViewHelper extends AbstractViewHelper
      */
     public static function renderStatic(array $arguments, \Closure $renderChildrenClosure, RenderingContextInterface $renderingContext)
     {
-        /** @var int $pageUid */
-        $pageUid = $arguments['pageUid'] ?? 0;
-        /** @var int $pageType */
-        $pageType = $arguments['pageType'] ?? 0;
-        /** @var bool $noCache */
-        $noCache = $arguments['noCache'] ?? false;
-        if (isset($arguments['noCacheHash'])) {
-            trigger_error('Using the argument "noCacheHash" in <f:uri.action> ViewHelper has no effect anymore. Remove the argument in your fluid template, as it will result in a fatal error.', E_USER_DEPRECATED);
+        if (isset($arguments['addQueryStringMethod'])) {
+            trigger_error('Using the argument "addQueryStringMethod" in <f:uri.action> ViewHelper has no effect anymore and will be removed in TYPO3 v12. Remove the argument in your fluid template, as it will result in a fatal error.', E_USER_DEPRECATED);
         }
+        /** @var int $pageUid */
+        $pageUid = (int)($arguments['pageUid'] ?? 0);
+        /** @var int $pageType */
+        $pageType = (int)($arguments['pageType'] ?? 0);
+        /** @var bool $noCache */
+        $noCache = (bool)($arguments['noCache'] ?? false);
+        /** @var string|null $language */
+        $language = $arguments['language'] ?? null;
         /** @var string|null $section */
         $section = $arguments['section'] ?? null;
         /** @var string|null $format */
         $format = $arguments['format'] ?? null;
         /** @var bool $linkAccessRestrictedPages */
-        $linkAccessRestrictedPages = $arguments['linkAccessRestrictedPages'] ?? false;
+        $linkAccessRestrictedPages = (bool)($arguments['linkAccessRestrictedPages'] ?? false);
         /** @var array|null $additionalParams */
         $additionalParams = $arguments['additionalParams'] ?? null;
         /** @var bool $absolute */
-        $absolute = $arguments['absolute'] ?? false;
+        $absolute = (bool)($arguments['absolute'] ?? false);
         /** @var bool $addQueryString */
         $addQueryString = $arguments['addQueryString'] ?? false;
         /** @var array|null $argumentsToBeExcludedFromQueryString */
         $argumentsToBeExcludedFromQueryString = $arguments['argumentsToBeExcludedFromQueryString'] ?? null;
-        /** @var string $addQueryStringMethod */
-        $addQueryStringMethod = $arguments['addQueryStringMethod'] ?? '';
         /** @var string|null $action */
         $action = $arguments['action'] ?? null;
         /** @var string|null $controller */
@@ -108,7 +107,7 @@ class ActionViewHelper extends AbstractViewHelper
         $arguments = $arguments['arguments'] ?? [];
 
         /** @var UriBuilder $uriBuilder */
-        $uriBuilder = $renderingContext->getControllerContext()->getUriBuilder();
+        $uriBuilder = $renderingContext->getUriBuilder();
         $uriBuilder->reset();
 
         if ($pageUid > 0) {
@@ -147,13 +146,11 @@ class ActionViewHelper extends AbstractViewHelper
             $uriBuilder->setArgumentsToBeExcludedFromQueryString($argumentsToBeExcludedFromQueryString);
         }
 
-        if ($addQueryStringMethod !== '') {
-            $uriBuilder->setAddQueryStringMethod($addQueryStringMethod);
+        if ($linkAccessRestrictedPages === true) {
+            $uriBuilder->setLinkAccessRestrictedPages(true);
         }
 
-        if ($linkAccessRestrictedPages === true) {
-            $uriBuilder->setLinkAccessRestrictedPages($linkAccessRestrictedPages);
-        }
+        $uriBuilder->setLanguage($language);
 
         return $uriBuilder->uriFor($action, $arguments, $controller, $extensionName, $pluginName);
     }

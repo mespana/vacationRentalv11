@@ -70,13 +70,17 @@ class CommonBuilder implements BuilderInterface
     {
         $behavior = $this->createBehavior();
         $visitor = new CommonVisitor($behavior);
-        return new Sanitizer($visitor);
+        return new Sanitizer($behavior, $visitor);
     }
 
     protected function createBehavior(): Behavior
     {
         return (new Behavior())
-            ->withFlags(Behavior::ENCODE_INVALID_TAG + Behavior::REMOVE_UNEXPECTED_CHILDREN)
+            ->withFlags(
+                Behavior::ENCODE_INVALID_TAG
+                | Behavior::REMOVE_UNEXPECTED_CHILDREN
+                | Behavior::ENCODE_INVALID_PROCESSING_INSTRUCTION
+            )
             ->withName('common')
             ->withTags(...array_values($this->createBasicTags()))
             ->withTags(...array_values($this->createMediaTags()))
@@ -150,10 +154,10 @@ class CommonBuilder implements BuilderInterface
             ->addAttrs(...$this->createAttrs('autoplay', 'controls', 'height', 'loop', 'muted', 'playsinline', 'poster', 'preload', 'width'));
         $tags['img'] = (new Behavior\Tag('img', Behavior\Tag::PURGE_WITHOUT_ATTRS))
             ->addAttrs($this->srcAttr, ...$this->globalAttrs)
-            ->addAttrs(...$this->createAttrs('align', 'alt', 'border', 'decoding', 'height', 'sizes', 'srcset', 'width', 'loading', 'name'));
+            ->addAttrs(...$this->createAttrs('align', 'alt', 'border', 'decoding', 'fetchpriority', 'height', 'loading', 'name', 'sizes', 'srcset', 'width'));
         $tags['track'] = (new Behavior\Tag('track', Behavior\Tag::PURGE_WITHOUT_ATTRS))
             ->addAttrs($this->srcAttr, ...$this->globalAttrs)
-            ->addAttrs(...$this->createAttrs('default', 'kind', 'label', 'srcLang'));
+            ->addAttrs(...$this->createAttrs('default', 'kind', 'label', 'srclang'));
         // https://developer.mozilla.org/en-US/docs/Web/HTML/Element#embedded_content
         $tags['picture'] = (new Behavior\Tag('picture', Behavior\Tag::ALLOW_CHILDREN))->addAttrs(...$this->globalAttrs);
         // https://developer.mozilla.org/en-US/docs/Web/HTML/Element/source
@@ -246,11 +250,11 @@ class CommonBuilder implements BuilderInterface
                 ->allowSchemes('http', 'https', 'mailto', 'tel')
                 // https://www.iana.org/assignments/uri-schemes/uri-schemes.xhtml
                 // + addressing files
-                ->allowSchemes('file', 'ftp', 'git', 'nfs', 's3', 'sftp', 'svn')
+                ->allowSchemes('afp', 'file', 'ftp', 'git', 'nfs', 's3', 'sftp', 'smb', 'svn')
                 // + addressing resources
-                ->allowSchemes('geo', 'maps', 'news', 'snews', 'spotify', 'webcal')
+                ->allowSchemes('geo', 'maps', 'news', 'snews', 'spotify', 'vnc', 'webcal')
                 // + addressing applications
-                ->allowSchemes('facetime', 'irc', 'ircs', 'jabber', 'skype', 'slack', 'sms')
+                ->allowSchemes('facetime', 'irc', 'ircs', 'jabber', 'skype', 'slack', 'sms', 'xmpp')
                 // emails, see https://datatracker.ietf.org/doc/html/rfc2392
                 ->allowSchemes('mid'),
             'src' => (new UriAttrValueBuilder())

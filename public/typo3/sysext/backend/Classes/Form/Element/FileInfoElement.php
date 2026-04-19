@@ -31,7 +31,6 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class FileInfoElement extends AbstractFormElement
 {
-
     /**
      * Handler for single nodes
      *
@@ -45,7 +44,7 @@ class FileInfoElement extends AbstractFormElement
         if ($this->data['tableName'] === 'sys_file') {
             $fileUid = (int)$this->data['databaseRow']['uid'];
         } elseif ($this->data['tableName'] === 'sys_file_metadata') {
-            $fileUid = (int)$this->data['databaseRow']['file'][0];
+            $fileUid = (int)($this->data['databaseRow']['file'][0] ?? 0);
         }
 
         $fileObject = null;
@@ -59,10 +58,10 @@ class FileInfoElement extends AbstractFormElement
     /**
      * Renders a HTML Block with file information
      *
-     * @param File $file
+     * @param File|null $file
      * @return string
      */
-    protected function renderFileInformationContent(File $file = null): string
+    protected function renderFileInformationContent(?File $file = null): string
     {
         /** @var LanguageService $lang */
         $lang = $GLOBALS['LANG'];
@@ -74,9 +73,9 @@ class FileInfoElement extends AbstractFormElement
                     . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:warning.file_missing'))
                     . '</span>';
             }
-            if ($file->isImage()) {
+            if ($file->isImage() || $file->isMediaFile()) {
                 $processedFile = $file->process(ProcessedFile::CONTEXT_IMAGEPREVIEW, ['width' => 150, 'height' => 150]);
-                $previewImage = $processedFile->getPublicUrl(true);
+                $previewImage = $processedFile->getPublicUrl();
                 if ($previewImage) {
                     $content .= '<img src="' . htmlspecialchars($previewImage) . '" ' .
                         'width="' . $processedFile->getProperty('width') . '" ' .
@@ -88,7 +87,7 @@ class FileInfoElement extends AbstractFormElement
             $content .= ' (' . htmlspecialchars(GeneralUtility::formatSize((int)$file->getSize())) . 'bytes)<br />';
             $content .= BackendUtility::getProcessedValue('sys_file', 'type', (string)$file->getType()) . ' (' . $file->getMimeType() . ')<br />';
             $content .= htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_misc.xlf:fileMetaDataLocation')) . ': ';
-            $content .= htmlspecialchars($file->getStorage()->getName()) . ' - ' . htmlspecialchars($file->getIdentifier()) . '<br />';
+            $content .= '<a href="' . htmlspecialchars($file->getPublicUrl() ?? '') . '" target="_blank" title="' . $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.view') . '">' . htmlspecialchars($file->getStorage()->getName()) . ' - ' . htmlspecialchars($file->getIdentifier()) . '</a><br />';
             $content .= '<br />';
         } else {
             $content = '<h2>' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_misc.xlf:fileMetaErrorInvalidRecord')) . '</h2>';

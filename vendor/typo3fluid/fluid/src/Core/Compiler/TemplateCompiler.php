@@ -1,38 +1,38 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Compiler;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\Compiler;
+
 use TYPO3Fluid\Fluid\Core\Parser\ParsedTemplateInterface;
 use TYPO3Fluid\Fluid\Core\Parser\ParsingState;
-use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ArrayNode;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\NodeInterface;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\RootNode;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 
 /**
- * Class TemplateCompiler
+ * @internal Nobody should need to override this class.
+ * @todo: declare final with next major. Nobody should extend / override
+ *        here since compile details can be done in nodes or single VHs.
  */
 class TemplateCompiler
 {
+    /**
+     * @deprecated Will be removed in v4. Unused.
+     */
+    public const SHOULD_GENERATE_VIEWHELPER_INVOCATION = '##should_gen_viewhelper##';
 
-    const SHOULD_GENERATE_VIEWHELPER_INVOCATION = '##should_gen_viewhelper##';
-    const MODE_NORMAL = 'normal';
-    const MODE_WARMUP = 'warmup';
+    public const MODE_NORMAL = 'normal';
+    public const MODE_WARMUP = 'warmup';
 
     /**
      * @var array
      */
     protected $syntaxTreeInstanceCache = [];
-
-    /**
-     * @var NodeConverter
-     */
-    protected $nodeConverter;
 
     /**
      * @var RenderingContextInterface
@@ -49,13 +49,7 @@ class TemplateCompiler
      */
     protected $currentlyProcessingState;
 
-    /**
-     * Constructor
-     */
-    public function __construct()
-    {
-        $this->nodeConverter = new NodeConverter($this);
-    }
+    private int $variableCounter = 0;
 
     /**
      * Instruct the TemplateCompiler to enter warmup mode, assigning
@@ -71,7 +65,7 @@ class TemplateCompiler
     }
 
     /**
-     * Returns TRUE only if the TemplateCompiler is in warmup mode.
+     * Returns true only if the TemplateCompiler is in warmup mode.
      */
     public function isWarmupMode()
     {
@@ -79,7 +73,7 @@ class TemplateCompiler
     }
 
     /**
-     * @return ParsedTemplateInterface|NULL
+     * @return ParsedTemplateInterface|null
      */
     public function getCurrentlyProcessingState()
     {
@@ -88,7 +82,6 @@ class TemplateCompiler
 
     /**
      * @param RenderingContextInterface $renderingContext
-     * @return void
      */
     public function setRenderingContext(RenderingContextInterface $renderingContext)
     {
@@ -103,33 +96,13 @@ class TemplateCompiler
         return $this->renderingContext;
     }
 
-    /**
-     * @param NodeConverter $nodeConverter
-     * @return void
-     */
-    public function setNodeConverter(NodeConverter $nodeConverter)
-    {
-        $this->nodeConverter = $nodeConverter;
-    }
-
-    /**
-     * @return NodeConverter
-     */
-    public function getNodeConverter()
-    {
-        return $this->nodeConverter;
-    }
-
-    /**
-     * @return void
-     */
     public function disable()
     {
         throw new StopCompilingException('Compiling stopped');
     }
 
     /**
-     * @return boolean
+     * @return bool
      */
     public function isDisabled()
     {
@@ -138,7 +111,7 @@ class TemplateCompiler
 
     /**
      * @param string $identifier
-     * @return boolean
+     * @return bool
      */
     public function has($identifier)
     {
@@ -151,7 +124,7 @@ class TemplateCompiler
             return false;
         }
         if (!empty($identifier)) {
-            return (boolean) $this->renderingContext->getCache()->get($identifier);
+            return (bool)$this->renderingContext->getCache()->get($identifier);
         }
         return false;
     }
@@ -175,14 +148,11 @@ class TemplateCompiler
             }
         }
 
-
         return $this->syntaxTreeInstanceCache[$identifier];
     }
 
     /**
      * Resets the currently processing state
-     *
-     * @return void
      */
     public function reset()
     {
@@ -213,45 +183,38 @@ class TemplateCompiler
         }
 
         $this->currentlyProcessingState = $parsingState;
-        $this->nodeConverter->setVariableCounter(0);
-        $generatedRenderFunctions = $this->generateSectionCodeFromParsingState($parsingState);
+        $this->variableCounter = 0;
 
+        $generatedRenderFunctions = $this->generateSectionCodeFromParsingState($parsingState);
         $generatedRenderFunctions .= $this->generateCodeForSection(
-            $this->nodeConverter->convertListOfSubNodes($parsingState->getRootNode()),
+            // @todo: This is weird. $parsingState->getRootNode() is not always a RootNode
+            //        since it is type hinted to NodeInterface only?! If it would be a
+            //        RootNode, we could just call $parsingState->getRootNode()->compile().
+            $this->convertSubNodes($parsingState->getRootNode()->getChildNodes()),
             'render',
-            'Main Render function'
+            'Main Render function',
         );
 
-        $classDefinition = 'class ' . $identifier . ' extends \TYPO3Fluid\Fluid\Core\Compiler\AbstractCompiledTemplate';
-
-        $templateCode = <<<EOD
-<?php
-
-%s {
-
-public function getLayoutName(\TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface \$renderingContext) {
-\$self = \$this;
-%s;
-}
-public function hasLayout() {
-return %s;
-}
-public function addCompiledNamespaces(\TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface \$renderingContext) {
-\$renderingContext->getViewHelperResolver()->addNamespaces(%s);
-}
-
-%s
-
-}
-EOD;
         $storedLayoutName = $parsingState->getVariableContainer()->get('layoutName');
         $templateCode = sprintf(
-            $templateCode,
-            $classDefinition,
+            '<?php' . chr(10) .
+            '%s {' . chr(10) .
+            '    public function getLayoutName(\\TYPO3Fluid\\Fluid\\Core\\Rendering\\RenderingContextInterface $renderingContext) {' . chr(10) .
+            '        %s;' . chr(10) .
+            '    }' . chr(10) .
+            '    public function hasLayout() {' . chr(10) .
+            '        return %s;' . chr(10) .
+            '    }' . chr(10) .
+            '    public function addCompiledNamespaces(\TYPO3Fluid\\Fluid\\Core\\Rendering\\RenderingContextInterface $renderingContext) {' . chr(10) .
+            '        $renderingContext->getViewHelperResolver()->addNamespaces(%s);' . chr(10) .
+            '    }' . chr(10) .
+            '    %s' . chr(10) .
+            '}' . chr(10),
+            'class ' . $identifier . ' extends \TYPO3Fluid\Fluid\Core\Compiler\AbstractCompiledTemplate',
             $this->generateCodeForLayoutName($storedLayoutName),
-            ($parsingState->hasLayout() ? 'TRUE' : 'FALSE'),
+            ($parsingState->hasLayout() ? 'true' : 'false'),
             var_export($this->renderingContext->getViewHelperResolver()->getNamespaces(), true),
-            $generatedRenderFunctions
+            $generatedRenderFunctions,
         );
         $this->renderingContext->getCache()->set($identifier, $templateCode);
         return $templateCode;
@@ -259,32 +222,31 @@ EOD;
 
     /**
      * @param RootNode|string $storedLayoutNameArgument
-     * @return string
      */
-    protected function generateCodeForLayoutName($storedLayoutNameArgument)
+    protected function generateCodeForLayoutName($storedLayoutNameArgument): string
     {
         if ($storedLayoutNameArgument instanceof RootNode) {
-            list ($initialization, $execution) = array_values($this->nodeConverter->convertListOfSubNodes($storedLayoutNameArgument));
-            return $initialization . PHP_EOL . 'return ' . $execution;
-        } else {
-            return 'return (string) \'' . $storedLayoutNameArgument . '\'';
+            $convertedCode = $storedLayoutNameArgument->convert($this);
+            $initialization = $convertedCode['initialization'];
+            $execution = $convertedCode['execution'];
+            return $initialization . chr(10) . 'return ' . $execution;
         }
+        return 'return (string)\'' . $storedLayoutNameArgument . '\'';
     }
 
-    /**
-     * @param ParsingState $parsingState
-     * @return string
-     */
-    protected function generateSectionCodeFromParsingState(ParsingState $parsingState)
+    protected function generateSectionCodeFromParsingState(ParsingState $parsingState): string
     {
         $generatedRenderFunctions = '';
         if ($parsingState->getVariableContainer()->exists('1457379500_sections')) {
-            $sections = $parsingState->getVariableContainer()->get('1457379500_sections'); // TODO: refactor to $parsedTemplate->getSections()
+            // @todo: refactor to $parsedTemplate->getSections()
+            $sections = $parsingState->getVariableContainer()->get('1457379500_sections');
             foreach ($sections as $sectionName => $sectionRootNode) {
                 $generatedRenderFunctions .= $this->generateCodeForSection(
-                    $this->nodeConverter->convertListOfSubNodes($sectionRootNode),
-                    'section_' . sha1($sectionName),
-                    'section ' . $sectionName
+                    // @todo: Verify this is *always* an instance of RootNode
+                    //        and call $node->convert($this) directly.
+                    $this->convertSubNodes($sectionRootNode->getChildNodes()),
+                    'section_' . hash('xxh3', $sectionName),
+                    'section ' . $sectionName,
                 );
             }
         }
@@ -300,40 +262,51 @@ EOD;
      */
     protected function sanitizeIdentifier($identifier)
     {
-        return preg_replace('([^a-zA-Z0-9_\x7f-\xff])', '_', $identifier);
+        return (string)preg_replace('([^a-zA-Z0-9_\x7f-\xff])', '_', $identifier);
     }
 
-    /**
-     * @param array $converted
-     * @param string $expectedFunctionName
-     * @param string $comment
-     * @return string
-     */
-    protected function generateCodeForSection(array $converted, $expectedFunctionName, $comment)
+    protected function generateCodeForSection(array $converted, string $methodName, string $comment): string
     {
-        $templateCode = <<<EOD
-/**
- * %s
- */
-public function %s(\TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface \$renderingContext) {
-\$self = \$this;
-%s
-return %s;
-}
-
-EOD;
-        return sprintf($templateCode, $comment, $expectedFunctionName, $converted['initialization'], $converted['execution']);
+        $initialization = $converted['initialization'];
+        $execution = $converted['execution'];
+        if ($initialization === '') {
+            // Very minor code optimization when $converted['initialization'] is empty.
+            // No real benefit, just removes a couple of empty lines.
+            return sprintf(
+                '/**' . chr(10) .
+                ' * %s' . chr(10) .
+                ' */' . chr(10) .
+                'public function %s(\TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface $renderingContext) {' . chr(10) .
+                '    return %s;' . chr(10) .
+                '}' . chr(10),
+                $comment,
+                $methodName,
+                $execution,
+            );
+        }
+        return sprintf(
+            '/**' . chr(10) .
+            ' * %s' . chr(10) .
+            ' */' . chr(10) .
+            'public function %s(\TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface $renderingContext) {' . chr(10) .
+            '    %s' . chr(10) .
+            '    return %s;' . chr(10) .
+            '}' . chr(10),
+            $comment,
+            $methodName,
+            $initialization,
+            $execution,
+        );
     }
 
     /**
      * Returns a unique variable name by appending a global index to the given prefix
      *
      * @param string $prefix
-     * @return string
      */
-    public function variableName($prefix)
+    public function variableName($prefix): string
     {
-        return $this->nodeConverter->variableName($prefix);
+        return '$' . $prefix . $this->variableCounter++;
     }
 
     /**
@@ -343,8 +316,8 @@ EOD;
     public function wrapChildNodesInClosure(NodeInterface $node)
     {
         $closure = '';
-        $closure .= 'function() use ($renderingContext, $self) {' . chr(10);
-        $convertedSubNodes = $this->nodeConverter->convertListOfSubNodes($node);
+        $closure .= 'function() use ($renderingContext) {' . chr(10);
+        $convertedSubNodes = $this->convertSubNodes($node->getChildNodes());
         $closure .= $convertedSubNodes['initialization'];
         $closure .= sprintf('return %s;', $convertedSubNodes['execution']) . chr(10);
         $closure .= '}';
@@ -363,11 +336,44 @@ EOD;
     {
         $arguments = $node->getArguments();
         $argument = $arguments[$argumentName];
-        $closure = 'function() use ($renderingContext, $self) {' . chr(10);
-        $compiled = $this->nodeConverter->convert($argument);
+        $closure = 'function() use ($renderingContext) {' . chr(10);
+        $compiled = $argument->convert($this);
         $closure .= $compiled['initialization'] . chr(10);
         $closure .= 'return ' . $compiled['execution'] . ';' . chr(10);
         $closure .= '}';
         return $closure;
+    }
+
+    private function convertSubNodes(array $nodes): array
+    {
+        switch (count($nodes)) {
+            case 0:
+                return [
+                    'initialization' => '',
+                    'execution' => 'NULL',
+                ];
+            case 1:
+                $childNode = current($nodes);
+                if ($childNode instanceof NodeInterface) {
+                    return $childNode->convert($this);
+                }
+                // @todo: Having no break here does not make sense, does it?
+                //        Shouldn't nodes *always* be instance of NodeInterface anyways?
+                //        Also, convert() is called on them below in any case, so this
+                //        construct can and should be simplified?!
+                // no break
+            default:
+                $outputVariableName = $this->variableName('output');
+                $initializationPhpCode = sprintf('%s = \'\';', $outputVariableName) . chr(10);
+                foreach ($nodes as $childNode) {
+                    $converted = $childNode->convert($this);
+                    $initializationPhpCode .= $converted['initialization'] . chr(10);
+                    $initializationPhpCode .= sprintf('%s .= %s;', $outputVariableName, $converted['execution']) . chr(10);
+                }
+                return [
+                    'initialization' => $initializationPhpCode,
+                    'execution' => $outputVariableName,
+                ];
+        }
     }
 }

@@ -1,10 +1,12 @@
 <?php
-namespace TYPO3Fluid\Fluid\View;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\View;
+
 use TYPO3Fluid\Fluid\View\Exception\InvalidTemplateResourceException;
 
 /**
@@ -37,18 +39,26 @@ use TYPO3Fluid\Fluid\View\Exception\InvalidTemplateResourceException;
  */
 class TemplatePaths
 {
-
-    const DEFAULT_FORMAT = 'html';
-    const DEFAULT_TEMPLATES_DIRECTORY = 'Resources/Private/Templates/';
-    const DEFAULT_LAYOUTS_DIRECTORY = 'Resources/Private/Layouts/';
-    const DEFAULT_PARTIALS_DIRECTORY = 'Resources/Private/Partials/';
-    const CONFIG_TEMPLATEROOTPATHS = 'templateRootPaths';
-    const CONFIG_LAYOUTROOTPATHS = 'layoutRootPaths';
-    const CONFIG_PARTIALROOTPATHS = 'partialRootPaths';
-    const CONFIG_FORMAT = 'format';
-    const NAME_TEMPLATES = 'templates';
-    const NAME_LAYOUTS = 'layouts';
-    const NAME_PARTIALS = 'partials';
+    /**
+     * @deprecated will be removed with Fluid v5
+     */
+    public const DEFAULT_TEMPLATES_DIRECTORY = 'Resources/Private/Templates/';
+    /**
+     * @deprecated will be removed with Fluid v5
+     */
+    public const DEFAULT_LAYOUTS_DIRECTORY = 'Resources/Private/Layouts/';
+    /**
+     * @deprecated will be removed with Fluid v5
+     */
+    public const DEFAULT_PARTIALS_DIRECTORY = 'Resources/Private/Partials/';
+    public const DEFAULT_FORMAT = 'html';
+    public const CONFIG_TEMPLATEROOTPATHS = 'templateRootPaths';
+    public const CONFIG_LAYOUTROOTPATHS = 'layoutRootPaths';
+    public const CONFIG_PARTIALROOTPATHS = 'partialRootPaths';
+    public const CONFIG_FORMAT = 'format';
+    public const NAME_TEMPLATES = 'templates';
+    public const NAME_LAYOUTS = 'layouts';
+    public const NAME_PARTIALS = 'partials';
 
     /**
      * Holds already resolved identifiers for template files
@@ -58,7 +68,7 @@ class TemplatePaths
     protected $resolvedIdentifiers = [
         self::NAME_TEMPLATES => [],
         self::NAME_LAYOUTS => [],
-        self::NAME_PARTIALS => []
+        self::NAME_PARTIALS => [],
     ];
 
     /**
@@ -69,7 +79,7 @@ class TemplatePaths
     protected $resolvedFiles = [
         self::NAME_TEMPLATES => [],
         self::NAME_LAYOUTS => [],
-        self::NAME_PARTIALS => []
+        self::NAME_PARTIALS => [],
     ];
 
     /**
@@ -90,17 +100,17 @@ class TemplatePaths
     /**
      * @var string
      */
-    protected $templatePathAndFilename = null;
+    protected $templatePathAndFilename;
 
     /**
      * @var string
      */
-    protected $layoutPathAndFilename = null;
+    protected $layoutPathAndFilename;
 
     /**
-     * @var string|NULL
+     * @var string|null
      */
-    protected $templateSource = null;
+    protected $templateSource;
 
     /**
      * @var string
@@ -108,7 +118,11 @@ class TemplatePaths
     protected $format = self::DEFAULT_FORMAT;
 
     /**
-     * @param array|string|NULL $packageNameOrArray
+     * This constructor will be removed with Fluid v5 as the underlying methods are
+     * deprecated and will be removed with Fluid v5 as well. The appropriate setters
+     * (like setTemplateRootPaths()) should be called instead.
+     *
+     * @param array|string|null $packageNameOrArray
      */
     public function __construct($packageNameOrArray = null)
     {
@@ -121,32 +135,32 @@ class TemplatePaths
 
     /**
      * @return array
+     * @deprecated will be removed in Fluid v5; use the individual getters instead. Sanitation is not necessary
+     *             because setters already sanitize input values
      */
     public function toArray()
     {
         return [
             self::CONFIG_TEMPLATEROOTPATHS => $this->sanitizePaths($this->getTemplateRootPaths()),
             self::CONFIG_LAYOUTROOTPATHS => $this->sanitizePaths($this->getLayoutRootPaths()),
-            self::CONFIG_PARTIALROOTPATHS => $this->sanitizePaths($this->getPartialRootPaths())
+            self::CONFIG_PARTIALROOTPATHS => $this->sanitizePaths($this->getPartialRootPaths()),
         ];
     }
 
     /**
      * @param string $templatePathAndFilename
-     * @return void
      */
     public function setTemplatePathAndFilename($templatePathAndFilename)
     {
-        $this->templatePathAndFilename = (string) $this->sanitizePath($templatePathAndFilename);
+        $this->templatePathAndFilename = (string)$this->sanitizePath($templatePathAndFilename);
     }
 
     /**
      * @param string $layoutPathAndFilename
-     * @return void
      */
     public function setLayoutPathAndFilename($layoutPathAndFilename)
     {
-        $this->layoutPathAndFilename = (string) $this->sanitizePath($layoutPathAndFilename);
+        $this->layoutPathAndFilename = (string)$this->sanitizePath($layoutPathAndFilename);
     }
 
     /**
@@ -159,11 +173,10 @@ class TemplatePaths
 
     /**
      * @param array $templateRootPaths
-     * @return void
      */
     public function setTemplateRootPaths(array $templateRootPaths)
     {
-        $this->templateRootPaths = (array) $this->sanitizePaths($templateRootPaths);
+        $this->templateRootPaths = (array)$this->sanitizePaths($templateRootPaths);
         $this->clearResolvedIdentifiersAndTemplates(self::NAME_TEMPLATES);
     }
 
@@ -177,11 +190,10 @@ class TemplatePaths
 
     /**
      * @param array $layoutRootPaths
-     * @return void
      */
     public function setLayoutRootPaths(array $layoutRootPaths)
     {
-        $this->layoutRootPaths = (array) $this->sanitizePaths($layoutRootPaths);
+        $this->layoutRootPaths = (array)$this->sanitizePaths($layoutRootPaths);
         $this->clearResolvedIdentifiersAndTemplates(self::NAME_LAYOUTS);
     }
 
@@ -195,11 +207,10 @@ class TemplatePaths
 
     /**
      * @param array $partialRootPaths
-     * @return void
      */
     public function setPartialRootPaths(array $partialRootPaths)
     {
-        $this->partialRootPaths = (array) $this->sanitizePaths($partialRootPaths);
+        $this->partialRootPaths = (array)$this->sanitizePaths($partialRootPaths);
         $this->clearResolvedIdentifiersAndTemplates(self::NAME_PARTIALS);
     }
 
@@ -213,7 +224,6 @@ class TemplatePaths
 
     /**
      * @param string $format
-     * @return void
      */
     public function setFormat($format)
     {
@@ -232,7 +242,7 @@ class TemplatePaths
      * fallback if no other paths have the file.
      *
      * If the file does not exist in any path,
-     * including fallback path, `NULL` is returned.
+     * including fallback path, `null` is returned.
      *
      * Path configurations filled from TypoScript
      * is automatically recorded in the right
@@ -246,7 +256,7 @@ class TemplatePaths
      * @param string $controller
      * @param string $action
      * @param string $format
-     * @return string|NULL
+     * @return string|null
      * @api
      */
     public function resolveTemplateFileForControllerAndActionAndFormat($controller, $action, $format = null)
@@ -257,10 +267,11 @@ class TemplatePaths
         $format = $format ?: $this->getFormat();
         $controller = str_replace('\\', '/', $controller);
         $action = ucfirst($action);
-        $identifier = $controller . '/' . $action . '.' . $format;
+        $identifier = ltrim($controller . '/' . $action . '.' . $format, '/');
         if (!array_key_exists($identifier, $this->resolvedFiles['templates'])) {
             $templateRootPaths = $this->getTemplateRootPaths();
             foreach ([$controller . '/' . $action, $action] as $possibleRelativePath) {
+                $possibleRelativePath = ltrim($possibleRelativePath, '/');
                 try {
                     return $this->resolvedFiles['templates'][$identifier] = $this->resolveFileInPaths($templateRootPaths, $possibleRelativePath, $format);
                 } catch (InvalidTemplateResourceException $error) {
@@ -272,7 +283,7 @@ class TemplatePaths
     }
 
     /**
-     * @param string|NULL $controllerName
+     * @param string|null $controllerName
      * @param string $format
      * @return array
      */
@@ -330,7 +341,7 @@ class TemplatePaths
 
         $directoryIterator = new \RecursiveDirectoryIterator($folder, \FilesystemIterator::FOLLOW_SYMLINKS | \FilesystemIterator::SKIP_DOTS);
         $recursiveIterator = new \RecursiveIteratorIterator($directoryIterator, \RecursiveIteratorIterator::SELF_FIRST);
-        $filterIterator = new \CallbackFilterIterator($recursiveIterator, function($current, $key, $iterator) use ($format) {
+        $filterIterator = new \CallbackFilterIterator($recursiveIterator, function ($current, $key, $iterator) use ($format) {
             return $current->getExtension() === $format;
         });
 
@@ -369,12 +380,13 @@ class TemplatePaths
      * Will replace any currently configured paths.
      *
      * @param array $paths
-     * @return void
      * @api
+     * @deprecated will be removed with Fluid v5; appropriate setters (like setTemplateRootPaths())
+     *             should be called instead
      */
     public function fillFromConfigurationArray(array $paths)
     {
-        list ($templateRootPaths, $layoutRootPaths, $partialRootPaths, $format) = $this->extractPathArrays($paths);
+        list($templateRootPaths, $layoutRootPaths, $partialRootPaths, $format) = $this->extractPathArrays($paths);
         $this->setTemplateRootPaths($templateRootPaths);
         $this->setLayoutRootPaths($layoutRootPaths);
         $this->setPartialRootPaths($partialRootPaths);
@@ -389,8 +401,9 @@ class TemplatePaths
      * Will replace any currently configured paths.
      *
      * @param string $packageName
-     * @return void
      * @api
+     * @deprecated will be removed with Fluid v5; appropriate setters (like setTemplateRootPaths())
+     *             should be called instead
      */
     public function fillDefaultsByPackageName($packageName)
     {
@@ -405,18 +418,20 @@ class TemplatePaths
      * if a directory, suffixed by a trailing slash.
      *
      * @param string|array $path
-     * @return string
+     * @return string|array<string>
      */
     protected function sanitizePath($path)
     {
         if (is_array($path)) {
             $paths = array_map([$this, 'sanitizePath'], $path);
             return array_unique($paths);
-        } elseif (($wrapper = parse_url($path, PHP_URL_SCHEME)) && in_array($wrapper, stream_get_wrappers())) {
+        }
+        if (($wrapper = parse_url($path, PHP_URL_SCHEME)) && in_array($wrapper, stream_get_wrappers())) {
             return $path;
-        } elseif (!empty($path)) {
-            $path = str_replace(['\\', '//'], '/', (string) $path);
-            $path = (string) $this->ensureAbsolutePath($path);
+        }
+        if (!empty($path)) {
+            $path = str_replace(['\\', '//'], '/', (string)$path);
+            $path = (string)$this->ensureAbsolutePath($path);
             if (is_dir($path)) {
                 $path = $this->ensureSuffixedPath($path);
             }
@@ -444,7 +459,7 @@ class TemplatePaths
      */
     protected function ensureAbsolutePath($path)
     {
-        return ((!empty($path) && $path[0] !== '/' && $path[1] !== ':') ? $this->sanitizePath(realpath($path)) : $path);
+        return (!empty($path) && $path[0] !== '/' && $path[1] !== ':') ? $this->sanitizePath(realpath($path)) : $path;
     }
 
     /**
@@ -453,6 +468,7 @@ class TemplatePaths
      *
      * @param array $reference
      * @return array
+     * @deprecated will be removed with Fluid v5
      */
     protected function ensureAbsolutePaths(array $reference)
     {
@@ -481,6 +497,7 @@ class TemplatePaths
      *
      * @param array $paths
      * @return array
+     * @deprecated will be removed with Fluid v5
      */
     protected function extractPathArrays(array $paths)
     {
@@ -492,7 +509,7 @@ class TemplatePaths
         $pathParts = [
             self::CONFIG_TEMPLATEROOTPATHS,
             self::CONFIG_LAYOUTROOTPATHS,
-            self::CONFIG_PARTIALROOTPATHS
+            self::CONFIG_PARTIALROOTPATHS,
         ];
         $pathCollections = [];
         foreach ($pathParts as $pathPart) {
@@ -510,6 +527,7 @@ class TemplatePaths
     /**
      * @param string $packageName
      * @return string
+     * @deprecated will be removed with Fluid v5
      */
     protected function getPackagePath($packageName)
     {
@@ -554,16 +572,16 @@ class TemplatePaths
      * This identifier is based on the template path and last modification date
      *
      * @param string $controller
-     * @param string $action Name of the action. If NULL, will be taken from request.
+     * @param string $action Name of the action. If null, will be taken from request.
      * @return string template identifier
      */
     public function getTemplateIdentifier($controller = 'Default', $action = 'Default')
     {
         if ($this->templateSource !== null) {
-            return 'source_' . sha1($this->templateSource) . '_' . $controller . '_' . $action . '_' . $this->getFormat();
+            return 'source_' . hash('xxh3', (string)$this->templateSource) . '_' . $controller . '_' . $action . '_' . $this->getFormat();
         }
         $templatePathAndFilename = $this->resolveTemplateFileForControllerAndActionAndFormat($controller, $action);
-        $prefix = $controller . '_action_' . $action;
+        $prefix = ltrim($controller . '_action_' . $action, '_');
         return $this->createIdentifierForFile($templatePathAndFilename, $prefix);
     }
 
@@ -577,10 +595,10 @@ class TemplatePaths
 
     /**
      * Resolve the template path and filename for the given action. If $actionName
-     * is NULL, looks into the current request.
+     * is null, looks into the current request.
      *
      * @param string $controller
-     * @param string $action Name of the action. If NULL, will be taken from request.
+     * @param string $action Name of the action. If null, will be taken from request.
      * @return string Full path to template
      * @throws InvalidTemplateResourceException
      */
@@ -588,7 +606,8 @@ class TemplatePaths
     {
         if (is_string($this->templateSource)) {
             return $this->templateSource;
-        } elseif (is_resource($this->templateSource)) {
+        }
+        if (is_resource($this->templateSource)) {
             rewind($this->templateSource);
             return $this->templateSource = stream_get_contents($this->templateSource);
         }
@@ -603,9 +622,9 @@ class TemplatePaths
                     $action,
                     $format,
                     $templateReference === null ? $controller . '/' . ucfirst($action) . '.' . $format : $templateReference,
-                    count($this->getTemplateRootPaths()) ? 'The following paths were checked: ' . implode(', ', $this->getTemplateRootPaths()) : 'No paths configured.'
+                    count($this->getTemplateRootPaths()) ? 'The following paths were checked: ' . implode(', ', $this->getTemplateRootPaths()) : 'No paths configured.',
                 ),
-                1257246929
+                1257246929,
             );
         }
         return file_get_contents($templateReference);
@@ -613,7 +632,7 @@ class TemplatePaths
 
     /**
      * Returns a unique identifier for the given file in the format
-     * <PackageKey>_<SubPackageKey>_<ControllerName>_<prefix>_<SHA1>
+     * <PackageKey>_<SubPackageKey>_<ControllerName>_<prefix>_<hash>
      * The SH1 hash is a checksum that is based on the file path and last modification date
      *
      * @param string|null $pathAndFilename
@@ -624,7 +643,7 @@ class TemplatePaths
     {
         $pathAndFilename = (string)$pathAndFilename;
         $templateModifiedTimestamp = $pathAndFilename !== 'php://stdin' && file_exists($pathAndFilename) ? filemtime($pathAndFilename) : 0;
-        return sprintf('%s_%s', $prefix, sha1($pathAndFilename . '|' . $templateModifiedTimestamp));
+        return sprintf('%s_%s', $prefix, hash('xxh3', $pathAndFilename . '|' . $templateModifiedTimestamp));
     }
 
     /**
@@ -730,13 +749,12 @@ class TemplatePaths
         }
         throw new InvalidTemplateResourceException(
             'The Fluid template files "' . implode('", "', $tried) . '" could not be loaded.',
-            1225709595
+            1225709595,
         );
     }
 
     /**
-     * @param string|NULL $type
-     * @return void
+     * @param string|null $type
      */
     protected function clearResolvedIdentifiersAndTemplates($type = null)
     {
@@ -746,7 +764,7 @@ class TemplatePaths
             $this->resolvedIdentifiers = $this->resolvedFiles = [
                 self::NAME_TEMPLATES => [],
                 self::NAME_LAYOUTS => [],
-                self::NAME_PARTIALS => []
+                self::NAME_PARTIALS => [],
             ];
         }
     }

@@ -53,7 +53,7 @@ class MonthTransformer extends Transformer
     public function __construct()
     {
         if (0 === \count(self::$shortMonths)) {
-            self::$shortMonths = array_map(function ($month) {
+            self::$shortMonths = array_map(static function ($month) {
                 return substr($month, 0, 3);
             }, self::$months);
 
@@ -62,9 +62,6 @@ class MonthTransformer extends Transformer
         }
     }
 
-    /**
-     * {@inheritdoc}
-     */
     public function format(\DateTime $dateTime, int $length): string
     {
         $matchLengthMap = [
@@ -85,9 +82,6 @@ class MonthTransformer extends Transformer
         return $this->padLeft($dateTime->format('m'), $length);
     }
 
-    /**
-     * {@inheritdoc}
-     */
     public function getReverseMatchingRegExp(int $length): string
     {
         switch ($length) {
@@ -111,9 +105,6 @@ class MonthTransformer extends Transformer
         return $regExp;
     }
 
-    /**
-     * {@inheritdoc}
-     */
     public function extractDateOptions(string $matched, int $length): array
     {
         if (!is_numeric($matched)) {

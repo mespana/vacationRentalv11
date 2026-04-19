@@ -17,12 +17,15 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Install\Updates;
 
-use Doctrine\DBAL\Platforms\SQLServerPlatform;
+use Doctrine\DBAL\Platforms\SQLServer2012Platform as SQLServerPlatform;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Registry;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Install\Updates\RowUpdater\L18nDiffsourceToJsonMigration;
 use TYPO3\CMS\Install\Updates\RowUpdater\RowUpdaterInterface;
+use TYPO3\CMS\Install\Updates\RowUpdater\WorkspaceMovePlaceholderRemovalMigration;
+use TYPO3\CMS\Install\Updates\RowUpdater\WorkspaceNewPlaceholderRemovalMigration;
 use TYPO3\CMS\Install\Updates\RowUpdater\WorkspaceVersionRecordsMigration;
 
 /**
@@ -50,6 +53,9 @@ class DatabaseRowsUpdateWizard implements UpgradeWizardInterface, RepeatableInte
      */
     protected $rowUpdater = [
         WorkspaceVersionRecordsMigration::class,
+        L18nDiffsourceToJsonMigration::class,
+        WorkspaceMovePlaceholderRemovalMigration::class,
+        WorkspaceNewPlaceholderRemovalMigration::class,
     ];
 
     /**
@@ -112,7 +118,7 @@ class DatabaseRowsUpdateWizard implements UpgradeWizardInterface, RepeatableInte
     public function getPrerequisites(): array
     {
         return [
-            DatabaseUpdatedPrerequisite::class
+            DatabaseUpdatedPrerequisite::class,
         ];
     }
 
@@ -158,7 +164,7 @@ class DatabaseRowsUpdateWizard implements UpgradeWizardInterface, RepeatableInte
         // and throw away all tables before that start point.
         sort($listOfAllTables);
         reset($listOfAllTables);
-        $firstTable = current($listOfAllTables);
+        $firstTable = current($listOfAllTables) ?: '';
         $startPosition = $this->getStartPosition($firstTable);
         foreach ($listOfAllTables as $key => $table) {
             if ($table === $startPosition['table']) {
@@ -172,7 +178,7 @@ class DatabaseRowsUpdateWizard implements UpgradeWizardInterface, RepeatableInte
         foreach ($listOfAllTables as $table) {
             foreach ($rowUpdaterInstances as $updater) {
                 if ($updater->hasPotentialUpdateForTable($table)) {
-                    if (!is_array($tableToUpdaterList[$table])) {
+                    if (!isset($tableToUpdaterList[$table]) || !is_array($tableToUpdaterList[$table])) {
                         $tableToUpdaterList[$table] = [];
                     }
                     $tableToUpdaterList[$table][] = $updater;
@@ -196,9 +202,10 @@ class DatabaseRowsUpdateWizard implements UpgradeWizardInterface, RepeatableInte
                     $queryBuilder->expr()->gt('uid', $queryBuilder->createNamedParameter($startPosition['uid']))
                 );
             }
-            $statement = $queryBuilder->execute();
+            $statement = $queryBuilder->executeQuery();
             $rowCountWithoutUpdate = 0;
-            while ($row = $rowBefore = $statement->fetch()) {
+            while ($row = $statement->fetchAssociative()) {
+                $rowBefore = $row;
                 foreach ($updaters as $updater) {
                     $row = $updater->updateTableRow($table, $row);
                 }
@@ -243,7 +250,7 @@ class DatabaseRowsUpdateWizard implements UpgradeWizardInterface, RepeatableInte
                     } else {
                         // Either different connections for table and sys_registry, or mssql.
                         // SqlServer can not run a transaction for a table if the same table is queried
-                        // currently - our above ->fetch() main loop.
+                        // currently - our above ->fetchAssociative() main loop.
                         // So, execute two distinct queries and hope for the best.
                         $this->updateOrDeleteRow(
                             $connectionForTable,
@@ -324,7 +331,7 @@ class DatabaseRowsUpdateWizard implements UpgradeWizardInterface, RepeatableInte
     protected function updateOrDeleteRow(Connection $connectionForTable, Connection $connectionForSysRegistry, string $table, int $uid, array $updatedFields, array $startPosition): void
     {
         $deleteField = $GLOBALS['TCA'][$table]['ctrl']['delete'] ?? null;
-        if ($deleteField === null && $updatedFields['deleted'] === 1) {
+        if ($deleteField === null && isset($updatedFields['deleted']) && $updatedFields['deleted'] === 1) {
             $connectionForTable->delete(
                 $table,
                 [
@@ -351,9 +358,9 @@ class DatabaseRowsUpdateWizard implements UpgradeWizardInterface, RepeatableInte
             ],
             [
                 // Needs to be declared LOB, so MSSQL can handle the conversion from string (nvarchar) to blob (varbinary)
-                'entry_value' => \PDO::PARAM_LOB,
-                'entry_namespace' => \PDO::PARAM_STR,
-                'entry_key' => \PDO::PARAM_STR,
+                'entry_value' => Connection::PARAM_LOB,
+                'entry_namespace' => Connection::PARAM_STR,
+                'entry_key' => Connection::PARAM_STR,
             ]
         );
     }

@@ -8,16 +8,17 @@ return [
         'default_sortby' => 'title',
         'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_tca.xlf:sys_language',
         'adminOnly' => true,
+        'groupName' => 'system',
         'rootLevel' => 1,
         'enablecolumns' => [
-            'disabled' => 'hidden'
+            'disabled' => 'hidden',
         ],
         'typeicon_column' => 'flag',
         'typeicon_classes' => [
             'default' => 'mimetypes-x-sys_language',
-            'mask' => 'flags-###TYPE###'
+            'mask' => 'flags-###TYPE###',
         ],
-        'versioningWS_alwaysAllowLiveEdit' => true
+        'versioningWS_alwaysAllowLiveEdit' => true,
     ],
     'columns' => [
         'title' => [
@@ -26,8 +27,8 @@ return [
                 'type' => 'input',
                 'size' => 35,
                 'max' => 80,
-                'eval' => 'trim,required'
-            ]
+                'eval' => 'trim,required',
+            ],
         ],
         'hidden' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_general.xlf:LGL.enabled',
@@ -39,11 +40,10 @@ return [
                 'items' => [
                     [
                         0 => '',
-                        1 => '',
-                        'invertStateDisplay' => true
-                    ]
+                        'invertStateDisplay' => true,
+                    ],
                 ],
-            ]
+            ],
         ],
         'language_isocode' => [
             'exclude' => true,
@@ -51,12 +51,10 @@ return [
             'config' => [
                 'type' => 'select',
                 'renderType' => 'selectSingle',
-                'size' => 1,
-                'minitems' => 0,
                 'maxitems' => 1,
                 'items' => [],
                 'itemsProcFunc' => \TYPO3\CMS\Core\Service\IsoCodeService::class . '->renderIsoCodeSelectDropdown',
-            ]
+            ],
         ],
         'flag' => [
             'label' => 'LLL:EXT:core/Resources/Private/Language/locallang_tca.xlf:sys_language.flag',
@@ -327,16 +325,14 @@ return [
                     ['zm', 'zm', 'flags-zm'],
                     ['zw', 'zw', 'flags-zw'],
                 ],
-                'size' => 1,
-                'minitems' => 0,
                 'maxitems' => 1,
                 'fieldWizard' => [
                     'selectIcons' => [
                         'disabled' => false,
                     ],
                 ],
-            ]
-        ]
+            ],
+        ],
     ],
     'types' => [
         '1' => ['showitem' => '
@@ -345,6 +341,6 @@ return [
                 --div--;LLL:EXT:core/Resources/Private/Language/Form/locallang_tabs.xlf:access,
                     hidden,
                 --div--;LLL:EXT:core/Resources/Private/Language/Form/locallang_tabs.xlf:extended,
-        ']
-    ]
+        '],
+    ],
 ];

@@ -59,7 +59,7 @@ class FileSearchResult implements FileSearchResultInterface
             return $this->resultCount;
         }
 
-        $this->resultCount = (int)FileSearchQuery::createCountForSearchDemand($this->searchDemand)->execute()->fetchColumn(0);
+        $this->resultCount = (int)FileSearchQuery::createCountForSearchDemand($this->searchDemand)->execute()->fetchOne();
 
         return $this->resultCount;
     }
@@ -120,10 +120,10 @@ class FileSearchResult implements FileSearchResultInterface
         if ($this->result !== null) {
             return;
         }
-        $this->result = FileSearchQuery::createForSearchDemand($this->searchDemand)->execute()->fetchAll();
+        $this->result = FileSearchQuery::createForSearchDemand($this->searchDemand)->execute()->fetchAllAssociative();
         $this->resultCount = count($this->result);
         $this->result = array_map(
-            function (array $fileRow) {
+            static function (array $fileRow) {
                 return GeneralUtility::makeInstance(ResourceFactory::class)->getFileObject($fileRow['uid'], $fileRow);
             },
             $this->result

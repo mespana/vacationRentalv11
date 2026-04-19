@@ -17,8 +17,10 @@ namespace TYPO3\CMS\Core\Resource;
 
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Http\FalDumpFileContentsDecoratorStream;
 use TYPO3\CMS\Core\Http\Response;
 use TYPO3\CMS\Core\Log\LogManager;
@@ -70,6 +72,7 @@ use TYPO3\CMS\Core\Resource\Exception\InvalidTargetFolderException;
 use TYPO3\CMS\Core\Resource\Exception\ResourcePermissionsUnavailableException;
 use TYPO3\CMS\Core\Resource\Exception\UploadException;
 use TYPO3\CMS\Core\Resource\Exception\UploadSizeException;
+use TYPO3\CMS\Core\Resource\Filter\ImportExportFilter;
 use TYPO3\CMS\Core\Resource\Index\FileIndexRepository;
 use TYPO3\CMS\Core\Resource\Index\Indexer;
 use TYPO3\CMS\Core\Resource\OnlineMedia\Helpers\OnlineMediaHelperRegistry;
@@ -80,6 +83,7 @@ use TYPO3\CMS\Core\Resource\Search\Result\FileSearchResult;
 use TYPO3\CMS\Core\Resource\Search\Result\FileSearchResultInterface;
 use TYPO3\CMS\Core\Resource\Security\FileNameValidator;
 use TYPO3\CMS\Core\Resource\Service\FileProcessingService;
+use TYPO3\CMS\Core\Service\FlexFormService;
 use TYPO3\CMS\Core\Utility\Exception\NotImplementedMethodException;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
@@ -184,7 +188,7 @@ class ResourceStorage implements ResourceStorageInterface
     protected $eventDispatcher;
 
     /**
-     * @var Folder
+     * @var Folder|null
      */
     protected $processingFolder;
 
@@ -217,7 +221,7 @@ class ResourceStorage implements ResourceStorageInterface
     /**
      * Levels numbers used to generate hashed subfolders in the processing folder
      */
-    const PROCESSING_FOLDER_LEVELS = 2;
+    public const PROCESSING_FOLDER_LEVELS = 2;
 
     /**
      * Constructor for a storage object.
@@ -226,11 +230,17 @@ class ResourceStorage implements ResourceStorageInterface
      * @param array $storageRecord The storage record row from the database
      * @param EventDispatcherInterface|null $eventDispatcher
      */
-    public function __construct(DriverInterface $driver, array $storageRecord, EventDispatcherInterface $eventDispatcher = null)
+    public function __construct(DriverInterface $driver, array $storageRecord, ?EventDispatcherInterface $eventDispatcher = null)
     {
         $this->storageRecord = $storageRecord;
-        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::getContainer()->get(EventDispatcherInterface::class);
-        $this->configuration = $this->getResourceFactoryInstance()->convertFlexFormDataToConfigurationArray($storageRecord['configuration'] ?? '');
+        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::makeInstance(EventDispatcherInterface::class);
+        if (is_array($storageRecord['configuration'] ?? null)) {
+            $this->configuration = $storageRecord['configuration'];
+        } elseif (!empty($storageRecord['configuration'] ?? '')) {
+            $this->configuration = GeneralUtility::makeInstance(FlexFormService::class)->convertFlexFormContentToArray($storageRecord['configuration']);
+        } else {
+            $this->configuration = [];
+        }
         $this->capabilities =
             ($this->storageRecord['is_browsable'] ?? null ? self::CAPABILITY_BROWSABLE : 0) |
             ($this->storageRecord['is_public'] ?? null ? self::CAPABILITY_PUBLIC : 0) |
@@ -346,6 +356,17 @@ class ResourceStorage implements ResourceStorageInterface
         return true;
     }
 
+    /**
+     * Returns true if this storage is a virtual storage that provides
+     * access to all files in the project root.
+     *
+     * @internal
+     */
+    public function isFallbackStorage(): bool
+    {
+        return $this->getUid() === 0;
+    }
+
     /*********************************
      * Capabilities
      ********************************/
@@ -427,7 +448,7 @@ class ResourceStorage implements ResourceStorageInterface
      * @param bool $useFilters Whether storage filters should be applied
      * @return FileSearchResultInterface
      */
-    public function searchFiles(FileSearchDemand $searchDemand, Folder $folder = null, bool $useFilters = true): FileSearchResultInterface
+    public function searchFiles(FileSearchDemand $searchDemand, ?Folder $folder = null, bool $useFilters = true): FileSearchResultInterface
     {
         $folder = $folder ?? $this->getRootLevelFolder();
         if (!$folder->checkActionPermission('read')) {
@@ -469,8 +490,10 @@ class ResourceStorage implements ResourceStorageInterface
                 $this->isOnline = false;
             }
             if ($this->isOnline !== false) {
-                // all files are ALWAYS available in the frontend
-                if (TYPO3_MODE === 'FE') {
+                if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+                    && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
+                ) {
+                    // All files are ALWAYS available in the frontend
                     $this->isOnline = true;
                 } else {
                     // check if the storage is disabled temporary for now
@@ -555,7 +578,7 @@ class ResourceStorage implements ResourceStorageInterface
             throw new FolderDoesNotExistException('Folder for file mount ' . $folderIdentifier . ' does not exist.', 1334427099);
         }
         $data = $this->driver->getFolderInfoByIdentifier($folderIdentifier);
-        $folderObject = $this->getResourceFactoryInstance()->createFolderObject($this, $data['identifier'], $data['name']);
+        $folderObject = $this->createFolderObject($data['identifier'], $data['name']);
         // Use the canonical identifier instead of the user provided one!
         $folderIdentifier = $folderObject->getIdentifier();
         if (
@@ -570,7 +593,7 @@ class ResourceStorage implements ResourceStorageInterface
             $additionalData = [
                 'path' => $folderIdentifier,
                 'title' => $folderIdentifier,
-                'folder' => $folderObject
+                'folder' => $folderObject,
             ];
         } else {
             $additionalData['folder'] = $folderObject;
@@ -715,7 +738,7 @@ class ResourceStorage implements ResourceStorageInterface
             return false;
         }
         // Check 3: No action allowed on files for denied file extensions
-        if (!$this->checkFileExtensionPermission($file->getName())) {
+        if (!$this->checkValidFileExtension($file)) {
             return false;
         }
         $isReadCheck = false;
@@ -767,10 +790,10 @@ class ResourceStorage implements ResourceStorageInterface
      * See the checkFileActionPermission() method above for the reasons.
      *
      * @param string $action
-     * @param Folder $folder
+     * @param Folder|null $folder
      * @return bool
      */
-    public function checkFolderActionPermission($action, Folder $folder = null)
+    public function checkFolderActionPermission($action, ?Folder $folder = null)
     {
         // Check 1: Does the user have permission to perform the action? e.g. "writeFolder"
         if ($this->checkUserActionPermission($action, 'Folder') === false) {
@@ -815,34 +838,6 @@ class ResourceStorage implements ResourceStorageInterface
     }
 
     /**
-     * @param ResourceInterface $fileOrFolder
-     * @deprecated This method will be removed without substitution, use the ResourceStorage API instead
-     * @return bool
-     */
-    public function checkFileAndFolderNameFilters(ResourceInterface $fileOrFolder)
-    {
-        trigger_error(__METHOD__ . ' is deprecated. This method will be removed without substitution, use the ResourceStorage API instead', \E_USER_DEPRECATED);
-        foreach ($this->fileAndFolderNameFilters as $filter) {
-            if (is_callable($filter)) {
-                $result = call_user_func($filter, $fileOrFolder->getName(), $fileOrFolder->getIdentifier(), $fileOrFolder->getParentFolder()->getIdentifier(), [], $this->driver);
-                // We have to use -1 as the „don't include“ return value, as call_user_func() will return FALSE
-                // If calling the method succeeded and thus we can't use that as a return value.
-                if ($result === -1) {
-                    return false;
-                }
-                if ($result === false) {
-                    throw new \RuntimeException(
-                        'Could not apply file/folder name filter ' . $filter[0] . '::' . $filter[1],
-                        1525342106
-                    );
-                }
-            }
-        }
-
-        return true;
-    }
-
-    /**
      * If the fileName is given, checks it against the
      * TYPO3_CONF_VARS[BE][fileDenyPattern] + and if the file extension is allowed.
      *
@@ -856,12 +851,23 @@ class ResourceStorage implements ResourceStorageInterface
     }
 
     /**
+     * Check file extension of an existing file against the
+     * current file deny pattern.
+     */
+    protected function checkValidFileExtension(FileInterface $file): bool
+    {
+        $fileNameValidator = GeneralUtility::makeInstance(FileNameValidator::class);
+        return $fileNameValidator->isValid($file->getName()) &&
+            $fileNameValidator->isValid(basename($file->getIdentifier()));
+    }
+
+    /**
      * Assures read permission for given folder.
      *
-     * @param Folder $folder If a folder is given, mountpoints are checked. If not only user folder read permissions are checked.
+     * @param Folder|null $folder If a folder is given, mountpoints are checked. If not only user folder read permissions are checked.
      * @throws Exception\InsufficientFolderAccessPermissionsException
      */
-    protected function assureFolderReadPermission(Folder $folder = null)
+    protected function assureFolderReadPermission(?Folder $folder = null)
     {
         if (!$this->checkFolderActionPermission('read', $folder)) {
             if ($folder === null) {
@@ -922,7 +928,7 @@ class ResourceStorage implements ResourceStorageInterface
                 1375955429
             );
         }
-        if (!$this->checkFileExtensionPermission($file->getName())) {
+        if (!$this->checkValidFileExtension($file)) {
             throw new IllegalFileExtensionException(
                 'You are not allowed to use that file extension. File: "' . $file->getName() . '"',
                 1375955430
@@ -944,7 +950,7 @@ class ResourceStorage implements ResourceStorageInterface
         if (!$this->checkFileActionPermission('write', $file)) {
             throw new InsufficientFileWritePermissionsException('Writing to file "' . $file->getIdentifier() . '" is not allowed.', 1330121088);
         }
-        if (!$this->checkFileExtensionPermission($file->getName())) {
+        if (!$this->checkValidFileExtension($file)) {
             throw new IllegalFileExtensionException('You are not allowed to edit a file with extension "' . $file->getExtension() . '"', 1366711933);
         }
     }
@@ -979,7 +985,7 @@ class ResourceStorage implements ResourceStorageInterface
     protected function assureFileDeletePermissions(FileInterface $file)
     {
         // Check for disallowed file extensions
-        if (!$this->checkFileExtensionPermission($file->getName())) {
+        if (!$this->checkValidFileExtension($file)) {
             throw new IllegalFileExtensionException('You are not allowed to delete a file with extension "' . $file->getExtension() . '"', 1377778916);
         }
         // Check further permissions if file is not a processed file
@@ -1098,7 +1104,7 @@ class ResourceStorage implements ResourceStorageInterface
     protected function assureFileRenamePermissions(FileInterface $file, $targetFileName)
     {
         // Check if file extension is allowed
-        if (!$this->checkFileExtensionPermission($targetFileName) || !$this->checkFileExtensionPermission($file->getName())) {
+        if (!$this->checkFileExtensionPermission($targetFileName) || !$this->checkValidFileExtension($file)) {
             throw new IllegalFileExtensionException('You are not allowed to rename a file with this extension. File given: "' . $file->getName() . '"', 1371466663);
         }
         // Check if user is allowed to rename
@@ -1143,7 +1149,7 @@ class ResourceStorage implements ResourceStorageInterface
             throw new InsufficientFolderWritePermissionsException('You are not allowed to write to the target folder "' . $targetFolder->getIdentifier() . '"', 1319550435);
         }
         // Check for a valid file extension
-        if (!$this->checkFileExtensionPermission($targetFileName) || !$this->checkFileExtensionPermission($file->getName())) {
+        if (!$this->checkFileExtensionPermission($targetFileName) || !$this->checkValidFileExtension($file)) {
             throw new IllegalFileExtensionException('You are not allowed to copy a file of that type.', 1319553317);
         }
     }
@@ -1230,7 +1236,7 @@ class ResourceStorage implements ResourceStorageInterface
      *
      * @return string
      */
-    public function sanitizeFileName($fileName, Folder $targetFolder = null)
+    public function sanitizeFileName($fileName, ?Folder $targetFolder = null)
     {
         $targetFolder = $targetFolder ?: $this->getDefaultFolder();
         $fileName = $this->driver->sanitizeFileName($fileName);
@@ -1286,7 +1292,7 @@ class ResourceStorage implements ResourceStorageInterface
         }
 
         $fileIdentifier = $this->driver->addFile($localFilePath, $targetFolder->getIdentifier(), $targetFileName, $removeOriginal);
-        $file = $this->getResourceFactoryInstance()->getFileObjectByStorageAndIdentifier($this->getUid(), $fileIdentifier);
+        $file = $this->getFileByIdentifier($fileIdentifier);
 
         if ($replaceExisting && $file instanceof File) {
             $this->getIndexer()->updateIndexEntry($file);
@@ -1303,12 +1309,12 @@ class ResourceStorage implements ResourceStorageInterface
      *
      * @param string $localFilePath
      * @param ProcessedFile $processedFile
-     * @param Folder $processingFolder
+     * @param Folder|null $processingFolder
      * @return FileInterface
      * @throws \InvalidArgumentException
      * @internal use only
      */
-    public function updateProcessedFile($localFilePath, ProcessedFile $processedFile, Folder $processingFolder = null)
+    public function updateProcessedFile($localFilePath, ProcessedFile $processedFile, ?Folder $processingFolder = null)
     {
         if (!file_exists($localFilePath)) {
             throw new \InvalidArgumentException('File "' . $localFilePath . '" does not exist.', 1319552746);
@@ -1376,11 +1382,14 @@ class ResourceStorage implements ResourceStorageInterface
      * some web-based authentication. You have to take care of this yourself.
      *
      * @param ResourceInterface $resourceObject The file or folder object
-     * @param bool $relativeToCurrentScript Determines whether the URL returned should be relative to the current script, in case it is relative at all (only for the LocalDriver)
+     * @param bool $relativeToCurrentScript Determines whether the URL returned should be relative to the current script, in case it is relative at all (only for the LocalDriver). Deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
      * @return string|null NULL if file is missing or deleted, the generated url otherwise
      */
     public function getPublicUrl(ResourceInterface $resourceObject, $relativeToCurrentScript = false)
     {
+        if ($relativeToCurrentScript !== false) {
+            trigger_error('FAL API usage with "getPublicUrl" returning a relative path will be removed in TYPO3 v12.0.', E_USER_DEPRECATED);
+        }
         $publicUrl = null;
         if ($this->isOnline()) {
             // Pre-process the public URL by an accordant event
@@ -1389,7 +1398,7 @@ class ResourceStorage implements ResourceStorageInterface
             if (
                 $publicUrl === null
                 && $resourceObject instanceof File
-                && ($helper = OnlineMediaHelperRegistry::getInstance()->getOnlineMediaHelper($resourceObject)) !== false
+                && ($helper = GeneralUtility::makeInstance(OnlineMediaHelperRegistry::class)->getOnlineMediaHelper($resourceObject)) !== false
             ) {
                 $publicUrl = $helper->getPublicUrl($resourceObject, $relativeToCurrentScript);
             }
@@ -1469,11 +1478,36 @@ class ResourceStorage implements ResourceStorageInterface
      */
     public function getFile($identifier)
     {
-        $file = $this->getFileFactory()->getFileObjectByStorageAndIdentifier($this->getUid(), $identifier);
+        $file = $this->getFileByIdentifier($identifier);
         if (!$this->driver->fileExists($identifier)) {
             $file->setMissing(true);
         }
         return $file;
+    }
+
+    /**
+     * Gets a file object from storage by file identifier
+     * If the file is outside of the process folder, it gets indexed and returned as file object afterwards
+     * If the file is within processing folder, the file object will be directly returned
+     *
+     * @param string $fileIdentifier
+     * @return File|ProcessedFile|null
+     */
+    public function getFileByIdentifier(string $fileIdentifier)
+    {
+        if (!$this->isWithinProcessingFolder($fileIdentifier)) {
+            $fileData = $this->getFileIndexRepository()->findOneByStorageAndIdentifier($this, $fileIdentifier);
+            if ($fileData === false) {
+                return $this->getIndexer()->createIndexEntry($fileIdentifier);
+            }
+            return $this->getResourceFactoryInstance()->getFileObject($fileData['uid'], $fileData);
+        }
+        return $this->getProcessedFileRepository()->findByStorageAndIdentifier($this, $fileIdentifier);
+    }
+
+    protected function getProcessedFileRepository(): ProcessedFileRepository
+    {
+        return GeneralUtility::makeInstance(ProcessedFileRepository::class);
     }
 
     /**
@@ -1518,13 +1552,26 @@ class ResourceStorage implements ResourceStorageInterface
     }
 
     /**
+     * Returns a filter for files generated by EXT:impexp
+     *
+     * @return array<int, ImportExportFilter|string>
+     * @internal
+     */
+    public function getImportExportFilter(): array
+    {
+        $filter = GeneralUtility::makeInstance(ImportExportFilter::class);
+
+        return [$filter, 'filterImportExportFilesAndFolders'];
+    }
+
+    /**
      * Returns the file and folder name filters used by this storage.
      *
      * @return array
      */
     public function getFileAndFolderNameFilters()
     {
-        return $this->fileAndFolderNameFilters;
+        return array_merge($this->fileAndFolderNameFilters, [$this->getImportExportFilter()]);
     }
 
     /**
@@ -1565,7 +1612,7 @@ class ResourceStorage implements ResourceStorageInterface
     public function getFileInFolder($fileName, Folder $folder)
     {
         $identifier = $this->driver->getFileInFolder($fileName, $folder->getIdentifier());
-        return $this->getFileFactory()->getFileObjectByStorageAndIdentifier($this->getUid(), $identifier);
+        return $this->getFileByIdentifier($identifier);
     }
 
     /**
@@ -1589,7 +1636,7 @@ class ResourceStorage implements ResourceStorageInterface
 
         $rows = $this->getFileIndexRepository()->findByFolder($folder);
 
-        $filters = $useFilters == true ? $this->fileAndFolderNameFilters : [];
+        $filters = $useFilters == true ? $this->getFileAndFolderNameFilters() : [];
         $fileIdentifiers = array_values($this->driver->getFilesInFolder($folder->getIdentifier(), $start, $maxNumberOfItems, $recursive, $filters, $sort, $sortRev));
 
         $items = [];
@@ -1597,7 +1644,7 @@ class ResourceStorage implements ResourceStorageInterface
             if (isset($rows[$identifier])) {
                 $fileObject = $this->getFileFactory()->getFileObject($rows[$identifier]['uid'], $rows[$identifier]);
             } else {
-                $fileObject = $this->getFileFactory()->getFileObjectByStorageAndIdentifier($this->getUid(), $identifier);
+                $fileObject = $this->getFileByIdentifier($identifier);
             }
             if ($fileObject instanceof FileInterface) {
                 $key = $fileObject->getName();
@@ -1619,7 +1666,7 @@ class ResourceStorage implements ResourceStorageInterface
      */
     public function getFileIdentifiersInFolder($folderIdentifier, $useFilters = true, $recursive = false)
     {
-        $filters = $useFilters == true ? $this->fileAndFolderNameFilters : [];
+        $filters = $useFilters == true ? $this->getFileAndFolderNameFilters() : [];
         return $this->driver->getFilesInFolder($folderIdentifier, 0, 0, $recursive, $filters);
     }
 
@@ -1633,7 +1680,7 @@ class ResourceStorage implements ResourceStorageInterface
     public function countFilesInFolder(Folder $folder, $useFilters = true, $recursive = false)
     {
         $this->assureFolderReadPermission($folder);
-        $filters = $useFilters ? $this->fileAndFolderNameFilters : [];
+        $filters = $useFilters ? $this->getFileAndFolderNameFilters() : [];
         return $this->driver->countFilesInFolder($folder->getIdentifier(), $recursive, $filters);
     }
 
@@ -1645,7 +1692,7 @@ class ResourceStorage implements ResourceStorageInterface
      */
     public function getFolderIdentifiersInFolder($folderIdentifier, $useFilters = true, $recursive = false)
     {
-        $filters = $useFilters == true ? $this->fileAndFolderNameFilters : [];
+        $filters = $useFilters == true ? $this->getFileAndFolderNameFilters() : [];
         return $this->driver->getFoldersInFolder($folderIdentifier, 0, 0, $recursive, $filters);
     }
 
@@ -1674,7 +1721,6 @@ class ResourceStorage implements ResourceStorageInterface
         if ($this->processingFolders === null) {
             $this->processingFolders = [];
             $this->processingFolders[] = $this->getProcessingFolder();
-            /** @var StorageRepository $storageRepository */
             $storageRepository = GeneralUtility::makeInstance(StorageRepository::class);
             $allStorages = $storageRepository->findAll();
             foreach ($allStorages as $storage) {
@@ -1684,7 +1730,7 @@ class ResourceStorage implements ResourceStorageInterface
                 if (empty($processingFolderIdentifier) || (int)$storageUid !== $this->getUid()) {
                     continue;
                 }
-                $potentialProcessingFolder = $this->getResourceFactoryInstance()->createFolderObject($this, $processingFolderIdentifier, $processingFolderIdentifier);
+                $potentialProcessingFolder = $this->createFolderObject($processingFolderIdentifier, $processingFolderIdentifier);
                 if ($potentialProcessingFolder->getStorage() === $this && $potentialProcessingFolder->getIdentifier() !== $this->getProcessingFolder()->getIdentifier()) {
                     $this->processingFolders[] = $potentialProcessingFolder;
                 }
@@ -1745,16 +1791,17 @@ class ResourceStorage implements ResourceStorageInterface
      *
      * @param FileInterface $file
      * @param bool $asDownload If set Content-Disposition attachment is sent, inline otherwise
-     * @param string $alternativeFilename the filename for the download (if $asDownload is set)
-     * @param string $overrideMimeType If set this will be used as Content-Type header instead of the automatically detected mime type.
+     * @param string|null $alternativeFilename the filename for the download (if $asDownload is set)
+     * @param string|null $overrideMimeType If set this will be used as Content-Type header instead of the automatically detected mime type.
      * @return ResponseInterface
      */
     public function streamFile(
         FileInterface $file,
         bool $asDownload = false,
-        string $alternativeFilename = null,
-        string $overrideMimeType = null
+        ?string $alternativeFilename = null,
+        ?string $overrideMimeType = null
     ): ResponseInterface {
+        $this->assureFileReadPermission($file);
         if (!$this->driver instanceof StreamableDriverInterface) {
             return $this->getPseudoStream($file, $asDownload, $alternativeFilename, $overrideMimeType);
         }
@@ -1772,25 +1819,26 @@ class ResourceStorage implements ResourceStorageInterface
      *
      * @param FileInterface $file
      * @param bool $asDownload If set Content-Disposition attachment is sent, inline otherwise
-     * @param string $alternativeFilename the filename for the download (if $asDownload is set)
-     * @param string $overrideMimeType If set this will be used as Content-Type header instead of the automatically detected mime type.
+     * @param string|null $alternativeFilename the filename for the download (if $asDownload is set)
+     * @param string|null $overrideMimeType If set this will be used as Content-Type header instead of the automatically detected mime type.
      * @return ResponseInterface
      */
     protected function getPseudoStream(
         FileInterface $file,
         bool $asDownload = false,
-        string $alternativeFilename = null,
-        string $overrideMimeType = null
+        ?string $alternativeFilename = null,
+        ?string $overrideMimeType = null
     ) {
         $downloadName = $alternativeFilename ?: $file->getName();
         $contentDisposition = $asDownload ? 'attachment' : 'inline';
 
         $stream = new FalDumpFileContentsDecoratorStream($file->getIdentifier(), $this->driver, $file->getSize());
+        $fileInfo = $this->driver->getFileInfoByIdentifier($file->getIdentifier(), ['mtime']);
         $headers = [
             'Content-Disposition' => $contentDisposition . '; filename="' . $downloadName . '"',
             'Content-Type' => $overrideMimeType ?: $file->getMimeType(),
             'Content-Length' => (string)$file->getSize(),
-            'Last-Modified' => gmdate('D, d M Y H:i:s', array_pop($this->driver->getFileInfoByIdentifier($file->getIdentifier(), ['mtime']))) . ' GMT',
+            'Last-Modified' => gmdate('D, d M Y H:i:s', array_pop($fileInfo)) . ' GMT',
             // Cache-Control header is needed here to solve an issue with browser IE8 and lower
             // See for more information: http://support.microsoft.com/kb/323308
             'Cache-Control' => '',
@@ -1850,7 +1898,7 @@ class ResourceStorage implements ResourceStorageInterface
         $this->eventDispatcher->dispatch(
             new AfterFileCreatedEvent($newFileIdentifier, $targetFolderObject)
         );
-        return $this->getResourceFactoryInstance()->getFileObjectByStorageAndIdentifier($this->getUid(), $newFileIdentifier);
+        return $this->getFileByIdentifier($newFileIdentifier);
     }
 
     /**
@@ -1945,7 +1993,15 @@ class ResourceStorage implements ResourceStorageInterface
             $tempPath = $file->getForLocalProcessing();
             $newFileObjectIdentifier = $this->driver->addFile($tempPath, $targetFolder->getIdentifier(), $sanitizedTargetFileName);
         }
-        $newFileObject = $this->getResourceFactoryInstance()->getFileObjectByStorageAndIdentifier($this->getUid(), $newFileObjectIdentifier);
+        $newFileObject = $this->getFileByIdentifier($newFileObjectIdentifier);
+
+        // In case we deal with a file, also copy corresponding metadata
+        if ($file instanceof File && $newFileObject !== null) {
+            $metaDataAspect = $newFileObject->getMetaData();
+            // Add meta data of file while keeping existing properties like "file", "uid", etc.
+            $metaDataAspect->add(array_replace($file->getMetaData()->get(), $metaDataAspect->get()));
+            $metaDataAspect->save();
+        }
 
         $this->eventDispatcher->dispatch(
             new AfterFileCopiedEvent($file, $targetFolder, $newFileObjectIdentifier, $newFileObject)
@@ -2063,7 +2119,7 @@ class ResourceStorage implements ResourceStorageInterface
             } elseif ($conflictMode->equals(DuplicationBehavior::CANCEL)) {
                 throw $exception;
             } elseif ($conflictMode->equals(DuplicationBehavior::REPLACE)) {
-                $sourceFileIdentifier = substr($file->getCombinedIdentifier(), 0, (int)strrpos($file->getCombinedIdentifier(), '/') + 1) . $targetFileName;
+                $sourceFileIdentifier = substr($file->getCombinedIdentifier(), 0, (int)strrpos($file->getCombinedIdentifier(), '/') + 1) . $sanitizedTargetFileName;
                 $sourceFile = $this->getResourceFactoryInstance()->getFileObjectFromCombinedIdentifier($sourceFileIdentifier);
                 $file = $this->replaceFile($sourceFile, Environment::getPublicPath() . '/' . $file->getPublicUrl());
             }
@@ -2111,12 +2167,12 @@ class ResourceStorage implements ResourceStorageInterface
      * Adds an uploaded file into the Storage. Previously in \TYPO3\CMS\Core\Utility\File\ExtendedFileUtility::file_upload()
      *
      * @param array $uploadedFileData contains information about the uploaded file given by $_FILES['file1']
-     * @param Folder $targetFolder the target folder
-     * @param string $targetFileName the file name to be written
+     * @param Folder|null $targetFolder the target folder
+     * @param string|null $targetFileName the file name to be written
      * @param string $conflictMode a value of the DuplicationBehavior enumeration
      * @return FileInterface The file object
      */
-    public function addUploadedFile(array $uploadedFileData, Folder $targetFolder = null, $targetFileName = null, $conflictMode = DuplicationBehavior::CANCEL)
+    public function addUploadedFile(array $uploadedFileData, ?Folder $targetFolder = null, $targetFileName = null, $conflictMode = DuplicationBehavior::CANCEL)
     {
         $conflictMode = DuplicationBehavior::cast($conflictMode);
         $localFilePath = $uploadedFileData['tmp_name'];
@@ -2124,7 +2180,7 @@ class ResourceStorage implements ResourceStorageInterface
             $targetFolder = $this->getDefaultFolder();
         }
         if ($targetFileName === null) {
-            $targetFileName = $uploadedFileData['name'];
+            $targetFileName = \Normalizer::normalize($uploadedFileData['name']);
         }
         $targetFileName = $this->driver->sanitizeFileName($targetFileName);
 
@@ -2182,10 +2238,8 @@ class ResourceStorage implements ResourceStorageInterface
     public function moveFolder(Folder $folderToMove, Folder $targetParentFolder, $newFolderName = null, $conflictMode = DuplicationBehavior::RENAME)
     {
         // @todo add tests
-        $originalFolder = $folderToMove->getParentFolder();
         $this->assureFolderMovePermissions($folderToMove, $targetParentFolder);
         $sourceStorage = $folderToMove->getStorage();
-        $returnObject = null;
         $sanitizedNewFolderName = $this->driver->sanitizeFileName($newFolderName ?: $folderToMove->getName());
         // @todo check if folder already exists in $targetParentFolder, handle this conflict then
         $this->eventDispatcher->dispatch(
@@ -2311,7 +2365,6 @@ class ResourceStorage implements ResourceStorageInterface
      */
     public function renameFolder($folderObject, $newName)
     {
-
         // Renaming the folder should check if the parent folder is writable
         // We cannot do this however because we cannot extract the parent folder from a folder currently
         if (!$this->checkFolderActionPermission('rename', $folderObject)) {
@@ -2319,7 +2372,6 @@ class ResourceStorage implements ResourceStorageInterface
         }
 
         $sanitizedNewName = $this->driver->sanitizeFileName($newName);
-        $returnObject = null;
         if ($this->driver->folderExistsInFolder($sanitizedNewName, $folderObject->getIdentifier())) {
             throw new \InvalidArgumentException('The folder ' . $sanitizedNewName . ' already exists in folder ' . $folderObject->getIdentifier(), 1325418870);
         }
@@ -2337,7 +2389,7 @@ class ResourceStorage implements ResourceStorageInterface
         $returnObject = $this->getFolder($fileMappings[$folderObject->getIdentifier()]);
 
         $this->eventDispatcher->dispatch(
-            new AfterFolderRenamedEvent($returnObject)
+            new AfterFolderRenamedEvent($returnObject, $folderObject)
         );
         return $returnObject;
     }
@@ -2406,11 +2458,11 @@ class ResourceStorage implements ResourceStorageInterface
      *                     If a driver does not support the given property, it
      *                     should fall back to "name".
      * @param bool $sortRev TRUE to indicate reverse sorting (last to first)
-     * @return Folder[]
+     * @return array<string|int, Folder>
      */
     public function getFoldersInFolder(Folder $folder, $start = 0, $maxNumberOfItems = 0, $useFilters = true, $recursive = false, $sort = '', $sortRev = false)
     {
-        $filters = $useFilters == true ? $this->fileAndFolderNameFilters : [];
+        $filters = $useFilters == true ? $this->getFileAndFolderNameFilters() : [];
 
         $folderIdentifiers = $this->driver->getFoldersInFolder($folder->getIdentifier(), $start, $maxNumberOfItems, $recursive, $filters, $sort, $sortRev);
 
@@ -2421,8 +2473,10 @@ class ResourceStorage implements ResourceStorageInterface
                 unset($folderIdentifiers[$processingIdentifier]);
             }
         }
+
         $folders = [];
         foreach ($folderIdentifiers as $folderIdentifier) {
+            // The folder identifier can also be an int-like string, resulting in int array keys.
             $folders[$folderIdentifier] = $this->getFolder($folderIdentifier, true);
         }
         return $folders;
@@ -2438,7 +2492,7 @@ class ResourceStorage implements ResourceStorageInterface
     public function countFoldersInFolder(Folder $folder, $useFilters = true, $recursive = false)
     {
         $this->assureFolderReadPermission($folder);
-        $filters = $useFilters ? $this->fileAndFolderNameFilters : [];
+        $filters = $useFilters ? $this->getFileAndFolderNameFilters() : [];
         return $this->driver->countFoldersInFolder($folder->getIdentifier(), $recursive, $filters);
     }
 
@@ -2473,14 +2527,14 @@ class ResourceStorage implements ResourceStorageInterface
      * previously in \TYPO3\CMS\Core\Utility\File\ExtendedFileUtility::func_newfolder()
      *
      * @param string $folderName The new folder name
-     * @param Folder $parentFolder (optional) the parent folder to create the new folder inside of. If not given, the root folder is used
+     * @param Folder|null $parentFolder (optional) the parent folder to create the new folder inside of. If not given, the root folder is used
      * @return Folder
      * @throws Exception\ExistingTargetFolderException
      * @throws Exception\InsufficientFolderAccessPermissionsException
      * @throws Exception\InsufficientFolderWritePermissionsException
      * @throws \Exception
      */
-    public function createFolder($folderName, Folder $parentFolder = null)
+    public function createFolder($folderName, ?Folder $parentFolder = null)
     {
         if ($parentFolder === null) {
             $parentFolder = $this->getRootLevelFolder();
@@ -2540,7 +2594,7 @@ class ResourceStorage implements ResourceStorageInterface
     public function getFolder($identifier, $returnInaccessibleFolderObject = false)
     {
         $data = $this->driver->getFolderInfoByIdentifier($identifier);
-        $folder = $this->getResourceFactoryInstance()->createFolderObject($this, $data['identifier'] ?? null, $data['name'] ?? null);
+        $folder = $this->createFolderObject($data['identifier'] ?? '', $data['name'] ?? '');
 
         try {
             $this->assureFolderReadPermission($folder);
@@ -2617,7 +2671,7 @@ class ResourceStorage implements ResourceStorageInterface
             $mount = reset($this->fileMounts);
             return $mount['folder'];
         }
-        return $this->getResourceFactoryInstance()->createFolderObject($this, $this->driver->getRootLevelFolder(), '');
+        return $this->createFolderObject($this->driver->getRootLevelFolder(), '');
     }
 
     /**
@@ -2651,7 +2705,7 @@ class ResourceStorage implements ResourceStorageInterface
         // numbers / unique-strings and see if we can find an available fileName
         // This removes _xx if appended to the file
         $theTempFileBody = preg_replace('/_[0-9][0-9]$/', '', $origFileInfo['filename']);
-        $theOrigExt = $origFileInfo['extension'] ? '.' . $origFileInfo['extension'] : '';
+        $theOrigExt = ($origFileInfo['extension'] ?? '') ? '.' . $origFileInfo['extension'] : '';
         for ($a = 1; $a <= $maxNumber + 1; $a++) {
             // First we try to append numbers
             if ($a <= $maxNumber) {
@@ -2683,7 +2737,7 @@ class ResourceStorage implements ResourceStorageInterface
      */
     protected function getFileIndexRepository()
     {
-        return FileIndexRepository::getInstance();
+        return GeneralUtility::makeInstance(FileIndexRepository::class);
     }
 
     /**
@@ -2716,7 +2770,7 @@ class ResourceStorage implements ResourceStorageInterface
             if (!empty($this->fileMounts[$identifier]['read_only'])) {
                 $folderRole = FolderInterface::ROLE_READONLY_MOUNT;
             }
-            if ($this->fileMounts[$identifier]['user_mount']) {
+            if ($this->fileMounts[$identifier]['user_mount'] ?? false) {
                 $folderRole = FolderInterface::ROLE_USER_MOUNT;
             }
         }
@@ -2731,10 +2785,10 @@ class ResourceStorage implements ResourceStorageInterface
      * Getter function to return the folder where the files can
      * be processed. Does not check for access rights here.
      *
-     * @param File $file Specific file you want to have the processing folder for
+     * @param File|null $file Specific file you want to have the processing folder for
      * @return Folder
      */
-    public function getProcessingFolder(File $file = null)
+    public function getProcessingFolder(?File $file = null)
     {
         // If a file is given, make sure to return the processing folder of the correct storage
         if ($file !== null && $file->getStorage()->getUid() !== $this->getUid()) {
@@ -2746,9 +2800,9 @@ class ResourceStorage implements ResourceStorageInterface
                 $processingFolder = $this->storageRecord['processingfolder'];
             }
             try {
-                if (strpos($processingFolder, ':') !== false) {
+                if (str_contains($processingFolder, ':')) {
                     [$storageUid, $processingFolderIdentifier] = explode(':', $processingFolder, 2);
-                    $storage = $this->getResourceFactoryInstance()->getStorageObject($storageUid);
+                    $storage = GeneralUtility::makeInstance(StorageRepository::class)->findByUid((int)$storageUid);
                     if ($storage->hasFolder($processingFolderIdentifier)) {
                         $this->processingFolder = $storage->getFolder($processingFolderIdentifier);
                     } else {
@@ -2782,7 +2836,7 @@ class ResourceStorage implements ResourceStorageInterface
                         }
                     } else {
                         $data = $this->driver->getFolderInfoByIdentifier($processingFolder);
-                        $this->processingFolder = $this->getResourceFactoryInstance()->createFolderObject($this, $data['identifier'], $data['name']);
+                        $this->processingFolder = $this->createFolderObject($data['identifier'], $data['name']);
                     }
                 }
             } catch (InsufficientFolderWritePermissionsException|ResourcePermissionsUnavailableException $e) {
@@ -2952,5 +3006,17 @@ class ResourceStorage implements ResourceStorageInterface
         } while ($recyclerFolder === null && !$isFolderLoop);
 
         return $recyclerFolder;
+    }
+
+    /**
+     * Creates a folder to directly access (a part of) a storage.
+     *
+     * @param string $identifier The path to the folder. Might also be a simple unique string, depending on the storage driver.
+     * @param string $name The name of the folder (e.g. the folder name)
+     * @return Folder
+     */
+    protected function createFolderObject(string $identifier, string $name)
+    {
+        return GeneralUtility::makeInstance(Folder::class, $this, $identifier, $name);
     }
 }

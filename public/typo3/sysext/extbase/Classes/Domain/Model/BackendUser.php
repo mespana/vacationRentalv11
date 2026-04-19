@@ -20,6 +20,8 @@ use TYPO3\CMS\Extbase\DomainObject\AbstractEntity;
 
 /**
  * This model represents a back-end user.
+ *
+ * @deprecated since v11, will be removed in v12. Do not use or extend this model.
  */
 class BackendUser extends AbstractEntity
 {
@@ -68,11 +70,6 @@ class BackendUser extends AbstractEntity
      * @var \DateTime|null
      */
     protected $lastLoginDateAndTime;
-
-    /**
-     * @var bool
-     */
-    protected $ipLockIsDisabled = false;
 
     /**
      * Gets the user name.
@@ -165,7 +162,7 @@ class BackendUser extends AbstractEntity
      *
      * @param \DateTime|null $dateAndTime the start date and time
      */
-    public function setStartDateAndTime(\DateTime $dateAndTime = null)
+    public function setStartDateAndTime(?\DateTime $dateAndTime = null)
     {
         $this->startDateAndTime = $dateAndTime;
     }
@@ -185,7 +182,7 @@ class BackendUser extends AbstractEntity
      *
      * @param \DateTime|null $dateAndTime the end date and time
      */
-    public function setEndDateAndTime(\DateTime $dateAndTime = null)
+    public function setEndDateAndTime(?\DateTime $dateAndTime = null)
     {
         $this->endDateAndTime = $dateAndTime;
     }
@@ -271,26 +268,6 @@ class BackendUser extends AbstractEntity
     }
 
     /**
-     * Sets whether the IP lock for this user is disabled.
-     *
-     * @param bool $disableIpLock whether the IP lock for this user is disabled
-     */
-    public function setIpLockIsDisabled($disableIpLock)
-    {
-        $this->ipLockIsDisabled = $disableIpLock;
-    }
-
-    /**
-     * Checks whether the IP lock for this user is disabled.
-     *
-     * @return bool whether the IP lock for this user is disabled
-     */
-    public function getIpLockIsDisabled()
-    {
-        return $this->ipLockIsDisabled;
-    }
-
-    /**
      * Gets this user's last login date and time.
      *
      * @return \DateTime|null this user's last login date and time, will be NULL if this user has never logged in before
@@ -305,7 +282,7 @@ class BackendUser extends AbstractEntity
      *
      * @param \DateTime|null $dateAndTime this user's last login date and time
      */
-    public function setLastLoginDateAndTime(\DateTime $dateAndTime = null)
+    public function setLastLoginDateAndTime(?\DateTime $dateAndTime = null)
     {
         $this->lastLoginDateAndTime = $dateAndTime;
     }

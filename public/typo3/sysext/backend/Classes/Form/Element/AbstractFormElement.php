@@ -16,11 +16,14 @@
 namespace TYPO3\CMS\Backend\Form\Element;
 
 use TYPO3\CMS\Backend\Form\AbstractNode;
+use TYPO3\CMS\Backend\Form\Behavior\OnFieldChangeTrait;
+use TYPO3\CMS\Backend\Form\Behavior\UpdateBitmaskOnFieldChange;
 use TYPO3\CMS\Backend\Form\NodeFactory;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
@@ -30,6 +33,8 @@ use TYPO3\CMS\Core\Utility\MathUtility;
  */
 abstract class AbstractFormElement extends AbstractNode
 {
+    use OnFieldChangeTrait;
+
     /**
      * Default width value for a couple of elements like text
      *
@@ -199,7 +204,8 @@ abstract class AbstractFormElement extends AbstractNode
                     $option = isset($formatOptions['option']) ? trim($formatOptions['option']) : '';
                     if ($option) {
                         if (isset($formatOptions['strftime']) && $formatOptions['strftime']) {
-                            $value = strftime($option, (int)$itemValue);
+                            // @todo Replace deprecated strftime in php 8.1. Suppress warning in v11.
+                            $value = @strftime($option, (int)$itemValue);
                         } else {
                             $value = date($option, (int)$itemValue);
                         }
@@ -257,8 +263,8 @@ abstract class AbstractFormElement extends AbstractNode
                 $itemValue = sprintf('%.' . $precision . 'f', $itemValue);
                 break;
             case 'number':
-                $format = isset($formatOptions['option']) ? trim($formatOptions['option']) : '';
-                $itemValue = sprintf('%' . $format, $itemValue);
+                $format = isset($formatOptions['option']) ? '%' . trim($formatOptions['option']) : '';
+                $itemValue = sprintf($format, $itemValue);
                 break;
             case 'md5':
                 $itemValue = md5($itemValue);
@@ -290,7 +296,8 @@ abstract class AbstractFormElement extends AbstractNode
             default:
                 // Do nothing e.g. when $format === ''
         }
-        return $itemValue;
+        // Make sure we have a string in the end. $itemValue could be null, for instance.
+        return (string)$itemValue;
     }
 
     /**
@@ -304,8 +311,45 @@ abstract class AbstractFormElement extends AbstractNode
         $compensationForLargeDocuments = 1.33;
         $compensationForFormFields = 12;
 
-        $size = round($size * $compensationForLargeDocuments);
-        return ceil($size * $compensationForFormFields);
+        $compensatedSize = round($size * $compensationForLargeDocuments);
+        return (int)ceil($compensatedSize * $compensationForFormFields);
+    }
+
+    /**
+     * Handle custom javascript `eval` implementations. $evalObject is a hook object
+     * for custom eval's. It is transferred to JS as a requireJsModule if possible.
+     * This is used by a couple of renderType's like various type="input", should
+     * be used with care and is internal for now.
+     *
+     * @param array $resultArray
+     * @param string $name
+     * @param object|null $evalObject
+     * @return array
+     * @internal
+     */
+    protected function resolveJavaScriptEvaluation(array $resultArray, string $name, ?object $evalObject): array
+    {
+        if (!is_object($evalObject) || !method_exists($evalObject, 'returnFieldJS')) {
+            return $resultArray;
+        }
+
+        $javaScriptEvaluation = $evalObject->returnFieldJS();
+        if ($javaScriptEvaluation instanceof JavaScriptModuleInstruction) {
+            // just use the module name and export-name
+            $resultArray['requireJsModules'][] = JavaScriptModuleInstruction::forRequireJS(
+                $javaScriptEvaluation->getName(),
+                $javaScriptEvaluation->getExportName()
+            )->invoke('registerCustomEvaluation', $name);
+        } else {
+            // @todo deprecate inline JavaScript in TYPO3 v12.0
+            $resultArray['additionalJavaScriptPost'][] = sprintf(
+                'TBE_EDITOR.customEvalFunctions[%s] = function(value) { %s };',
+                GeneralUtility::quoteJSvalue($name),
+                $javaScriptEvaluation
+            );
+        }
+
+        return $resultArray;
     }
 
     /***********************************************
@@ -319,17 +363,32 @@ abstract class AbstractFormElement extends AbstractNode
      * @param int $formElementValue The value of the checkbox (representing checkboxes with the bits)
      * @param int $checkbox Checkbox # (0-9?)
      * @param int $checkboxesCount Total number of checkboxes in the array.
-     * @param string $additionalJavaScript Additional JavaScript for the onclick handler.
-     * @return string The onclick attribute + possibly the checked-option set.
+     * @param array $fieldChangeFuncs `fieldChangeFunc` items for client-side handling
+     * @param bool $invert Inverts the state of the checkbox (but not of the bit value)
+     * @return string either `onclick` attr or `data-formengine-field-change-*` attrs + possibly the checked-option set
      * @internal
      */
-    protected function checkBoxParams($itemName, $formElementValue, $checkbox, $checkboxesCount, $additionalJavaScript = ''): string
-    {
-        $elementName = 'document.editform[' . GeneralUtility::quoteJSvalue($itemName) . ']';
+    protected function checkBoxParams(
+        string $itemName,
+        int $formElementValue,
+        int $checkbox,
+        int $checkboxesCount,
+        array $fieldChangeFuncs = [],
+        bool $invert = false
+    ): string {
+        array_unshift($fieldChangeFuncs, new UpdateBitmaskOnFieldChange(
+            $checkbox,
+            $checkboxesCount,
+            $invert,
+            $itemName
+        ));
         $checkboxPow = 2 ** $checkbox;
-        $onClick = $elementName . '.value=this.checked?(' . $elementName . '.value|' . $checkboxPow . '):('
-            . $elementName . '.value&' . ((2 ** $checkboxesCount) - 1 - $checkboxPow) . ');' . $additionalJavaScript;
-        return ' onclick="' . htmlspecialchars($onClick) . '"' . ($formElementValue & $checkboxPow ? ' checked="checked"' : '');
+        $checked = $formElementValue & $checkboxPow;
+        $attrs = $this->getOnFieldChangeAttrs('click', $fieldChangeFuncs);
+        if ($checked xor $invert) {
+            $attrs['checked'] = 'checked';
+        }
+        return GeneralUtility::implodeAttributes($attrs, true);
     }
 
     /**
@@ -343,30 +402,30 @@ abstract class AbstractFormElement extends AbstractNode
     protected function calculateColumnMarkup(int $cols): array
     {
         $colWidth = (int)floor(12 / $cols);
-        $colClass = 'col-md-12';
+        $colClass = 'col';
         $colClear = [];
         if ($colWidth === 6) {
-            $colClass = 'col-sm-6';
+            $colClass = 'col col-sm-6';
             $colClear = [
-                2 => 'visible-sm-block visible-md-block visible-lg-block',
+                2 => 'd-sm-block',
             ];
         } elseif ($colWidth === 4) {
-            $colClass = 'col-sm-4';
+            $colClass = 'col col-sm-4';
             $colClear = [
-                3 => 'visible-sm-block visible-md-block visible-lg-block',
+                3 => 'd-sm-block',
             ];
         } elseif ($colWidth === 3) {
-            $colClass = 'col-sm-6 col-md-3';
+            $colClass = 'col col-sm-6 col-md-3';
             $colClear = [
-                2 => 'visible-sm-block',
-                4 => 'visible-md-block visible-lg-block',
+                2 => 'd-sm-block d-md-none',
+                4 => 'd-sm-block d-md-block d-lg-none',
             ];
         } elseif ($colWidth <= 2) {
-            $colClass = 'checkbox-column col-sm-6 col-md-3 col-lg-2';
+            $colClass = 'checkbox-column col col-sm-6 col-md-3 col-lg-2';
             $colClear = [
-                2 => 'visible-sm-block',
-                4 => 'visible-md-block',
-                6 => 'visible-lg-block'
+                2 => 'd-sm-block',
+                4 => 'd-sm-block d-md-block d-lg-none',
+                6 => 'd-sm-block d-md-block d-lg-block d-xl-none',
             ];
         }
         return [$colClass, $colClear];
@@ -379,9 +438,9 @@ abstract class AbstractFormElement extends AbstractNode
      * @param string|int $value The value which can also be an integer
      * @return string
      */
-    protected function appendValueToLabelInDebugMode($label, $value)
+    protected function appendValueToLabelInDebugMode($label, $value): string
     {
-        if ($value !== '' && $GLOBALS['TYPO3_CONF_VARS']['BE']['debug'] && $this->getBackendUser()->isAdmin()) {
+        if ($value !== '' && $this->getBackendUser()->shallDisplayDebugInformation()) {
             return $label . ' [' . $value . ']';
         }
 

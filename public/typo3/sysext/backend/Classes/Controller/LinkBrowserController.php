@@ -19,10 +19,8 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Http\JsonResponse;
-use TYPO3\CMS\Core\LinkHandling\LinkService;
-use TYPO3\CMS\Core\Page\PageRenderer;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\HttpUtility;
 use TYPO3\CMS\Frontend\Service\TypoLinkCodecService;
 use TYPO3\CMS\Recordlist\Controller\AbstractLinkBrowserController;
 
@@ -43,8 +41,7 @@ class LinkBrowserController extends AbstractLinkBrowserController
         unset($currentLinkParts['additionalParams']);
 
         if (!empty($currentLinkParts['url'])) {
-            $linkService = GeneralUtility::makeInstance(LinkService::class);
-            $data = $linkService->resolve($currentLinkParts['url']);
+            $data = $this->linkService->resolve($currentLinkParts['url']);
             $currentLinkParts['type'] = $data['type'];
             unset($data['type']);
             $currentLinkParts['url'] = $data;
@@ -63,16 +60,25 @@ class LinkBrowserController extends AbstractLinkBrowserController
             $this->parameters['fieldChangeFunc'] = [];
         }
         unset($this->parameters['fieldChangeFunc']['alert']);
-        $update = [];
-        foreach ($this->parameters['fieldChangeFunc'] as $v) {
-            $update[] = 'FormEngineLinkBrowserAdapter.getParent().' . $v;
-        }
-        $inlineJS = implode(LF, $update);
 
-        $pageRenderer = GeneralUtility::makeInstance(PageRenderer::class);
-        $pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/FormEngineLinkBrowserAdapter', 'function(FormEngineLinkBrowserAdapter) {
-			FormEngineLinkBrowserAdapter.updateFunctions = function() {' . $inlineJS . '};
-		}');
+        if (($this->parameters['fieldChangeFuncType'] ?? null) === 'items') {
+            $this->pageRenderer->getJavaScriptRenderer()->addJavaScriptModuleInstruction(
+                JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/FormEngineLinkBrowserAdapter')
+                    // @todo use a proper constructor when migrating to TypeScript
+                    ->invoke('setOnFieldChangeItems', $this->parameters['fieldChangeFunc'])
+            );
+        } else {
+            // @deprecated
+            $update = [];
+            foreach ($this->parameters['fieldChangeFunc'] as $v) {
+                // @todo this is very special and only works when JS code invokes global `window` items
+                $update[] = 'FormEngineLinkBrowserAdapter.getParent().' . $v;
+            }
+            $inlineJS = implode(LF, $update);
+            $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/FormEngineLinkBrowserAdapter', 'function(FormEngineLinkBrowserAdapter) {
+    			FormEngineLinkBrowserAdapter.updateFunctions = function() {' . $inlineJS . '};
+    		}');
+        }
     }
 
     /**
@@ -114,32 +120,27 @@ class LinkBrowserController extends AbstractLinkBrowserController
             if ($handleFlexformSections && preg_match($pattern, $this->parameters['itemName'], $matches)) {
                 $originalName = $matches[1];
                 $cleanedName = $matches[2] . $matches[4];
-                foreach ($fieldChangeFunctions as &$value) {
-                    $value = str_replace($originalName, $cleanedName, $value);
-                }
-                unset($value);
+                $fieldChangeFunctions = $this->strReplaceRecursively(
+                    $originalName,
+                    $cleanedName,
+                    $fieldChangeFunctions
+                );
             }
             $result = hash_equals(GeneralUtility::hmac(serialize($fieldChangeFunctions), 'backend-link-browser'), $this->parameters['fieldChangeFuncHash']);
         }
         return $result;
     }
 
-    /**
-     * Get attributes for the body tag
-     *
-     * @return string[] Array of body-tag attributes
-     */
-    protected function getBodyTagAttributes()
+    protected function strReplaceRecursively(string $search, string $replace, array $array): array
     {
-        $formEngineParameters = [];
-        $parameters = parent::getBodyTagAttributes();
-
-        $formEngineParameters['fieldChangeFunc'] = $this->parameters['fieldChangeFunc'];
-        $formEngineParameters['fieldChangeFuncHash'] = GeneralUtility::hmac(serialize($this->parameters['fieldChangeFunc']), 'backend-link-browser');
-
-        $parameters['data-add-on-params'] .= HttpUtility::buildQueryString(['P' => $formEngineParameters], '&');
-
-        return $parameters;
+        foreach ($array as &$item) {
+            if (is_array($item)) {
+                $item = $this->strReplaceRecursively($search, $replace, $item);
+            } else {
+                $item = str_replace($search, $replace, $item);
+            }
+        }
+        return $array;
     }
 
     /**

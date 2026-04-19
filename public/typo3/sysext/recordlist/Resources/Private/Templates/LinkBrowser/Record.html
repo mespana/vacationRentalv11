@@ -1,14 +1,14 @@
-<div class="element-browser-panel element-browser-main">
-    <f:if condition="{tree}">
-        <div class="element-browser-main-sidebar">
-            <div class="element-browser-body">
-                {tree -> f:format.raw()}
-            </div>
-        </div>
-    </f:if>
-    <div class="element-browser-main-content">
-        <div class="element-browser-body">
-            {recordList -> f:format.raw()}
-        </div>
-    </div>
-</div>
+<f:layout name="LinkBrowser" />
+
+<f:section name="Navigation"><f:if condition="{treeEnabled}">
+    <typo3-backend-component-page-browser
+        class="scaffold-content-navigation-component"
+        tree-actions="{treeActions -> f:format.json()}"
+        alternative-entry-points="{pageTreeMountPoints -> f:format.json()}"
+        active-page="{expandedPage}">
+    </typo3-backend-component-page-browser>
+</f:if></f:section>
+
+<f:section name="Content">
+    {recordList -> f:format.raw()}
+</f:section>

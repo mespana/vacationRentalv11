@@ -16,7 +16,6 @@ CREATE TABLE cache_treelist (
 #
 CREATE TABLE fe_groups (
 	title varchar(50) DEFAULT '' NOT NULL,
-	lockToDomain varchar(50) DEFAULT '' NOT NULL,
 	subgroup tinytext,
 	TSconfig text
 );
@@ -32,7 +31,6 @@ CREATE TABLE fe_sessions (
 	ses_tstamp int(11) unsigned DEFAULT '0' NOT NULL,
 	ses_data mediumblob,
 	ses_permanent tinyint(1) unsigned DEFAULT '0' NOT NULL,
-	ses_anonymous tinyint(1) unsigned DEFAULT '0' NOT NULL,
 
 	PRIMARY KEY (ses_id),
 	KEY ses_tstamp (ses_tstamp)
@@ -44,7 +42,7 @@ CREATE TABLE fe_sessions (
 CREATE TABLE fe_users (
 	username varchar(255) DEFAULT '' NOT NULL,
 	password varchar(100) DEFAULT '' NOT NULL,
-	usergroup tinytext,
+	usergroup text,
 	name varchar(160) DEFAULT '' NOT NULL,
 	first_name varchar(50) DEFAULT '' NOT NULL,
 	middle_name varchar(50) DEFAULT '' NOT NULL,
@@ -53,7 +51,6 @@ CREATE TABLE fe_users (
 	telephone varchar(30) DEFAULT '' NOT NULL,
 	fax varchar(30) DEFAULT '' NOT NULL,
 	email varchar(255) DEFAULT '' NOT NULL,
-	lockToDomain varchar(50) DEFAULT '' NOT NULL,
 	uc blob,
 	title varchar(40) DEFAULT '' NOT NULL,
 	zip varchar(10) DEFAULT '' NOT NULL,
@@ -65,6 +62,7 @@ CREATE TABLE fe_users (
 	TSconfig text,
 	lastlogin int(10) unsigned DEFAULT '0' NOT NULL,
 	is_online int(10) unsigned DEFAULT '0' NOT NULL,
+	mfa mediumblob,
 
 	KEY parent (pid,username(100)),
 	KEY username (username(100)),
@@ -76,7 +74,6 @@ CREATE TABLE fe_users (
 #
 CREATE TABLE sys_template (
 	title varchar(255) DEFAULT '' NOT NULL,
-	sitetitle varchar(255) DEFAULT '' NOT NULL,
 	root tinyint(4) unsigned DEFAULT '0' NOT NULL,
 	clear tinyint(4) unsigned DEFAULT '0' NOT NULL,
 	include_static_file text,
@@ -135,7 +132,6 @@ CREATE TABLE tt_content (
 	accessibility_title varchar(30) DEFAULT '' NOT NULL,
 	accessibility_bypass tinyint(3) unsigned DEFAULT '0' NOT NULL,
 	accessibility_bypass_text varchar(30) DEFAULT '' NOT NULL,
-	selected_categories text,
 	category_field varchar(64) DEFAULT '' NOT NULL,
 	table_class varchar(60) DEFAULT '' NOT NULL,
 	table_caption varchar(255) DEFAULT NULL,

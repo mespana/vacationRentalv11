@@ -1,10 +1,13 @@
 <?php
-namespace TYPO3Fluid\Fluid\Tests;
+
+declare(strict_types=1);
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Tests;
 
 /**
  * Base test case for unit tests.
@@ -14,9 +17,6 @@ namespace TYPO3Fluid\Fluid\Tests;
  * at some point, specific behavior needs to be implemented for unit tests, your test cases
  * will profit from it automatically.
  *
- * @api
+ * @deprecated Will be removed in v4. Update .gitattributes to fully exclude tests/
  */
-abstract class UnitTestCase extends BaseTestCase
-{
-
-}
+abstract class UnitTestCase extends BaseTestCase {}

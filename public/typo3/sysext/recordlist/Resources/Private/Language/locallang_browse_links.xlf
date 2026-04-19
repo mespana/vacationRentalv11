@@ -93,6 +93,9 @@
 			<trans-unit id="setLink" resname="setLink">
 				<source>Set Link</source>
 			</trans-unit>
+			<trans-unit id="linkTo" resname="linkTo">
+				<source>Link to %s</source>
+			</trans-unit>
 			<trans-unit id="urlPlaceholder" resname="urlPlaceholder" translate="no">
 				<source>https://...</source>
 			</trans-unit>
@@ -131,6 +134,12 @@
 			</trans-unit>
 			<trans-unit id="displayThumbs" resname="displayThumbs">
 				<source>Display thumbnails</source>
+			</trans-unit>
+			<trans-unit id="no_files" resname="no_files">
+				<source>No files found in %s</source>
+			</trans-unit>
+			<trans-unit id="no_files_search" resname="no_files_search">
+				<source>No files found in %s for "%s"</source>
 			</trans-unit>
 		</body>
 	</file>

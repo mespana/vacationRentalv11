@@ -24,7 +24,7 @@ use TYPO3\CMS\Core\Utility\MathUtility;
  *
  * Highly inspired by https://github.com/phly/http/
  *
- * @internal Note that this is not public API yet.
+ * @internal Note that this is not public API, use PSR-17 interfaces instead
  */
 class Response extends Message implements ResponseInterface
 {
@@ -113,7 +113,7 @@ class Response extends Message implements ResponseInterface
         508 => 'Loop Detected',
         509 => 'Bandwidth Limit Exceeded',
         510 => 'Not Extended',
-        511 => 'Network Authentication Required'
+        511 => 'Network Authentication Required',
     ];
 
     /**

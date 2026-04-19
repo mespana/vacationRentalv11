@@ -15,15 +15,18 @@
 
 namespace TYPO3\CMS\Recordlist\RecordList;
 
+use Psr\EventDispatcher\EventDispatcherInterface;
+use TYPO3\CMS\Backend\Backend\Avatar\Avatar;
+use TYPO3\CMS\Backend\Clipboard\Clipboard;
 use TYPO3\CMS\Backend\Configuration\TranslationConfigurationProvider;
 use TYPO3\CMS\Backend\RecordList\RecordListGetTableHookInterface;
+use TYPO3\CMS\Backend\Routing\PreviewUriBuilder;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
-use TYPO3\CMS\Backend\Template\Components\ButtonBar;
-use TYPO3\CMS\Backend\Template\ModuleTemplate;
 use TYPO3\CMS\Backend\Tree\View\PageTreeView;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Cache\CacheManager;
+use TYPO3\CMS\Core\Configuration\Features;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
@@ -37,17 +40,16 @@ use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\LinkHandling\Exception\UnknownLinkHandlerException;
 use TYPO3\CMS\Core\LinkHandling\LinkService;
 use TYPO3\CMS\Core\Localization\LanguageService;
-use TYPO3\CMS\Core\Log\LogManager;
-use TYPO3\CMS\Core\Messaging\FlashMessage;
-use TYPO3\CMS\Core\Messaging\FlashMessageService;
 use TYPO3\CMS\Core\Service\DependencyOrderingService;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
-use TYPO3\CMS\Core\Utility\CsvUtility;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\HttpUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Versioning\VersionState;
+use TYPO3\CMS\Fluid\View\StandaloneView;
+use TYPO3\CMS\Recordlist\Event\ModifyRecordListHeaderColumnsEvent;
+use TYPO3\CMS\Recordlist\Event\ModifyRecordListRecordActionsEvent;
+use TYPO3\CMS\Recordlist\Event\ModifyRecordListTableActionsEvent;
 
 /**
  * Class for rendering of Web>List module
@@ -76,18 +78,11 @@ class DatabaseRecordList
     public $deniedNewTables = [];
 
     /**
-     * If TRUE, will disable the rendering of clipboard + control panels.
+     * If TRUE, will show the clipboard related actions in the table header.
      *
      * @var bool
      */
-    public $dontShowClipControlPanels = false;
-
-    /**
-     * If TRUE, will show the clipboard in the field list.
-     *
-     * @var bool
-     */
-    public $showClipboard = false;
+    public $showClipboardActions = false;
 
     /**
      * If TRUE, will DISABLE all control panels in lists. (Takes precedence)
@@ -104,18 +99,11 @@ class DatabaseRecordList
     public $clickMenuEnabled = true;
 
     /**
-     * Count of record rows in view
-     *
-     * @var int
-     */
-    public $totalRowCount;
-
-    /**
      * Space icon used for alignment
      *
      * @var string
      */
-    public $spaceIcon;
+    protected string $spaceIcon;
 
     /**
      * Disable single table view
@@ -136,20 +124,6 @@ class DatabaseRecordList
     public $pageRow = [];
 
     /**
-     * Contains page translation languages
-     *
-     * @var array
-     */
-    public $pageOverlays = [];
-
-    /**
-     * Contains sys language icons and titles
-     *
-     * @var array
-     */
-    public $languageIconTitles = [];
-
-    /**
      * Tables which should not list their translations
      *
      * @var string
@@ -157,18 +131,11 @@ class DatabaseRecordList
     public $hideTranslations = '';
 
     /**
-     * If set, the listing is returned as CSV instead.
-     *
-     * @var bool
-     */
-    public $csvOutput = false;
-
-    /**
      * Cache for record path
      *
      * @var mixed[]
      */
-    public $recPath_cache = [];
+    protected array $recPath_cache = [];
 
     /**
      * Field, to sort list by
@@ -178,26 +145,12 @@ class DatabaseRecordList
     public $sortField;
 
     /**
-     * default Max items shown per table in "multi-table mode", may be overridden by tables.php
-     *
-     * @var int
-     */
-    public $itemsLimitPerTable = 20;
-
-    /**
      * Module data
      *
      * @internal
      * @var array
      */
-    protected $moduleData =  [];
-
-    /**
-     * Keys are fieldnames and values are td-parameters to add in addElement(), please use $addElement_tdCSSClass for CSS-classes;
-     *
-     * @var array
-     */
-    public $addElement_tdParams = [];
+    protected array $moduleData = [];
 
     /**
      * Page id
@@ -211,14 +164,7 @@ class DatabaseRecordList
      *
      * @var string[]
      */
-    public $duplicateStack = [];
-
-    /**
-     * Current script name
-     *
-     * @var string
-     */
-    public $script = 'index.php';
+    protected array $duplicateStack = [];
 
     /**
      * If TRUE, records are listed only if a specific table is selected.
@@ -227,31 +173,7 @@ class DatabaseRecordList
      */
     public $listOnlyInSingleTableMode = false;
 
-    /**
-     * Script URL
-     *
-     * @var string
-     */
-    public $thisScript = '';
-
-    /**
-     * @var TranslationConfigurationProvider
-     */
-    public $translateTools;
-
-    /**
-     * default Max items shown per table in "single-table mode", may be overridden by tables.php
-     *
-     * @var int
-     */
-    public $itemsLimitSingleTable = 100;
-
-    /**
-     * Array of collapsed / uncollapsed tables in multi table view
-     *
-     * @var int[][]
-     */
-    public $tablesCollapsed = [];
+    protected TranslationConfigurationProvider $translateTools;
 
     /**
      * @var array[] Module configuration
@@ -259,25 +181,11 @@ class DatabaseRecordList
     public $modTSconfig;
 
     /**
-     * String with accumulated HTML content
-     *
-     * @var string
-     */
-    public $HTMLcode = '';
-
-    /**
      * Keys are fieldnames and values are td-css-classes to add in addElement();
      *
      * @var array
      */
-    public $addElement_tdCssClass = [];
-
-    /**
-     * Thumbnails on records containing files (pictures)
-     *
-     * @var bool
-     */
-    public $thumbs = false;
+    protected array $addElement_tdCssClass = [];
 
     /**
      * Used for tracking next/prev uids
@@ -287,18 +195,11 @@ class DatabaseRecordList
     public $currentTable = [];
 
     /**
-     * Indicates if all available fields for a user should be selected or not.
-     *
-     * @var int
-     */
-    public $allFields = 0;
-
-    /**
      * Number of records to show
      *
      * @var int
      */
-    public $showLimit = 0;
+    public int $showLimit = 0;
 
     /**
      * Decides the columns shown. Filled with values that refers to the keys of the data-array. $this->fieldArray[0] is the title column.
@@ -313,28 +214,6 @@ class DatabaseRecordList
      * @var string
      */
     public $hideTables = '';
-
-    /**
-     * Containing which fields to display in extended mode
-     *
-     * @var string[]
-     */
-    public $displayFields;
-
-    /**
-     * If set this is <td> CSS-classname for odd columns in addElement. Used with db_layout / pages section
-     *
-     * @var string
-     */
-    public $oddColumnsCssClass = '';
-
-    /**
-     * Not used in this class - but maybe extension classes...
-     * Max length of strings
-     *
-     * @var int
-     */
-    public $fixedL = 30;
 
     /**
      * Page select permissions
@@ -360,9 +239,9 @@ class DatabaseRecordList
     /**
      * Some permissions...
      *
-     * @var int
+     * @var Permission
      */
-    public $calcPerms = 0;
+    public $calcPerms;
 
     /**
      * Mode for what happens when a user clicks the title of a record.
@@ -372,30 +251,11 @@ class DatabaseRecordList
     public $clickTitleMode = '';
 
     /**
-     * @var int
-     */
-    public $showIcon = 1;
-
-    /**
      * Levels to search down.
      *
      * @var int
      */
-    public $searchLevels = 0;
-
-    /**
-     * "LIMIT " in SQL...
-     *
-     * @var int
-     */
-    public $iLimit = 0;
-
-    /**
-     * Set to the total number of items for a table when selecting.
-     *
-     * @var string
-     */
-    public $totalItems = '';
+    protected int $searchLevels = 0;
 
     /**
      * TSconfig which overwrites TCA-Settings
@@ -405,39 +265,18 @@ class DatabaseRecordList
     public $tableTSconfigOverTCA = [];
 
     /**
-     * Loaded with page record with version overlay if any.
-     *
-     * @var string[]
-     */
-    public $pageRecord = [];
-
-    /**
      * Fields to display for the current table
      *
-     * @var string[]
+     * @var string[][]
      */
     public $setFields = [];
 
     /**
-     * Counter increased for each element. Used to index elements for the JavaScript-code that transfers to the clipboard
+     * Paging for the single table view
      *
      * @var int
      */
-    public $counter = 0;
-
-    /**
-     * Pointer for browsing list
-     *
-     * @var int
-     */
-    public $firstElementNumber = 0;
-
-    /**
-     * Counting the elements no matter what...
-     *
-     * @var int
-     */
-    public $eCounter = 0;
+    protected $page = 0;
 
     /**
      * Search string
@@ -458,7 +297,7 @@ class DatabaseRecordList
      *
      * @var string
      */
-    public $duplicateField;
+    protected $duplicateField;
 
     /**
      * Specify a list of tables which are the only ones allowed to be displayed.
@@ -468,16 +307,9 @@ class DatabaseRecordList
     public $tableList = '';
 
     /**
-     * Used to accumulate CSV lines for CSV export.
-     *
-     * @var string[]
-     */
-    protected $csvLines = [];
-
-    /**
      * Clipboard object
      *
-     * @var \TYPO3\CMS\Backend\Clipboard\Clipboard
+     * @var Clipboard
      */
     public $clipObj;
 
@@ -489,55 +321,36 @@ class DatabaseRecordList
     public $CBnames = [];
 
     /**
+     * Whether the column selector should be displayed in the tables' header
+     *
+     * @var bool
+     * @internal
+     */
+    public bool $displayColumnSelector = true;
+
+    /**
+     * Whether the record download should be displayed in the tables' header
+     *
+     * @var bool
+     * @internal
+     */
+    public bool $displayRecordDownload = true;
+
+    /**
      * [$tablename][$uid] = number of references to this record
      *
      * @var int[][]
      */
-    protected $referenceCount = [];
-
-    /**
-     * Translations of the current record
-     *
-     * @var string[]
-     */
-    public $translations;
-
-    /**
-     * select fields for the query which fetches the translations of the current
-     * record
-     *
-     * @var string
-     */
-    public $selFieldList;
-
-    /**
-     * @var mixed[]
-     */
-    public $pageinfo;
-
-    /**
-     * Injected by RecordList
-     *
-     * @var string[]
-     */
-    public $MOD_MENU;
+    protected array $referenceCount = [];
 
     /**
      * If defined the records are editable
      *
      * @var bool
      */
-    protected $editable = true;
-
-    /**
-     * @var IconFactory
-     */
-    protected $iconFactory;
-
-    /**
-     * @var UriBuilder
-     */
-    protected $uriBuilder;
+    protected bool $editable = true;
+    protected IconFactory $iconFactory;
+    protected UriBuilder $uriBuilder;
 
     /**
      * Array with before/after setting for tables
@@ -549,290 +362,155 @@ class DatabaseRecordList
      *
      * @var array[]
      */
-    protected $tableDisplayOrder = [];
+    protected array $tableDisplayOrder = [];
 
     /**
      * Override the page ids taken into account by getPageIdConstraint()
      *
      * @var array
      */
-    protected $overridePageIdList = [];
+    protected array $overridePageIdList = [];
 
     /**
      * Override/add urlparameters in listUrl() method
      * @var mixed[]
      */
-    protected $overrideUrlParameters = [];
+    protected array $overrideUrlParameters = [];
 
     /**
      * Current link: array with table names and uid
      *
      * @var array
      */
-    protected $currentLink = [];
+    protected array $currentLink = [];
 
     /**
      * Only used to render translated records, used in list module to show page translations
      *
      * @var bool
      */
-    protected $showOnlyTranslatedRecords = false;
+    protected bool $showOnlyTranslatedRecords = false;
 
     /**
-     * All languages that are included in the site configuration
-     * for the current page. New records can only be created in those
-     * languages.
+     * This array contains all possible language uids, which could be translations of a record (excluding pages) in the default language
      *
-     * @var array
+     * It mainly depends on the current pageUid.
+     * Translations are possible, depending on
+     * - the site config
+     * - already translated page records
+     *
+     * @var int[]
      */
-    protected $systemLanguagesOnPage;
+    protected array $possibleTranslations = [];
 
     /**
      * All languages that are allowed by the user
      *
+     * This is used for the translation handling of pages only.
+     *
      * @var array
      */
-    protected $languagesAllowedForUser = [];
+    protected array $languagesAllowedForUser = [];
 
     /**
-     * Constructor
+     * A runtime first-level cache to avoid unneeded calls to BackendUtility::getRecord()
+     * @var array
      */
-    public function __construct()
-    {
-        if (isset($GLOBALS['BE_USER']->uc['titleLen']) && $GLOBALS['BE_USER']->uc['titleLen'] > 0) {
-            $this->fixedL = $GLOBALS['BE_USER']->uc['titleLen'];
-        }
-        $this->iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
+    protected array $pagePermsCache = [];
 
-        $this->getTranslateTools();
-        $this->determineScriptUrl();
+    /**
+     * A runtime first-level cache to avoid unneeded calls to BackendUtility::getRecord()
+     * @var array
+     */
+    protected array $backendUserCache = [];
+
+    protected array $showLocalizeColumn = [];
+
+    protected EventDispatcherInterface $eventDispatcher;
+
+    public function __construct(
+        IconFactory $iconFactory,
+        UriBuilder $uriBuilder,
+        TranslationConfigurationProvider $translateTools,
+        EventDispatcherInterface $eventDispatcher
+    ) {
+        $this->iconFactory = $iconFactory;
+        $this->uriBuilder = $uriBuilder;
+        $this->translateTools = $translateTools;
+        $this->eventDispatcher = $eventDispatcher;
+        $this->calcPerms = new Permission();
+        $this->spaceIcon = '<span class="btn btn-default disabled" aria-hidden="true">' . $this->iconFactory->getIcon('empty-empty', Icon::SIZE_SMALL)->render() . '</span>';
     }
 
     /**
-     * Create the panel of buttons for submitting the form or otherwise perform
-     * operations.
+     * Returns a list of all fields / columns including meta columns such as
+     * "_REF_" or "_PATH_" which should be rendered for the databsae table.
      *
-     * @param ModuleTemplate $moduleTemplate
+     * @param string $table
+     * @param bool $includeMetaColumns
+     * @return array
      */
-    public function getDocHeaderButtons(ModuleTemplate $moduleTemplate)
+    public function getColumnsToRender(string $table, bool $includeMetaColumns): array
     {
-        $buttonBar = $moduleTemplate->getDocHeaderComponent()->getButtonBar();
-        $modulePageTsConfig = BackendUtility::getPagesTSconfig($this->id)['mod.']['web_list.'] ?? [];
-        $backendUser = $this->getBackendUserAuthentication();
-        $lang = $this->getLanguageService();
-        // Get users permissions for this page record:
-        $localCalcPerms = $backendUser->calcPerms($this->pageRow);
-        // CSH
-        if ((string)$this->id === '') {
-            $fieldName = 'list_module_noId';
-        } elseif (!$this->id) {
-            $fieldName = 'list_module_root';
-        } else {
-            $fieldName = 'list_module';
-        }
-        $cshButton = $buttonBar->makeHelpButton()
-            ->setModuleName('xMOD_csh_corebe')
-            ->setFieldName($fieldName);
-        $buttonBar->addButton($cshButton);
-        if (isset($this->id)) {
-            // New record on pages that are not locked by editlock
-            if (!($modulePageTsConfig['noCreateRecordsLink'] ?? false) && $this->editLockPermissions()) {
-                $newRecordButton = $buttonBar->makeLinkButton()
-                    ->setHref((string)$this->uriBuilder->buildUriFromRoute('db_new', ['id' => $this->id, 'returnUrl' => $this->listURL()]))
-                    ->setTitle($lang->getLL('newRecordGeneral'))
-                    ->setIcon($this->iconFactory->getIcon('actions-add', Icon::SIZE_SMALL));
-                $buttonBar->addButton($newRecordButton, ButtonBar::BUTTON_POSITION_LEFT, 10);
-            }
+        $titleCol = $GLOBALS['TCA'][$table]['ctrl']['label'] ?? '';
 
-            if ($this->id !== 0 && !in_array($this->pageRow['doktype'] ?? null, $this->getNoViewWithDokTypes($modulePageTsConfig))) {
-                $onClick = BackendUtility::viewOnClick($this->id, '', BackendUtility::BEgetRootLine($this->id));
-                $viewButton = $buttonBar->makeLinkButton()
-                    ->setHref('#')
-                    ->setOnClick($onClick)
-                    ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage'))
-                    ->setIcon($this->iconFactory->getIcon('actions-view-page', Icon::SIZE_SMALL));
-                $buttonBar->addButton($viewButton, ButtonBar::BUTTON_POSITION_LEFT, 20);
+        // Setting fields selected in columnSelectorBox (saved in uc)
+        $rowListArray = [];
+        if (is_array($this->setFields[$table] ?? null)) {
+            $rowListArray = BackendUtility::getAllowedFieldsForTable($table);
+            if ($includeMetaColumns) {
+                $rowListArray[] = '_PATH_';
+                $rowListArray[] = '_REF_';
             }
-            // If edit permissions are set, see
-            // \TYPO3\CMS\Core\Authentication\BackendUserAuthentication
-            if ($localCalcPerms & Permission::PAGE_EDIT && !empty($this->id) && $this->editLockPermissions() && $backendUser->checkLanguageAccess(0)) {
-                // Edit
-                $params = '&edit[pages][' . $this->pageRow['uid'] . ']=edit';
-                $editLink = $this->uriBuilder->buildUriFromRoute('record_edit') . $params . $this->makeReturnUrl();
-                $editButton = $buttonBar->makeLinkButton()
-                    ->setHref($editLink)
-                    ->setTitle($lang->getLL('editPage'))
-                    ->setIcon($this->iconFactory->getIcon('actions-page-open', Icon::SIZE_SMALL));
-                $buttonBar->addButton($editButton, ButtonBar::BUTTON_POSITION_LEFT, 20);
-            }
-            // Paste
-            if ($this->showClipboard && ($localCalcPerms & Permission::PAGE_NEW || $localCalcPerms & Permission::CONTENT_EDIT) && $this->editLockPermissions()) {
-                $elFromTable = $this->clipObj->elFromTable('');
-                if (!empty($elFromTable)) {
-                    $confirmMessage = $this->clipObj->confirmMsgText('pages', $this->pageRow, 'into', $elFromTable);
-                    $pasteButton = $buttonBar->makeLinkButton()
-                        ->setHref($this->clipObj->pasteUrl('', $this->id))
-                        ->setTitle($lang->getLL('clip_paste'))
-                        ->setClasses('t3js-modal-trigger')
-                        ->setDataAttributes([
-                            'severity' => 'warning',
-                            'content' => $confirmMessage,
-                            'title' => $lang->getLL('clip_paste')
-                        ])
-                        ->setIcon($this->iconFactory->getIcon('actions-document-paste-into', Icon::SIZE_SMALL));
-                    $buttonBar->addButton($pasteButton, ButtonBar::BUTTON_POSITION_LEFT, 40);
-                }
-            }
-            // Cache
-            if ($this->id !== 0) {
-                $clearCacheButton = $buttonBar->makeLinkButton()
-                    ->setHref('#')
-                    ->setDataAttributes(['id' => $this->id])
-                    ->setClasses('t3js-clear-page-cache')
-                    ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.clear_cache'))
-                    ->setIcon($this->iconFactory->getIcon('actions-system-cache-clear', Icon::SIZE_SMALL));
-                $buttonBar->addButton($clearCacheButton, ButtonBar::BUTTON_POSITION_RIGHT);
-            }
-            if ($this->table && (!isset($modulePageTsConfig['noExportRecordsLinks'])
-                || (isset($modulePageTsConfig['noExportRecordsLinks'])
-                    && !$modulePageTsConfig['noExportRecordsLinks']))
-            ) {
-                // CSV
-                $csvButton = $buttonBar->makeLinkButton()
-                    ->setHref($this->listURL() . '&csv=1')
-                    ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.csv'))
-                    ->setIcon($this->iconFactory->getIcon('actions-document-export-csv', Icon::SIZE_SMALL))
-                    ->setShowLabelText(true);
-                $buttonBar->addButton($csvButton, ButtonBar::BUTTON_POSITION_LEFT, 40);
-                // Export
-                if (ExtensionManagementUtility::isLoaded('impexp')) {
-                    $url = (string)$this->uriBuilder->buildUriFromRoute('tx_impexp_export');
-                    $exportButton = $buttonBar->makeLinkButton()
-                        ->setHref($url . '&tx_impexp[list][]=' . rawurlencode($this->table . ':' . $this->id))
-                        ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:rm.export'))
-                        ->setIcon($this->iconFactory->getIcon('actions-document-export-t3d', Icon::SIZE_SMALL))
-                        ->setShowLabelText(true);
-                    $buttonBar->addButton($exportButton, ButtonBar::BUTTON_POSITION_LEFT, 40);
-                }
-            }
-            // Reload
-            $reloadButton = $buttonBar->makeLinkButton()
-                ->setHref($this->listURL())
-                ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.reload'))
-                ->setIcon($this->iconFactory->getIcon('actions-refresh', Icon::SIZE_SMALL));
-            $buttonBar->addButton($reloadButton, ButtonBar::BUTTON_POSITION_RIGHT);
-            // Shortcut
-            if ($backendUser->mayMakeShortcut()) {
-                $shortCutButton = $buttonBar->makeShortcutButton()
-                    ->setModuleName('web_list')
-                    ->setGetVariables([
-                        'id',
-                        'route',
-                        'imagemode',
-                        'pointer',
-                        'table',
-                        'search_field',
-                        'search_levels',
-                        'showLimit',
-                        'sortField',
-                        'sortRev'
-                    ])
-                    ->setSetVariables(array_keys($this->MOD_MENU));
-                $buttonBar->addButton($shortCutButton, ButtonBar::BUTTON_POSITION_RIGHT);
-            }
-            // Back
-            if ($this->returnUrl) {
-                $backButton = $buttonBar->makeLinkButton()
-                    ->setHref($this->returnUrl)
-                    ->setTitle($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.goBack'))
-                    ->setIcon($this->iconFactory->getIcon('actions-view-go-back', Icon::SIZE_SMALL));
-                $buttonBar->addButton($backButton, ButtonBar::BUTTON_POSITION_LEFT);
-            }
+            $rowListArray = array_intersect($rowListArray, $this->setFields[$table]);
         }
-    }
-
-    /**
-     * Creates the listing of records from a single table
-     *
-     * @param string $table Table name
-     * @param int $id Page id
-     * @param string $rowList List of fields to show in the listing. Pseudo fields will be added including the record header.
-     * @throws \UnexpectedValueException
-     * @return string HTML table with the listing for the record.
-     */
-    public function getTable($table, $id, $rowList = '')
-    {
-        $rowListArray = GeneralUtility::trimExplode(',', $rowList, true);
         // if no columns have been specified, show description (if configured)
         if (!empty($GLOBALS['TCA'][$table]['ctrl']['descriptionColumn']) && empty($rowListArray)) {
             $rowListArray[] = $GLOBALS['TCA'][$table]['ctrl']['descriptionColumn'];
         }
-        $backendUser = $this->getBackendUserAuthentication();
-        $lang = $this->getLanguageService();
-        // Init
-        $addWhere = '';
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
-        $titleCol = $GLOBALS['TCA'][$table]['ctrl']['label'];
-        $thumbsCol = $GLOBALS['TCA'][$table]['ctrl']['thumbnail'];
-        $l10nEnabled = $GLOBALS['TCA'][$table]['ctrl']['languageField']
-                     && $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'];
-        $tableCollapsed = (bool)$this->tablesCollapsed[$table];
-        // prepare space icon
-        $this->spaceIcon = '<span class="btn btn-default disabled">' . $this->iconFactory->getIcon('empty-empty', Icon::SIZE_SMALL)->render() . '</span>';
-        // Cleaning rowlist for duplicates and place the $titleCol as the first column always!
-        $this->fieldArray = [];
-        // title Column
-        // Add title column
-        $this->fieldArray[] = $titleCol;
-        // Control-Panel
-        if (!GeneralUtility::inList($rowList, '_CONTROL_')) {
-            $this->fieldArray[] = '_CONTROL_';
-        }
-        // Clipboard
-        if ($this->showClipboard) {
-            $this->fieldArray[] = '_CLIPBOARD_';
-        }
-        // Ref
-        if (!$this->dontShowClipControlPanels) {
-            $this->fieldArray[] = '_REF_';
-        }
-        // Path
-        if ($this->searchLevels) {
-            $this->fieldArray[] = '_PATH_';
-        }
-        // Localization
-        if ($l10nEnabled) {
-            $this->fieldArray[] = '_LOCALIZATION_';
-            // Do not show the "Localize to:" field when only translated records should be shown
-            if (!$this->showOnlyTranslatedRecords) {
-                $this->fieldArray[] = '_LOCALIZATION_b';
+
+        // Initialize columns to select
+        $columnsToSelect = [$titleCol];
+        if ($includeMetaColumns) {
+            // If meta columns are enabled, add the record icon
+            array_unshift($columnsToSelect, 'icon');
+
+            if ($this->noControlPanels === false) {
+                // Add _SELECTOR_ as first item in case control panels are not disabled
+                array_unshift($columnsToSelect, '_SELECTOR_');
+
+                // Control-Panel
+                $columnsToSelect[] = '_CONTROL_';
             }
-            // Only restrict to the default language if no search request is in place
-            // And if only translations should be shown
-            if ($this->searchString === '' && !$this->showOnlyTranslatedRecords) {
-                $addWhere = '(' . (string)$queryBuilder->expr()->orX(
-                    $queryBuilder->expr()->lte($GLOBALS['TCA'][$table]['ctrl']['languageField'], 0),
-                    $queryBuilder->expr()->eq($GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'], 0)
-                ) . ')';
+            // Path
+            if (!in_array('_PATH_', $rowListArray, true) && $this->searchLevels) {
+                $columnsToSelect[] = '_PATH_';
+            }
+            // Localization
+            if (BackendUtility::isTableLocalizable($table)) {
+                $columnsToSelect[] = '_LOCALIZATION_';
+                // Do not show the "Localize to:" field when only translated records should be shown
+                if (!$this->showOnlyTranslatedRecords) {
+                    $columnsToSelect[] = '_LOCALIZATION_b';
+                }
             }
         }
-        // Cleaning up:
-        $this->fieldArray = array_unique(array_merge($this->fieldArray, $rowListArray));
-        if ($this->noControlPanels) {
-            $tempArray = array_flip($this->fieldArray);
-            unset($tempArray['_CONTROL_']);
-            unset($tempArray['_CLIPBOARD_']);
-            $this->fieldArray = array_keys($tempArray);
-        }
-        // Creating the list of fields to include in the SQL query:
-        $selectFields = $this->fieldArray;
+        return array_unique(array_merge($columnsToSelect, $rowListArray));
+    }
+
+    /**
+     * Based on the columns which should be rendered this method returns a list of actual
+     * database fields to be selected from the query string.
+     *
+     * @param string $table
+     * @param array $columnsToRender
+     * @return string[] a list of all database table fields
+     */
+    public function getFieldsToSelect(string $table, array $columnsToRender): array
+    {
+        $selectFields = $columnsToRender;
         $selectFields[] = 'uid';
         $selectFields[] = 'pid';
-        // adding column for thumbnails
-        if ($thumbsCol) {
-            $selectFields[] = $thumbsCol;
-        }
         if ($table === 'pages') {
             $selectFields[] = 'module';
             $selectFields[] = 'extendToSubpages';
@@ -842,11 +520,11 @@ class DatabaseRecordList
             $selectFields[] = 'shortcut_mode';
             $selectFields[] = 'mount_pid';
         }
-        if (is_array($GLOBALS['TCA'][$table]['ctrl']['enablecolumns'])) {
-            $selectFields = array_merge($selectFields, $GLOBALS['TCA'][$table]['ctrl']['enablecolumns']);
+        if (is_array($GLOBALS['TCA'][$table]['ctrl']['enablecolumns'] ?? null)) {
+            $selectFields = array_merge($selectFields, array_values($GLOBALS['TCA'][$table]['ctrl']['enablecolumns']));
         }
         foreach (['type', 'typeicon_column', 'editlock'] as $field) {
-            if ($GLOBALS['TCA'][$table]['ctrl'][$field]) {
+            if ($GLOBALS['TCA'][$table]['ctrl'][$field] ?? false) {
                 $selectFields[] = $GLOBALS['TCA'][$table]['ctrl'][$field];
             }
         }
@@ -855,11 +533,11 @@ class DatabaseRecordList
             $selectFields[] = 't3ver_wsid';
             $selectFields[] = 't3ver_oid';
         }
-        if ($l10nEnabled) {
+        if (BackendUtility::isTableLocalizable($table)) {
             $selectFields[] = $GLOBALS['TCA'][$table]['ctrl']['languageField'];
             $selectFields[] = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'];
         }
-        if ($GLOBALS['TCA'][$table]['ctrl']['label_alt']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['label_alt'] ?? false) {
             $selectFields = array_merge(
                 $selectFields,
                 GeneralUtility::trimExplode(',', $GLOBALS['TCA'][$table]['ctrl']['label_alt'], true)
@@ -867,330 +545,459 @@ class DatabaseRecordList
         }
         // Unique list!
         $selectFields = array_unique($selectFields);
-        $fieldListFields = $this->makeFieldList($table, true);
-        if (empty($fieldListFields) && $GLOBALS['TYPO3_CONF_VARS']['BE']['debug']) {
-            $message = sprintf($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:missingTcaColumnsMessage'), $table, $table);
-            $messageTitle = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:missingTcaColumnsMessageTitle');
-            /** @var FlashMessage $flashMessage */
-            $flashMessage = GeneralUtility::makeInstance(
-                FlashMessage::class,
-                $message,
-                $messageTitle,
-                FlashMessage::WARNING,
-                true
-            );
-            /** @var FlashMessageService $flashMessageService */
-            $flashMessageService = GeneralUtility::makeInstance(FlashMessageService::class);
-            /** @var \TYPO3\CMS\Core\Messaging\FlashMessageQueue $defaultFlashMessageQueue */
-            $defaultFlashMessageQueue = $flashMessageService->getMessageQueueByIdentifier();
-            $defaultFlashMessageQueue->enqueue($flashMessage);
-        }
+        $fieldListFields = BackendUtility::getAllowedFieldsForTable($table, false);
         // Making sure that the fields in the field-list ARE in the field-list from TCA!
-        $selectFields = array_intersect($selectFields, $fieldListFields);
-        // Implode it into a list of fields for the SQL-statement.
-        $selFieldList = implode(',', $selectFields);
-        $this->selFieldList = $selFieldList;
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['getTable'] ?? [] as $className) {
-            $hookObject = GeneralUtility::makeInstance($className);
-            if (!$hookObject instanceof RecordListGetTableHookInterface) {
-                throw new \UnexpectedValueException($className . ' must implement interface ' . RecordListGetTableHookInterface::class, 1195114460);
-            }
-            $hookObject->getDBlistQuery($table, $id, $addWhere, $selFieldList, $this);
-        }
-
-        if ($table == 'pages' && $this->showOnlyTranslatedRecords) {
-            $addWhere .= ' AND ' . $GLOBALS['TCA']['pages']['ctrl']['languageField'] . ' IN(' . implode(',', array_keys($this->languagesAllowedForUser)) . ')';
-        }
-
-        $additionalConstraints = empty($addWhere) ? [] : [QueryHelper::stripLogicalOperatorPrefix($addWhere)];
-        $selFieldList = GeneralUtility::trimExplode(',', $selFieldList, true);
-
-        // Create the SQL query for selecting the elements in the listing:
-        // do not do paging when outputting as CSV
-        if ($this->csvOutput) {
-            $this->iLimit = 0;
-        }
-        if ($this->firstElementNumber > 2 && $this->iLimit > 0) {
-            // Get the two previous rows for sorting if displaying page > 1
-            $this->firstElementNumber -= 2;
-            $this->iLimit += 2;
-            $queryBuilder = $this->getQueryBuilder($table, $id, $additionalConstraints);
-            $this->firstElementNumber += 2;
-            $this->iLimit -= 2;
-        } else {
-            $queryBuilder = $this->getQueryBuilder($table, $id, $additionalConstraints);
-        }
-
-        // Finding the total amount of records on the page
-        $this->setTotalItems($table, $id, $additionalConstraints);
-
-        // Init:
-        $queryResult = $queryBuilder->execute();
-        $dbCount = 0;
-        $out = '';
-        $tableHeader = '';
-        $listOnlyInSingleTableMode = $this->listOnlyInSingleTableMode && !$this->table;
-        // If the count query returned any number of records, we perform the real query,
-        // selecting records.
-        if ($this->totalItems) {
-            // Fetch records only if not in single table mode
-            if ($listOnlyInSingleTableMode) {
-                $dbCount = $this->totalItems;
-            } else {
-                // Set the showLimit to the number of records when outputting as CSV
-                if ($this->csvOutput) {
-                    $this->showLimit = $this->totalItems;
-                    $this->iLimit = $this->totalItems;
-                    $dbCount = $this->totalItems;
-                } else {
-                    if ($this->firstElementNumber + $this->showLimit <= $this->totalItems) {
-                        $dbCount = $this->showLimit + 2;
-                    } else {
-                        $dbCount = $this->totalItems - $this->firstElementNumber + 2;
-                    }
-                }
-            }
-        }
-        // If any records was selected, render the list:
-        if ($dbCount) {
-            $tableIdentifier = $table;
-            // Use a custom table title for translated pages
-            if ($table == 'pages' && $this->showOnlyTranslatedRecords) {
-                // pages records in list module are split into two own sections, one for pages with
-                // sys_language_uid = 0 "Page" and an own section for sys_language_uid > 0 "Page Translation".
-                // This if sets the different title for the page translation case and a unique table identifier
-                // which is used in DOM as id.
-                $tableTitle = htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:pageTranslation'));
-                $tableIdentifier = 'pages_translated';
-            } else {
-                $tableTitle = htmlspecialchars($lang->sL($GLOBALS['TCA'][$table]['ctrl']['title']));
-                if ($tableTitle === '') {
-                    $tableTitle = $table;
-                }
-            }
-            // Header line is drawn
-            $theData = [];
-            if ($this->disableSingleTableView) {
-                $theData[$titleCol] = '<span class="c-table">' . BackendUtility::wrapInHelp($table, '', $tableTitle)
-                    . '</span> (<span class="t3js-table-total-items">' . $this->totalItems . '</span>)';
-            } else {
-                $icon = $this->table
-                    ? '<span title="' . htmlspecialchars($lang->getLL('contractView')) . '">' . $this->iconFactory->getIcon('actions-view-table-collapse', Icon::SIZE_SMALL)->render() . '</span>'
-                    : '<span title="' . htmlspecialchars($lang->getLL('expandView')) . '">' . $this->iconFactory->getIcon('actions-view-table-expand', Icon::SIZE_SMALL)->render() . '</span>';
-                $theData[$titleCol] = $this->linkWrapTable($table, $tableTitle . ' (<span class="t3js-table-total-items">' . $this->totalItems . '</span>) ' . $icon);
-            }
-            if ($listOnlyInSingleTableMode) {
-                $tableHeader .= BackendUtility::wrapInHelp($table, '', $theData[$titleCol]);
-            } else {
-                // Render collapse button if in multi table mode
-                $collapseIcon = '';
-                if (!$this->table) {
-                    $title = $tableCollapsed
-                        ? htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.expandTable'))
-                        : htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.collapseTable'));
-                    $icon = '<span class="collapseIcon">' . $this->iconFactory->getIcon(($tableCollapsed ? 'actions-view-list-expand' : 'actions-view-list-collapse'), Icon::SIZE_SMALL)->render() . '</span>';
-                    $collapseIcon = '<a href="#" title="' . $title . '" class="pull-right t3js-toggle-recordlist" data-table="' . htmlspecialchars($tableIdentifier) . '" data-toggle="collapse" data-target="#recordlist-' . htmlspecialchars($tableIdentifier) . '">' . $icon . '</a>';
-                }
-                $tableHeader .= $theData[$titleCol] . $collapseIcon;
-            }
-            // Render table rows only if in multi table view or if in single table view
-            $rowOutput = '';
-            if (!$listOnlyInSingleTableMode || $this->table) {
-                // Fixing an order table for sortby tables
-                $this->currentTable = [];
-                $currentIdList = [];
-                $doSort = $GLOBALS['TCA'][$table]['ctrl']['sortby'] && !$this->sortField;
-                $prevUid = 0;
-                $prevPrevUid = 0;
-                // Get first two rows and initialize prevPrevUid and prevUid if on page > 1
-                if ($this->firstElementNumber > 2 && $this->iLimit > 0) {
-                    $row = $queryResult->fetch();
-                    $prevPrevUid = -((int)$row['uid']);
-                    $row = $queryResult->fetch();
-                    $prevUid = $row['uid'];
-                }
-                $accRows = [];
-                // Accumulate rows here
-                while ($row = $queryResult->fetch()) {
-                    if (!$this->isRowListingConditionFulfilled($table, $row)) {
-                        continue;
-                    }
-                    // In offline workspace, look for alternative record:
-                    BackendUtility::workspaceOL($table, $row, $backendUser->workspace, true);
-                    if (is_array($row)) {
-                        $accRows[] = $row;
-                        $currentIdList[] = $row['uid'];
-                        if ($doSort) {
-                            if ($prevUid) {
-                                $this->currentTable['prev'][$row['uid']] = $prevPrevUid;
-                                $this->currentTable['next'][$prevUid] = '-' . $row['uid'];
-                                $this->currentTable['prevUid'][$row['uid']] = $prevUid;
-                            }
-                            $prevPrevUid = isset($this->currentTable['prev'][$row['uid']]) ? -$prevUid : $row['pid'];
-                            $prevUid = $row['uid'];
-                        }
-                    }
-                }
-                $this->totalRowCount = count($accRows);
-                // CSV initiated
-                if ($this->csvOutput) {
-                    $this->initCSV();
-                }
-                // Render items:
-                $this->CBnames = [];
-                $this->duplicateStack = [];
-                $this->eCounter = $this->firstElementNumber;
-                $cc = 0;
-                foreach ($accRows as $row) {
-                    // Render item row if counter < limit
-                    if ($cc < $this->iLimit) {
-                        $cc++;
-                        $this->translations = false;
-                        $rowOutput .= $this->renderListRow($table, $row, $cc, $titleCol, $thumbsCol);
-                        // If no search happened it means that the selected
-                        // records are either default or All language and here we will not select translations
-                        // which point to the main record:
-                        if ($l10nEnabled && $this->searchString === '' && !($this->hideTranslations === '*' || GeneralUtility::inList($this->hideTranslations, $table))) {
-                            // For each available translation, render the record:
-                            if (is_array($this->translations)) {
-                                foreach ($this->translations as $lRow) {
-                                    // $lRow isn't always what we want - if record was moved we've to work with the
-                                    // placeholder records otherwise the list is messed up a bit
-                                    if ($row['_MOVE_PLH_uid'] && $row['_MOVE_PLH_pid']) {
-                                        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-                                            ->getQueryBuilderForTable($table);
-                                        $queryBuilder->getRestrictions()
-                                            ->removeAll()
-                                            ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-                                        $predicates = [
-                                            $queryBuilder->expr()->eq(
-                                                't3ver_move_id',
-                                                $queryBuilder->createNamedParameter((int)$lRow['uid'], \PDO::PARAM_INT)
-                                            ),
-                                            $queryBuilder->expr()->eq(
-                                                'pid',
-                                                $queryBuilder->createNamedParameter((int)$row['_MOVE_PLH_pid'], \PDO::PARAM_INT)
-                                            ),
-                                            $queryBuilder->expr()->eq(
-                                                't3ver_wsid',
-                                                $queryBuilder->createNamedParameter((int)$row['t3ver_wsid'], \PDO::PARAM_INT)
-                                            ),
-                                        ];
-
-                                        $tmpRow = $queryBuilder
-                                            ->select(...$selFieldList)
-                                            ->from($table)
-                                            ->andWhere(...$predicates)
-                                            ->execute()
-                                            ->fetch();
-
-                                        $lRow = is_array($tmpRow) ? $tmpRow : $lRow;
-                                    }
-                                    if (!$this->isRowListingConditionFulfilled($table, $lRow)) {
-                                        continue;
-                                    }
-                                    // In offline workspace, look for alternative record:
-                                    BackendUtility::workspaceOL($table, $lRow, $backendUser->workspace, true);
-                                    if (is_array($lRow) && $backendUser->checkLanguageAccess($lRow[$GLOBALS['TCA'][$table]['ctrl']['languageField']])) {
-                                        $currentIdList[] = $lRow['uid'];
-                                        $rowOutput .= $this->renderListRow($table, $lRow, $cc, $titleCol, $thumbsCol, 18);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Counter of total rows incremented:
-                    $this->eCounter++;
-                }
-                // Record navigation is added to the beginning and end of the table if in single
-                // table mode
-                if ($this->table) {
-                    $rowOutput = $this->renderListNavigation('top') . $rowOutput . $this->renderListNavigation('bottom');
-                } else {
-                    // Show that there are more records than shown
-                    if ($this->totalItems > $this->itemsLimitPerTable) {
-                        $countOnFirstPage = $this->totalItems > $this->itemsLimitSingleTable ? $this->itemsLimitSingleTable : $this->totalItems;
-                        $hasMore = $this->totalItems > $this->itemsLimitSingleTable;
-                        $colspan = $this->showIcon ? count($this->fieldArray) + 1 : count($this->fieldArray);
-                        $rowOutput .= '<tr><td colspan="' . $colspan . '">
-								<a href="' . htmlspecialchars($this->listURL() . '&table=' . rawurlencode($tableIdentifier)) . '" class="btn btn-default">'
-                            . '<span class="t3-icon fa fa-chevron-down"></span> <i>[1 - ' . $countOnFirstPage . ($hasMore ? '+' : '') . ']</i></a>
-								</td></tr>';
-                    }
-                }
-                // The header row for the table is now created:
-                $out .= $this->renderListHeader($table, $currentIdList);
-            }
-
-            $collapseClass = $tableCollapsed && !$this->table ? 'collapse' : 'collapse in';
-            $dataState = $tableCollapsed && !$this->table ? 'collapsed' : 'expanded';
-
-            // The list of records is added after the header and wrapped
-            $out .= $rowOutput;
-            $out = '
-				<div class="panel panel-space panel-default recordlist" id="t3-table-' . htmlspecialchars($tableIdentifier) . '">
-					<div class="panel-heading">
-					' . $tableHeader . '
-					</div>
-					<div class="' . $collapseClass . '" data-state="' . $dataState . '" id="recordlist-' . htmlspecialchars($tableIdentifier) . '">
-						<div class="table-fit">
-							<table data-table="' . htmlspecialchars($tableIdentifier) . '" class="table table-striped table-hover' . ($listOnlyInSingleTableMode ? ' typo3-dblist-overview' : '') . '">
-								' . $out . '
-							</table>
-						</div>
-					</div>
-				</div>
-			';
-            // Output csv if...
-            // This ends the page with exit.
-            if ($this->csvOutput) {
-                $this->outputCSV($table);
-            }
-        }
-        // Return content:
-        return $out;
+        return array_intersect($selectFields, $fieldListFields);
     }
 
     /**
-     * Get viewOnClick link for pages or tt_content records
+     * Creates the listing of records from a single table
+     *
+     * @param string $table Table name
+     * @param int $id Page id
+     * @throws \UnexpectedValueException
+     * @return string HTML table with the listing for the record.
+     */
+    public function getTable($table, $id)
+    {
+        // Finding the total amount of records on the page
+        $queryBuilderTotalItems = $this->getQueryBuilder($table, $id, [], ['*'], false, 0, 1);
+        $queryBuilderTotalItems->resetQueryPart('orderBy');
+        $totalItems = (int)$queryBuilderTotalItems
+            ->count('*')
+            ->executeQuery()
+            ->fetchOne();
+        if ($totalItems === 0) {
+            return '';
+        }
+        // set the limits
+        // Use default value and overwrite with page ts config and tca config depending on the current view
+        // Force limit in range 5, 10000
+        // default 100
+        $itemsLimitSingleTable = MathUtility::forceIntegerInRange((int)(
+            $GLOBALS['TCA'][$table]['interface']['maxSingleDBListItems'] ??
+            $this->modTSconfig['itemsLimitSingleTable'] ??
+            100
+        ), 5, 10000);
+
+        // default 20
+        $itemsLimitPerTable = MathUtility::forceIntegerInRange((int)(
+            $GLOBALS['TCA'][$table]['interface']['maxDBListItems'] ??
+            $this->modTSconfig['itemsLimitPerTable'] ??
+            20
+        ), 5, 10000);
+
+        // Set limit depending on the view (single table vs. default)
+        $itemsPerPage = $this->table ? $itemsLimitSingleTable : $itemsLimitPerTable;
+
+        // Set limit defined by calling code
+        if ($this->showLimit) {
+            $itemsPerPage = $this->showLimit;
+        }
+
+        // Set limit from search
+        if ($this->searchString) {
+            $itemsPerPage = $totalItems;
+        }
+
+        // Init
+        $titleCol = $GLOBALS['TCA'][$table]['ctrl']['label'];
+        $l10nEnabled = BackendUtility::isTableLocalizable($table);
+
+        $this->fieldArray = $this->getColumnsToRender($table, true);
+        // Creating the list of fields to include in the SQL query
+        $selectFields = $this->getFieldsToSelect($table, $this->fieldArray);
+
+        $firstElement = ($this->page - 1) * $itemsPerPage;
+        if ($firstElement > 2 && $itemsPerPage > 0) {
+            // Get the two previous rows for sorting if displaying page > 1
+            $firstElement -= 2;
+            $itemsPerPage += 2;
+            $queryBuilder = $this->getQueryBuilder($table, $id, [], $selectFields, true, $firstElement, $itemsPerPage);
+            $firstElement += 2;
+            $itemsPerPage -= 2;
+        } else {
+            $queryBuilder = $this->getQueryBuilder($table, $id, [], $selectFields, true, $firstElement, $itemsPerPage);
+        }
+
+        $queryResult = $queryBuilder->executeQuery();
+        $columnsOutput = '';
+        $onlyShowRecordsInSingleTableMode = $this->listOnlyInSingleTableMode && !$this->table;
+        // Fetch records only if not in single table mode
+        if ($onlyShowRecordsInSingleTableMode) {
+            $dbCount = $totalItems;
+        } elseif ($firstElement + $itemsPerPage <= $totalItems) {
+            $dbCount = $itemsPerPage + 2;
+        } else {
+            $dbCount = $totalItems - $firstElement + 2;
+        }
+        // If any records was selected, render the list:
+        if ($dbCount === 0) {
+            return '';
+        }
+
+        // Get configuration of collapsed tables from user uc
+        $lang = $this->getLanguageService();
+
+        $tableIdentifier = $table;
+        // Use a custom table title for translated pages
+        if ($table === 'pages' && $this->showOnlyTranslatedRecords) {
+            // pages records in list module are split into two own sections, one for pages with
+            // sys_language_uid = 0 "Page" and an own section for sys_language_uid > 0 "Page Translation".
+            // This if sets the different title for the page translation case and a unique table identifier
+            // which is used in DOM as id.
+            $tableTitle = htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:pageTranslation'));
+            $tableIdentifier = 'pages_translated';
+        } else {
+            $tableTitle = htmlspecialchars($lang->sL($GLOBALS['TCA'][$table]['ctrl']['title']));
+            if ($tableTitle === '') {
+                $tableTitle = $table;
+            }
+        }
+
+        $backendUser = $this->getBackendUserAuthentication();
+        $tablesCollapsed = $backendUser->getModuleData('list') ?? [];
+        $tableCollapsed = (bool)($tablesCollapsed[$tableIdentifier] ?? false);
+
+        // Header line is drawn
+        $theData = [];
+        if ($this->disableSingleTableView) {
+            $theData[$titleCol] = BackendUtility::wrapInHelp($table, '', $tableTitle) . ' (<span class="t3js-table-total-items">' . $totalItems . '</span>)';
+        } else {
+            $icon = $this->table // @todo separate table header from contract/expand link
+                ? '<span title="' . htmlspecialchars($lang->getLL('contractView')) . '">' . $this->iconFactory->getIcon('actions-view-table-collapse', Icon::SIZE_SMALL)->render() . '</span>'
+                : '<span title="' . htmlspecialchars($lang->getLL('expandView')) . '">' . $this->iconFactory->getIcon('actions-view-table-expand', Icon::SIZE_SMALL)->render() . '</span>';
+            $theData[$titleCol] = $this->linkWrapTable($table, $tableTitle . ' (<span class="t3js-table-total-items">' . $totalItems . '</span>) ' . $icon);
+        }
+        $tableActions = '';
+        if ($onlyShowRecordsInSingleTableMode) {
+            $tableHeader = BackendUtility::wrapInHelp($table, '', $theData[$titleCol]);
+        } else {
+            $tableHeader = $theData[$titleCol];
+            // Add the "new record" button
+            $tableActions .= $this->createNewRecordButton($table);
+            // Render collapse button if in multi table mode
+            if (!$this->table) {
+                $title = sprintf(htmlspecialchars($lang->getLL('collapseExpandTable')), $tableTitle);
+                $icon = '<span class="collapseIcon">' . $this->iconFactory->getIcon(($tableCollapsed ? 'actions-view-list-expand' : 'actions-view-list-collapse'), Icon::SIZE_SMALL)->render() . '</span>';
+                $tableActions .= '<button type="button"'
+                    . ' class="btn btn-default btn-sm float-end t3js-toggle-recordlist"'
+                    . ' title="' . $title . '"'
+                    . ' aria-label="' . $title . '"'
+                    . ' aria-expanded="' . ($tableCollapsed ? 'false' : 'true') . '"'
+                    . ' data-table="' . htmlspecialchars($tableIdentifier) . '"'
+                    . ' data-bs-toggle="collapse"'
+                    . ' data-bs-target="#recordlist-' . htmlspecialchars($tableIdentifier) . '">'
+                    . $icon
+                    . '</button>';
+            }
+            // Show the select box
+            $tableActions .= $this->columnSelector($table);
+            // Create the Download button
+            $tableActions .= $this->createDownloadButtonForTable($table, $totalItems);
+        }
+        $currentIdList = [];
+        // Render table rows only if in multi table view or if in single table view
+        $rowOutput = '';
+        if (!$onlyShowRecordsInSingleTableMode || $this->table) {
+            // Fixing an order table for sortby tables
+            $this->currentTable = [];
+            $allowManualSorting = ($GLOBALS['TCA'][$table]['ctrl']['sortby'] ?? false) && !$this->sortField;
+            $prevUid = 0;
+            $prevPrevUid = 0;
+            // Get first two rows and initialize prevPrevUid and prevUid if on page > 1
+            if ($firstElement > 2 && $itemsPerPage > 0) {
+                $row = $queryResult->fetchAssociative();
+                $prevPrevUid = -((int)$row['uid']);
+                $row = $queryResult->fetchAssociative();
+                $prevUid = $row['uid'];
+            }
+            $accRows = [];
+            // Accumulate rows here
+            while ($row = $queryResult->fetchAssociative()) {
+                if (!$this->isRowListingConditionFulfilled($table, $row)) {
+                    continue;
+                }
+                // In offline workspace, look for alternative record
+                BackendUtility::workspaceOL($table, $row, $backendUser->workspace, true);
+                if (is_array($row)) {
+                    $accRows[] = $row;
+                    $currentIdList[] = $row['uid'];
+                    if ($allowManualSorting) {
+                        if ($prevUid) {
+                            $this->currentTable['prev'][$row['uid']] = $prevPrevUid;
+                            $this->currentTable['next'][$prevUid] = '-' . $row['uid'];
+                            $this->currentTable['prevUid'][$row['uid']] = $prevUid;
+                        }
+                        $prevPrevUid = isset($this->currentTable['prev'][$row['uid']]) ? -$prevUid : $row['pid'];
+                        $prevUid = $row['uid'];
+                    }
+                }
+            }
+            // Render items:
+            $this->CBnames = [];
+            $this->duplicateStack = [];
+            $cc = 0;
+
+            // If no search happened it means that the selected
+            // records are either default or All language and here we will not select translations
+            // which point to the main record:
+            $listTranslatedRecords = $l10nEnabled && $this->searchString === '' && !($this->hideTranslations === '*' || GeneralUtility::inList($this->hideTranslations, $table));
+            foreach ($accRows as $row) {
+                // Render item row if counter < limit
+                if ($cc < $itemsPerPage) {
+                    $cc++;
+                    // Reset translations
+                    $translations = [];
+                    // Initialize with FALSE which causes the localization panel to not be displayed as
+                    // the record is already localized, in free mode or has sys_language_uid -1 set.
+                    // Only set to TRUE if TranslationConfigurationProvider::translationInfo() returns
+                    // an array indicating the record can be translated.
+                    $translationEnabled = false;
+                    // Guard clause so we can quickly return if a record is localized to "all languages"
+                    // It should only be possible to localize a record off default (uid 0)
+                    if ($l10nEnabled && ($row[$GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? null] ?? false) !== -1) {
+                        $translationsRaw = $this->translateTools->translationInfo($table, $row['uid'], 0, $row, $selectFields);
+                        if (is_array($translationsRaw)) {
+                            $translationEnabled = true;
+                            $translations = $translationsRaw['translations'] ?? [];
+                        }
+                    }
+                    $rowOutput .= $this->renderListRow($table, $row, 0, $translations, $translationEnabled);
+                    if ($listTranslatedRecords) {
+                        foreach ($translations ?? [] as $lRow) {
+                            if (!$this->isRowListingConditionFulfilled($table, $lRow)) {
+                                continue;
+                            }
+                            // In offline workspace, look for alternative record:
+                            BackendUtility::workspaceOL($table, $lRow, $backendUser->workspace, true);
+                            if (is_array($lRow) && $backendUser->checkLanguageAccess($lRow[$GLOBALS['TCA'][$table]['ctrl']['languageField']])) {
+                                $currentIdList[] = $lRow['uid'];
+                                $rowOutput .= $this->renderListRow($table, $lRow, 18, [], false);
+                            }
+                        }
+                    }
+                }
+            }
+            // Record navigation is added to the beginning and end of the table if in single table mode
+            if ($this->table) {
+                $pagination = $this->renderListNavigation($this->table, $totalItems, $itemsPerPage);
+                $rowOutput = $pagination . $rowOutput . $pagination;
+            } elseif ($totalItems > $itemsLimitPerTable) {
+                // Show that there are more records than shown
+                $rowOutput .= '
+                    <tr>
+                        <td colspan="' . (count($this->fieldArray)) . '">
+                            <a href="' . htmlspecialchars($this->listURL() . '&table=' . rawurlencode($tableIdentifier)) . '" class="btn btn-default">
+                                ' . $this->iconFactory->getIcon('actions-caret-down', Icon::SIZE_SMALL)->render() . '
+                                ' . $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.expandTable') . '
+                            </a>
+                        </td>
+                    </tr>';
+            }
+            // The header row for the table is now created
+            $columnsOutput = $this->renderListHeader($table, $currentIdList);
+        }
+
+        // Initialize multi record selection actions
+        $multiRecordSelectionActions = '';
+        if ($this->noControlPanels === false) {
+            $multiRecordSelectionActions = '
+                <div class="col t3js-multi-record-selection-actions hidden">
+                    <div class="row row-cols-auto align-items-center g-2">
+                        <div class="col">
+                            <strong>
+                                ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.selection')) . '
+                            </strong>
+                        </div>
+                        ' . $this->renderMultiRecordSelectionActions($table, $currentIdList) . '
+                    </div>
+                </div>
+            ';
+        }
+
+        $collapseClass = $tableCollapsed && !$this->table ? 'collapse' : 'collapse show';
+        $dataState = $tableCollapsed && !$this->table ? 'collapsed' : 'expanded';
+        return '
+            <div class="recordlist mb-5 mt-4 border" id="t3-table-' . htmlspecialchars($tableIdentifier) . '" data-multi-record-selection-identifier="t3-table-' . htmlspecialchars($tableIdentifier) . '">
+                <form action="' . htmlspecialchars($this->listURL()) . '#t3-table-' . htmlspecialchars($tableIdentifier) . '" method="post" name="list-table-form-' . htmlspecialchars($tableIdentifier) . '">
+                    <input type="hidden" name="cmd_table" value="' . htmlspecialchars($tableIdentifier) . '" />
+                    <input type="hidden" name="cmd" />
+                    <div class="recordlist-heading row m-0 p-2 g-0 gap-1 align-items-center ' . ($multiRecordSelectionActions !== '' ? 'multi-record-selection-panel' : '') . '">
+                        ' . $multiRecordSelectionActions . '
+                        <div class="col ms-2">
+                            <span class="text-truncate">
+                            ' . $tableHeader . '
+                            </span>
+                        </div>
+                        <div class="col-auto">
+                         ' . $tableActions . '
+                        </div>
+                    </div>
+                    <div class="' . $collapseClass . '" data-state="' . $dataState . '" id="recordlist-' . htmlspecialchars($tableIdentifier) . '">
+                        <div class="table-fit mb-0">
+                            <table data-table="' . htmlspecialchars($tableIdentifier) . '" class="table table-striped table-hover mb-0">
+                                <thead>
+                                    ' . $columnsOutput . '
+                                </thead>
+                                <tbody data-multi-record-selection-row-selection="true">
+                                    ' . $rowOutput . '
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        ';
+    }
+
+    /**
+     * If new records can be created on this page, create a button
+     *
+     * @param string $table
+     * @return string
+     */
+    protected function createNewRecordButton(string $table): string
+    {
+        if (!$this->isEditable($table)) {
+            return '';
+        }
+        if (!$this->showNewRecLink($table)) {
+            return '';
+        }
+        $permsAdditional = ($table === 'pages' ? Permission::PAGE_NEW : Permission::CONTENT_EDIT);
+        if (!$this->calcPerms->isGranted($permsAdditional)) {
+            return '';
+        }
+
+        $iconIdentifier = 'actions-add';
+        $title = $this->getLanguageService()->getLL('new');
+        $attributes = [
+            'title' => $title,
+            'aria-label' => $title,
+            'class' => 'btn btn-default btn-sm',
+        ];
+
+        if ($table === 'tt_content') {
+            $url = (string)$this->uriBuilder->buildUriFromRoute(
+                BackendUtility::getPagesTSconfig($this->id)['mod.']['newContentElementWizard.']['override'] ?? 'new_content_element_wizard',
+                [
+                    'id' => $this->id,
+                    'returnUrl' => $this->listURL(),
+                ]
+            );
+            return '
+                <div class="btn-group me-2">
+                    <typo3-backend-new-content-element-wizard-button url="' . htmlspecialchars($url) . '" title="' . htmlspecialchars($title) . '">
+                        <button type="button" ' . GeneralUtility::implodeAttributes($attributes, true) . '>
+                            ' . $this->iconFactory->getIcon($iconIdentifier, Icon::SIZE_SMALL)->render() . '
+                            ' . htmlspecialchars($title) . '
+                        </button>
+                    </typo3-backend-new-content-element-wizard-button>
+                </div>';
+        }
+
+        if ($table === 'pages') {
+            $iconIdentifier = 'actions-page-new';
+            $attributes['data-new'] = 'page';
+            $attributes['href'] = (string)$this->uriBuilder->buildUriFromRoute(
+                'db_new_pages',
+                ['id' => $this->id, 'returnUrl' => $this->listURL()]
+            );
+        } else {
+            $attributes['href'] = $this->uriBuilder->buildUriFromRoute(
+                'record_edit',
+                [
+                    'edit' => [
+                        $table => [
+                            $this->id => 'new',
+                        ],
+                    ],
+                    'returnUrl' => $this->listURL(),
+                ]
+            );
+        }
+
+        return '
+            <div class="btn-group me-2">
+                <a ' . GeneralUtility::implodeAttributes($attributes, true) . '>
+                    ' . $this->iconFactory->getIcon($iconIdentifier, Icon::SIZE_SMALL)->render() . '
+                    ' . htmlspecialchars($title) . '
+                </a>
+            </div>';
+    }
+
+    protected function createDownloadButtonForTable(string $table, int $totalItems): string
+    {
+        // Do not render the download button for page translations or in case it is disabled
+        if (!$this->displayRecordDownload
+            || ($this->modTSconfig['noExportRecordsLinks'] ?? false)
+            || $this->showOnlyTranslatedRecords
+        ) {
+            return '';
+        }
+
+        $downloadButtonLabel = $this->getLanguageService()->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang_download.xlf:download');
+        $downloadButtonTitle = sprintf($this->getLanguageService()->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang_download.xlf:' . ($totalItems === 1 ? 'downloadRecord' : 'downloadRecords')), $totalItems);
+        $downloadCancelTitle = $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.cancel');
+        $downloadSettingsUrl = $this->uriBuilder->buildUriFromRoute(
+            'ajax_record_download_settings',
+            ['id' => $this->id, 'table' => $table, 'searchString' => $this->searchString, 'searchLevels' => $this->searchLevels]
+        );
+        $downloadSettingsTitle = sprintf(
+            $this->getLanguageService()->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang_download.xlf:' . ($totalItems === 1 ? 'downloadRecordSettings' : 'downloadRecordsSettings')),
+            $this->getLanguageService()->sL($GLOBALS['TCA'][$table]['ctrl']['title'] ?? '') ?: $table,
+            $totalItems
+        );
+
+        return '
+            <div class="float-end">
+                <typo3-recordlist-record-download-button
+                    url="' . htmlspecialchars($downloadSettingsUrl) . '"
+                    title="' . htmlspecialchars($downloadSettingsTitle) . '"
+                    ok="' . htmlspecialchars($downloadButtonTitle) . '"
+                    close="' . htmlspecialchars($downloadCancelTitle) . '"
+                >
+                    <button type="button" class="btn btn-default btn-sm me-2" title="' . htmlspecialchars($downloadButtonTitle) . '">' .
+                        $this->iconFactory->getIcon('actions-database-export', Icon::SIZE_SMALL) . ' ' .
+                        htmlspecialchars($downloadButtonLabel) .
+                    '</button>
+                </typo3-recordlist-record-download-button>
+            </div>';
+    }
+
+    /**
+     * Get preview link for pages or tt_content records
      *
      * @param string $table
      * @param array $row
      *
-     * @return string
+     * @return PreviewUriBuilder
      */
-    protected function getOnClickForRow(string $table, array $row): string
+    protected function getPreviewUriBuilder(string $table, array $row): PreviewUriBuilder
     {
         if ($table === 'tt_content') {
             // Link to a content element, possibly translated and with anchor
             $additionalParams = '';
-            $language = (int)$row[$GLOBALS['TCA']['tt_content']['ctrl']['languageField']];
+            $language = $row[$GLOBALS['TCA']['tt_content']['ctrl']['languageField'] ?? null] ?? 0;
             if ($language > 0) {
                 $additionalParams = '&L=' . $language;
             }
-            $onClick = BackendUtility::viewOnClick(
-                $this->id,
-                '',
-                null,
-                '#c' . $row['uid'],
-                '',
-                $additionalParams
-            );
-        } elseif ($table === 'pages' && $row[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']] > 0) {
+            $previewUriBuilder = PreviewUriBuilder::create((int)$this->id)
+                ->withSection('#c' . $row['uid'])
+                ->withAdditionalQueryParameters($additionalParams);
+        } elseif ($table === 'pages' && ($row[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'] ?? null] ?? 0) > 0) {
             // Link to a page translation needs uid of default language page as id
-            $onClick = BackendUtility::viewOnClick(
-                $row[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']],
-                '',
-                null,
-                '',
-                '',
-                '&L=' . (int)$row[$GLOBALS['TCA']['pages']['ctrl']['languageField']]
-            );
+            $languageParentId = $row[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']] ?? 0;
+            $language = $row[$GLOBALS['TCA']['pages']['ctrl']['languageField']] ?? 0;
+            $previewUriBuilder = PreviewUriBuilder::create($languageParentId)
+                ->withSection('#c' . $row['uid'])
+                ->withAdditionalQueryParameters('&L=' . $language);
         } else {
             // Link to a page in the default language
-            $onClick = BackendUtility::viewOnClick($row['uid']);
+            $previewUriBuilder = PreviewUriBuilder::create((int)($row['uid'] ?? 0));
         }
-        return $onClick;
+        return $previewUriBuilder;
     }
 
     /**
@@ -1212,25 +1019,21 @@ class DatabaseRecordList
      *
      * @param string $table Table name
      * @param mixed[] $row Current record
-     * @param int $cc Counter, counting for each time an element is rendered (used for alternating colors)
-     * @param string $titleCol Table field (column) where header value is found
-     * @param string $thumbsCol Table field (column) where (possible) thumbnails can be found
      * @param int $indent Indent from left.
+     * @param array $translations Array of already existing translations for the current record
+     * @param bool $translationEnabled Whether the record can be translated
      * @return string Table row for the element
      * @internal
      * @see getTable()
      */
-    public function renderListRow($table, $row, $cc, $titleCol, $thumbsCol, $indent = 0)
+    public function renderListRow($table, array $row, int $indent, array $translations, bool $translationEnabled)
     {
-        if (!is_array($row)) {
-            return '';
-        }
+        $titleCol = $GLOBALS['TCA'][$table]['ctrl']['label'] ?? '';
         $languageService = $this->getLanguageService();
         $rowOutput = '';
-        $id_orig = null;
+        $id_orig = $this->id;
         // If in search mode, make sure the preview will show the correct page
         if ((string)$this->searchString !== '') {
-            $id_orig = $this->id;
             $this->id = $row['pid'];
         }
 
@@ -1248,13 +1051,6 @@ class DatabaseRecordList
         ) {
             $tagAttributes['class'][] = 'active';
         }
-        // Add special classes for first and last row
-        if ($cc == 1 && $indent == 0) {
-            $tagAttributes['class'][] = 'firstcol';
-        }
-        if ($cc == $this->totalRowCount || $cc == $this->iLimit) {
-            $tagAttributes['class'][] = 'lastcol';
-        }
         // Overriding with versions background color if any:
         if (!empty($row['_CSSCLASS'])) {
             $tagAttributes['class'] = [$row['_CSSCLASS']];
@@ -1262,28 +1058,21 @@ class DatabaseRecordList
 
         $tagAttributes['class'][] = 't3js-entity';
 
-        // Incr. counter.
-        $this->counter++;
-        // The icon with link
-        $toolTip = BackendUtility::getRecordToolTip($row, $table);
-        $additionalStyle = $indent ? ' style="margin-left: ' . $indent . 'px;"' : '';
-        $iconImg = '<span ' . $toolTip . ' ' . $additionalStyle . '>'
-            . $this->iconFactory->getIconForRecord($table, $row, Icon::SIZE_SMALL)->render()
-            . '</span>';
-        $theIcon = ($this->clickMenuEnabled && !$this->isRecordDeletePlaceholder($row)) ? BackendUtility::wrapClickMenuOnIcon($iconImg, $table, $row['uid']) : $iconImg;
         // Preparing and getting the data-array
         $theData = [];
-        $localizationMarkerClass = '';
         $deletePlaceholderClass = '';
         foreach ($this->fieldArray as $fCol) {
-            if ($fCol == $titleCol) {
+            if ($fCol === $titleCol) {
                 $recTitle = BackendUtility::getRecordTitle($table, $row, false, true);
                 $warning = '';
                 // If the record is edit-locked	by another user, we will show a little warning sign:
                 $lockInfo = BackendUtility::isRecordLocked($table, $row['uid']);
                 if ($lockInfo) {
-                    $warning = '<span data-toggle="tooltip" data-placement="right" data-title="' . htmlspecialchars($lockInfo['msg']) . '">'
-                        . $this->iconFactory->getIcon('warning-in-use', Icon::SIZE_SMALL)->render() . '</span>';
+                    $warning = '<span tabindex="0" data-bs-toggle="tooltip" data-bs-placement="right"'
+                        . ' title="' . htmlspecialchars($lockInfo['msg']) . '"'
+                        . ' aria-label="' . htmlspecialchars($lockInfo['msg']) . '">'
+                        . $this->iconFactory->getIcon('warning-in-use', Icon::SIZE_SMALL)->render()
+                        . '</span>';
                 }
                 if ($this->isRecordDeletePlaceholder($row)) {
                     // Delete placeholder records do not link to formEngine edit and are rendered strike-through
@@ -1291,94 +1080,61 @@ class DatabaseRecordList
                     $theData[$fCol] = $theData['__label'] =
                         $warning
                         . '<span title="' . htmlspecialchars($languageService->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang.xlf:row.deletePlaceholder.title')) . '">'
-                        . htmlspecialchars($recTitle)
+                            . htmlspecialchars($recTitle)
                         . '</span>';
                 } else {
                     $theData[$fCol] = $theData['__label'] = $warning . $this->linkWrapItems($table, $row['uid'], $recTitle, $row);
                 }
-                // Render thumbnails, if:
-                // - a thumbnail column exists
-                // - there is content in it
-                // - the thumbnail column is visible for the current type
-                $type = 0;
-                if (isset($GLOBALS['TCA'][$table]['ctrl']['type'])) {
-                    $typeColumn = $GLOBALS['TCA'][$table]['ctrl']['type'];
-                    $type = $row[$typeColumn];
-                }
-                // If current type doesn't exist, set it to 0 (or to 1 for historical reasons,
-                // if 0 doesn't exist)
-                if (!isset($GLOBALS['TCA'][$table]['types'][$type])) {
-                    $type = isset($GLOBALS['TCA'][$table]['types'][0]) ? 0 : 1;
-                }
-
-                $visibleColumns = $this->getVisibleColumns($GLOBALS['TCA'][$table], $type);
-
-                if ($this->thumbs &&
-                    trim($row[$thumbsCol]) &&
-                    preg_match('/(^|(.*(;|,)?))' . $thumbsCol . '(((;|,).*)|$)/', $visibleColumns) === 1
-                ) {
-                    $thumbCode = '<br />' . BackendUtility::thumbCode($row, $table, $thumbsCol);
-                    $theData[$fCol] .= $thumbCode;
-                    $theData['__label'] .= $thumbCode;
-                }
-                if (isset($GLOBALS['TCA'][$table]['ctrl']['languageField'])
-                    && $row[$GLOBALS['TCA'][$table]['ctrl']['languageField']] != 0
-                    && $row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] != 0
-                ) {
-                    // It's a translated record with a language parent
-                    $localizationMarkerClass = ' localization';
-                }
             } elseif ($fCol === 'pid') {
                 $theData[$fCol] = $row[$fCol];
+            } elseif ($fCol !== '' && $fCol === ($GLOBALS['TCA'][$table]['ctrl']['cruser_id'] ?? '')) {
+                $theData[$fCol] = $this->getBackendUserInformation((int)$row[$fCol]);
+            } elseif ($fCol === '_SELECTOR_') {
+                if ($table !== 'pages' || !$this->showOnlyTranslatedRecords) {
+                    // Add checkbox for all tables except the special page translations table
+                    $theData[$fCol] = $this->makeCheckbox($table, $row);
+                } else {
+                    // Remove "_SELECTOR_", which is always the first item, from the field list
+                    array_splice($this->fieldArray, 0, 1);
+                }
+            } elseif ($fCol === 'icon') {
+                $iconImg = '
+                    <span ' . BackendUtility::getRecordToolTip($row, $table) . ' ' . ($indent ? ' style="margin-left: ' . $indent . 'px;"' : '') . '>
+                        ' . $this->iconFactory->getIconForRecord($table, $row, Icon::SIZE_SMALL)->render() . '
+                    </span>';
+                $theData[$fCol] = ($this->clickMenuEnabled && !$this->isRecordDeletePlaceholder($row)) ? BackendUtility::wrapClickMenuOnIcon($iconImg, $table, $row['uid']) : $iconImg;
             } elseif ($fCol === '_PATH_') {
                 $theData[$fCol] = $this->recPath($row['pid']);
             } elseif ($fCol === '_REF_') {
                 $theData[$fCol] = $this->generateReferenceToolTip($table, $row['uid']);
             } elseif ($fCol === '_CONTROL_') {
                 $theData[$fCol] = $this->makeControl($table, $row);
-            } elseif ($fCol === '_CLIPBOARD_') {
-                $theData[$fCol] = $this->makeClip($table, $row);
             } elseif ($fCol === '_LOCALIZATION_') {
-                [$lC1, $lC2] = $this->makeLocalizationPanel($table, $row);
-                $theData[$fCol] = $lC1;
-                $theData[$fCol . 'b'] = '<div class="btn-group">' . $lC2 . '</div>';
-            } elseif ($fCol === '_LOCALIZATION_b') {
-                // deliberately empty
-            } else {
+                // Language flag an title
+                $theData[$fCol] = $this->languageFlag($table, $row);
+                // Localize record
+                $localizationPanel = $translationEnabled ? $this->makeLocalizationPanel($table, $row, $translations) : '';
+                if ($localizationPanel !== '') {
+                    $theData['_LOCALIZATION_b'] = '<div class="btn-group">' . $localizationPanel . '</div>';
+                    $this->showLocalizeColumn[$table] = true;
+                }
+            } elseif ($fCol !== '_LOCALIZATION_b') {
+                // default for all other columns, except "_LOCALIZATION_b"
                 $pageId = $table === 'pages' ? $row['uid'] : $row['pid'];
                 $tmpProc = BackendUtility::getProcessedValueExtra($table, $fCol, $row[$fCol], 100, $row['uid'], true, $pageId);
-                $theData[$fCol] = $this->linkUrlMail(htmlspecialchars($tmpProc), $row[$fCol]);
-                if ($this->csvOutput) {
-                    $row[$fCol] = BackendUtility::getProcessedValueExtra($table, $fCol, $row[$fCol], 0, $row['uid']);
-                }
+                $theData[$fCol] = $this->linkUrlMail(htmlspecialchars((string)$tmpProc), (string)($row[$fCol] ?? ''));
             }
         }
         // Reset the ID if it was overwritten
         if ((string)$this->searchString !== '') {
             $this->id = $id_orig;
         }
-        // Add row to CSV list:
-        if ($this->csvOutput) {
-            $hooks = $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS'][__CLASS__]['customizeCsvRow'] ?? [];
-            if (!empty($hooks)) {
-                $hookParameters = [
-                    'databaseRow' => &$row,
-                    'tableName' => $table,
-                    'pageId' => $this->id
-                ];
-                foreach ($hooks as $hookFunction) {
-                    GeneralUtility::callUserFunction($hookFunction, $hookParameters, $this);
-                }
-            }
-            $this->addToCSV($row);
-        }
         // Add classes to table cells
-        $this->addElement_tdCssClass[$titleCol] = 'col-title col-responsive' . $localizationMarkerClass . $deletePlaceholderClass;
+        $this->addElement_tdCssClass['_SELECTOR_'] = 'col-selector';
+        $this->addElement_tdCssClass[$titleCol] = 'col-title col-responsive' . $deletePlaceholderClass;
         $this->addElement_tdCssClass['__label'] = $this->addElement_tdCssClass[$titleCol];
+        $this->addElement_tdCssClass['icon'] = 'col-icon';
         $this->addElement_tdCssClass['_CONTROL_'] = 'col-control';
-        if ($this->moduleData['clipBoard']) {
-            $this->addElement_tdCssClass['_CLIPBOARD_'] = 'col-clipboard';
-        }
         $this->addElement_tdCssClass['_PATH_'] = 'col-path';
         $this->addElement_tdCssClass['_LOCALIZATION_'] = 'col-localizationa';
         $this->addElement_tdCssClass['_LOCALIZATION_b'] = 'col-localizationb';
@@ -1391,7 +1147,7 @@ class DatabaseRecordList
         }
 
         $tagAttributes = array_map(
-            function ($attributeValue) {
+            static function ($attributeValue) {
                 if (is_array($attributeValue)) {
                     return implode(' ', $attributeValue);
                 }
@@ -1400,7 +1156,7 @@ class DatabaseRecordList
             $tagAttributes
         );
 
-        $rowOutput .= $this->addElement(1, $theIcon, $theData, GeneralUtility::implodeAttributes($tagAttributes, true));
+        $rowOutput .= $this->addElement($theData, GeneralUtility::implodeAttributes($tagAttributes, true));
         // Finally, return table row element:
         return $rowOutput;
     }
@@ -1435,18 +1191,55 @@ class DatabaseRecordList
      */
     public function renderListHeader($table, $currentIdList)
     {
-        $tsConfig = BackendUtility::getPagesTSconfig($this->id);
-        $tsConfigOfTable = is_array($tsConfig['TCEFORM.'][$table . '.']) ? $tsConfig['TCEFORM.'][$table . '.'] : null;
+        $tsConfig = BackendUtility::getPagesTSconfig($this->id)['TCEFORM.'][$table . '.'] ?? null;
+        $tsConfigOfTable = is_array($tsConfig) ? $tsConfig : null;
 
         $lang = $this->getLanguageService();
         // Init:
         $theData = [];
-        $icon = '';
         // Traverse the fields:
         foreach ($this->fieldArray as $fCol) {
             // Calculate users permissions to edit records in the table:
-            $permsEdit = $this->calcPerms & ($table === 'pages' ? 2 : 16) && $this->overlayEditLockPermissions($table);
+            if ($table === 'pages') {
+                $permsEdit = $this->calcPerms->editPagePermissionIsGranted();
+            } else {
+                $permsEdit = $this->calcPerms->editContentPermissionIsGranted();
+            }
+
+            $permsEdit = $permsEdit && $this->overlayEditLockPermissions($table);
             switch ((string)$fCol) {
+                case '_SELECTOR_':
+                    if ($table !== 'pages' || !$this->showOnlyTranslatedRecords) {
+                        // Add checkbox actions for all tables except the special page translations table
+                        $theData[$fCol] = $this->renderCheckboxActions();
+                    } else {
+                        // Remove "_SELECTOR_", which is always the first item, from the field list
+                        array_splice($this->fieldArray, 0, 1);
+                    }
+                    break;
+                case 'icon':
+                    // In case no checkboxes are rendered (page translations or disabled) add the icon
+                    // column, otherwise the selector column is using "colspan=2"
+                    if (!in_array('_SELECTOR_', $this->fieldArray, true)
+                        || ($table === 'pages' && $this->showOnlyTranslatedRecords)
+                    ) {
+                        $theData[$fCol] = '';
+                    }
+                    break;
+                case '_CONTROL_':
+                    $theData[$fCol] = '<i>[' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels._CONTROL_')) . ']</i>';
+                    // In single table view, add button to edit displayed fields of marked / listed records
+                    if ($this->table && $permsEdit && is_array($currentIdList) && $this->isEditable($table)) {
+                        $theData[$fCol] = '<button type="button"'
+                            . ' class="btn btn-default t3js-record-edit-multiple"'
+                            . ' title="' . htmlspecialchars($lang->getLL('editShownColumns')) . '"'
+                            . ' aria-label="' . htmlspecialchars($lang->getLL('editShownColumns')) . '"'
+                            . ' data-return-url="' . htmlspecialchars($this->listURL()) . '"'
+                            . ' data-columns-only="' . htmlspecialchars(implode(',', $this->fieldArray)) . '">'
+                            . $this->iconFactory->getIcon('actions-document-open', Icon::SIZE_SMALL)->render()
+                            . '</button>';
+                    }
+                    break;
                 case '_PATH_':
                     // Path
                     $theData[$fCol] = '<i>[' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels._PATH_')) . ']</i>';
@@ -1456,144 +1249,13 @@ class DatabaseRecordList
                     $theData[$fCol] = '<i>[' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels._REF_')) . ']</i>';
                     break;
                 case '_LOCALIZATION_':
-                    // Path
+                    // Show language of record
                     $theData[$fCol] = '<i>[' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels._LOCALIZATION_')) . ']</i>';
                     break;
                 case '_LOCALIZATION_b':
-                    // Path
-                    $theData[$fCol] = htmlspecialchars($lang->getLL('Localize'));
-                    break;
-                case '_CLIPBOARD_':
-                    if (!$this->moduleData['clipBoard'] || ($table === 'pages' && $this->showOnlyTranslatedRecords)) {
-                        break;
-                    }
-                    // Clipboard:
-                    $cells = [];
-                    // If there are elements on the clipboard for this table, and the parent page is not locked by editlock
-                    // then display the "paste into" icon:
-                    $elFromTable = $this->clipObj->elFromTable($table);
-                    if (!empty($elFromTable) && $this->overlayEditLockPermissions($table)) {
-                        $href = htmlspecialchars($this->clipObj->pasteUrl($table, $this->id));
-                        $confirmMessage = $this->clipObj->confirmMsgText('pages', $this->pageRow, 'into', $elFromTable);
-                        $cells['pasteAfter'] = '<a class="btn btn-default t3js-modal-trigger"'
-                            . ' href="' . $href . '"'
-                            . ' title="' . htmlspecialchars($lang->getLL('clip_paste')) . '"'
-                            . ' data-title="' . htmlspecialchars($lang->getLL('clip_paste')) . '"'
-                            . ' data-content="' . htmlspecialchars($confirmMessage) . '"'
-                            . ' data-severity="warning">'
-                            . $this->iconFactory->getIcon('actions-document-paste-into', Icon::SIZE_SMALL)->render()
-                            . '</a>';
-                    }
-                    // If the numeric clipboard pads are enabled, display the control icons for that:
-                    if ($this->clipObj->current !== 'normal') {
-                        // The "select" link:
-                        $spriteIcon = $this->iconFactory->getIcon('actions-edit-copy', Icon::SIZE_SMALL)->render();
-                        $cells['copyMarked'] = $this->linkClipboardHeaderIcon($spriteIcon, $table, 'setCB', '', $lang->getLL('clip_selectMarked'));
-                        // The "edit marked" link:
-                        $editUri = (string)$this->uriBuilder->buildUriFromRoute('record_edit')
-                            . '&edit[' . $table . '][{entityIdentifiers:editList}]=edit'
-                            . '&returnUrl=' . rawurlencode($this->listURL());
-                        $cells['edit'] = '<a class="btn btn-default t3js-record-edit-multiple" href="#"'
-                            . ' data-uri="' . htmlspecialchars($editUri) . '"'
-                            . ' title="' . htmlspecialchars($lang->getLL('clip_editMarked')) . '">'
-                            . $this->iconFactory->getIcon('actions-document-open', Icon::SIZE_SMALL)->render() . '</a>';
-                        // The "Delete marked" link:
-                        $cells['delete'] = $this->linkClipboardHeaderIcon(
-                            $this->iconFactory->getIcon('actions-edit-delete', Icon::SIZE_SMALL)->render(),
-                            $table,
-                            'delete',
-                            sprintf($lang->getLL('clip_deleteMarkedWarning'), $lang->sL($GLOBALS['TCA'][$table]['ctrl']['title'])),
-                            $lang->getLL('clip_deleteMarked')
-                        );
-                        // The "Select all" link:
-                        $cells['markAll'] = '<a class="btn btn-default t3js-toggle-all-checkboxes" data-checkboxes-names="' . htmlspecialchars(implode(',', $this->CBnames)) . '" rel="" href="#" title="'
-                            . htmlspecialchars($lang->getLL('clip_markRecords')) . '">'
-                            . $this->iconFactory->getIcon('actions-document-select', Icon::SIZE_SMALL)->render() . '</a>';
-                    } else {
-                        $cells['empty'] = '';
-                    }
-                    /*
-                     * hook:  renderListHeaderActions: Allows to change the clipboard icons of the Web>List table headers
-                     * usage: Above each listed table in Web>List a header row is shown.
-                     *        This hook allows to modify the icons responsible for the clipboard functions
-                     *        (shown above the clipboard checkboxes when a clipboard other than "Normal" is selected),
-                     *        or other "Action" functions which perform operations on the listed records.
-                     */
-                    foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'] ?? [] as $className) {
-                        $hookObject = GeneralUtility::makeInstance($className);
-                        if (!$hookObject instanceof RecordListHookInterface) {
-                            throw new \UnexpectedValueException($className . ' must implement interface ' . RecordListHookInterface::class, 1195567850);
-                        }
-                        $cells = $hookObject->renderListHeaderActions($table, $currentIdList, $cells, $this);
-                    }
-                    $theData[$fCol] = '';
-                    if (isset($cells['edit']) && isset($cells['delete'])) {
-                        $theData[$fCol] .= '<div class="btn-group" role="group">' . $cells['edit'] . $cells['delete'] . '</div>';
-                        unset($cells['edit'], $cells['delete']);
-                    }
-                    $theData[$fCol] .= '<div class="btn-group" role="group">' . implode('', $cells) . '</div>';
-                    break;
-                case '_CONTROL_':
-                    // Control panel:
-                    if ($this->isEditable($table)) {
-                        // If new records can be created on this page, add links:
-                        $permsAdditional = ($table === 'pages' ? 8 : 16);
-                        if ($this->calcPerms & $permsAdditional && $this->showNewRecLink($table)) {
-                            $spriteIcon = $table === 'pages'
-                                ? $this->iconFactory->getIcon('actions-page-new', Icon::SIZE_SMALL)
-                                : $this->iconFactory->getIcon('actions-add', Icon::SIZE_SMALL);
-                            if ($table === 'tt_content') {
-                                // If mod.newContentElementWizard.override is set, use that extension's create new content wizard instead:
-                                $newContentElementWizard = $tsConfig['mod.']['newContentElementWizard.']['override']
-                                    ?? 'new_content_element_wizard';
-                                $url = (string)$this->uriBuilder->buildUriFromRoute(
-                                    $newContentElementWizard,
-                                    [
-                                        'id' => $this->id,
-                                        'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI'),
-                                    ]
-                                );
-                                $title = htmlspecialchars($lang->getLL('new'));
-                                $icon = '<a href="' . htmlspecialchars($url) . '" '
-                                    . 'title="' . $title . '"'
-                                    . 'data-title="' . $title . '"'
-                                    . 'class="btn btn-default t3js-toggle-new-content-element-wizard disabled">'
-                                    . $spriteIcon->render()
-                                    . '</a>';
-                            } elseif ($table === 'pages') {
-                                $parameters = ['id' => $this->id, 'pagesOnly' => 1, 'returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')];
-                                $href = (string)$this->uriBuilder->buildUriFromRoute('db_new', $parameters);
-                                $icon = '<a class="btn btn-default" href="' . htmlspecialchars($href) . '" title="' . htmlspecialchars($lang->getLL('new')) . '">'
-                                    . $spriteIcon->render() . '</a>';
-                            } else {
-                                $params = '&edit[' . $table . '][' . $this->id . ']=new';
-                                if ($table === 'pages') {
-                                    $params .= '&overrideVals[pages][doktype]=' . (int)$this->pageRow['doktype'];
-                                }
-                                $newLink = $this->uriBuilder->buildUriFromRoute('record_edit') . $params . $this->makeReturnUrl();
-                                $icon = '<a class="btn btn-default" href="' . htmlspecialchars($newLink) . '" title="' . htmlspecialchars($lang->getLL('new')) . '">' . $spriteIcon->render() . '</a>';
-                            }
-                        }
-                        // If the table can be edited, add link for editing ALL SHOWN fields for all listed records:
-                        if ($permsEdit && $this->table && is_array($currentIdList)) {
-                            $entityIdentifiers = 'entityIdentifiers';
-                            if ($this->clipNumPane()) {
-                                $entityIdentifiers .= ':editList';
-                            }
-                            $editUri = (string)$this->uriBuilder->buildUriFromRoute('record_edit')
-                                . '&edit[' . $table . '][{' . $entityIdentifiers . '}]=edit'
-                                . '&columnsOnly=' . implode(',', $this->fieldArray)
-                                . '&returnUrl=' . rawurlencode($this->listURL());
-                            $icon .= '<a class="btn btn-default t3js-record-edit-multiple" href="#"'
-                                . ' data-uri="' . htmlspecialchars($editUri) . '"'
-                                . ' title="' . htmlspecialchars($lang->getLL('editShownColumns')) . '">'
-                                . $this->iconFactory->getIcon('actions-document-open', Icon::SIZE_SMALL)->render() . '</a>';
-                            $icon = '<div class="btn-group" role="group">' . $icon . '</div>';
-                        }
-                        // Add an empty entry, so column count fits again after moving this into $icon
-                        $theData[$fCol] = '&nbsp;';
-                    } else {
-                        $icon = $this->spaceIcon;
+                    // Show translation options
+                    if ($this->showLocalizeColumn[$table] ?? false) {
+                        $theData[$fCol] = htmlspecialchars($lang->getLL('Localize'));
                     }
                     break;
                 default:
@@ -1620,6 +1282,9 @@ class DatabaseRecordList
                             $sortLabel = $lang->sL($fieldTSConfig['label.'][$lang->lang]);
                         }
                         $sortLabel = htmlspecialchars($sortLabel);
+                    } elseif ($specialLabel = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.' . $fCol)) {
+                        // Special label exists for this field (Probably a management field, e.g. sorting)
+                        $sortLabel = htmlspecialchars($specialLabel);
                     } else {
                         // No TCA field, only output the $fCol variable with square brackets []
                         $sortLabel = htmlspecialchars($fCol);
@@ -1628,40 +1293,49 @@ class DatabaseRecordList
 
                     if ($this->table && is_array($currentIdList)) {
                         // If the numeric clipboard pads are selected, show duplicate sorting link:
-                        if ($this->clipNumPane()) {
-                            $theData[$fCol] .= '<a class="btn btn-default" href="' . htmlspecialchars($this->listURL('', '-1') . '&duplicateField=' . $fCol)
+                        if ($this->noControlPanels === false
+                            && $this->isClipboardFunctionalityEnabled($table)
+                            && $this->clipObj->current !== 'normal'
+                        ) {
+                            $theData[$fCol] .= '<a class="btn btn-default" href="' . htmlspecialchars($this->listURL() . '&duplicateField=' . $fCol)
                                 . '" title="' . htmlspecialchars($lang->getLL('clip_duplicates')) . '">'
                                 . $this->iconFactory->getIcon('actions-document-duplicates-select', Icon::SIZE_SMALL)->render() . '</a>';
                         }
                         // If the table can be edited, add link for editing THIS field for all
                         // listed records:
-                        if ($this->isEditable($table) && $permsEdit && $GLOBALS['TCA'][$table]['columns'][$fCol]) {
-                            $entityIdentifiers = 'entityIdentifiers';
-                            if ($this->clipNumPane()) {
-                                $entityIdentifiers .= ':editList';
-                            }
-                            $editUri = (string)$this->uriBuilder->buildUriFromRoute('record_edit')
-                                . '&edit[' . $table . '][{' . $entityIdentifiers . '}]=edit'
-                                . '&columnsOnly=' . $fCol
-                                . '&returnUrl=' . rawurlencode($this->listURL());
+                        if ($this->isEditable($table) && $permsEdit && ($GLOBALS['TCA'][$table]['columns'][$fCol] ?? false)) {
                             $iTitle = sprintf($lang->getLL('editThisColumn'), $sortLabel);
-                            $theData[$fCol] .= '<a class="btn btn-default t3js-record-edit-multiple" href="#"'
-                                . ' data-uri="' . htmlspecialchars($editUri) . '"'
-                                . ' title="' . htmlspecialchars($iTitle) . '">'
-                                . $this->iconFactory->getIcon('actions-document-open', Icon::SIZE_SMALL)->render() . '</a>';
+                            $theData[$fCol] .= '<button type="button"'
+                                . ' class="btn btn-default t3js-record-edit-multiple"'
+                                . ' title="' . htmlspecialchars($iTitle) . '"'
+                                . ' aria-label="' . htmlspecialchars($iTitle) . '"'
+                                . ' data-return-url="' . htmlspecialchars($this->listURL()) . '"'
+                                . ' data-columns-only="' . htmlspecialchars($fCol) . '">'
+                                . $this->iconFactory->getIcon('actions-document-open', Icon::SIZE_SMALL)->render()
+                                . '</button>';
                         }
                         if (strlen($theData[$fCol]) > 0) {
-                            $theData[$fCol] = '<div class="btn-group" role="group">' . $theData[$fCol] . '</div> ';
+                            $theData[$fCol] = '<div class="btn-group">' . $theData[$fCol] . '</div> ';
                         }
                     }
                     $theData[$fCol] .= $this->addSortLink($sortLabel, $fCol, $table);
             }
         }
+
+        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'])) {
+            trigger_error(
+                'The hook $TYPO3_CONF_VARS[SC_OPTIONS][typo3/class.db_list_extra.inc][actions] for calling method "renderListHeader" is deprecated and will stop working in TYPO3 v12.0. Use the ModifyRecordListHeaderColumnsEvent instead.',
+                E_USER_DEPRECATED
+            );
+        }
+
         /*
          * hook:  renderListHeader: Allows to change the contents of columns/cells of the Web>List table headers
          * usage: Above each listed table in Web>List a header row is shown.
          *        Containing the labels of all shown fields and additional icons to create new records for this
          *        table or perform special clipboard tasks like mark and copy all listed records to clipboard, etc.
+         *
+         * @deprecated in v11, will be removed in TYPO3 v12.0.
          */
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'] ?? [] as $className) {
             $hookObject = GeneralUtility::makeInstance($className);
@@ -1671,124 +1345,46 @@ class DatabaseRecordList
             $theData = $hookObject->renderListHeader($table, $currentIdList, $theData, $this);
         }
 
-        // Create and return header table row:
-        return '<thead>' . $this->addElement(1, $icon, $theData, '', '', '', 'th') . '</thead>';
-    }
+        $event = $this->eventDispatcher->dispatch(
+            new ModifyRecordListHeaderColumnsEvent($theData, $table, $currentIdList, $this)
+        );
 
-    /**
-     * Get pointer for first element on the page
-     *
-     * @param int $page Page number starting with 1
-     * @return int Pointer to first element on the page (starting with 0)
-     */
-    protected function getPointerForPage($page)
-    {
-        return ($page - 1) * $this->iLimit;
+        // Create and return header table row:
+        return $this->addElement($event->getColumns(), GeneralUtility::implodeAttributes($event->getHeaderAttributes(), true), 'th');
     }
 
     /**
      * Creates a page browser for tables with many records
      *
-     * @param string $renderPart Distinguish between 'top' and 'bottom' part of the navigation (above or below the records)
+     * @param string $table
+     * @param int $totalItems
+     * @param int $itemsPerPage
      * @return string Navigation HTML
      */
-    protected function renderListNavigation($renderPart = 'top')
+    protected function renderListNavigation(string $table, int $totalItems, int $itemsPerPage): string
     {
-        $totalPages = (int)ceil($this->totalItems / $this->iLimit);
+        $currentPage = $this->page;
+        $paginationColumns = count($this->fieldArray);
+        $totalPages = (int)ceil($totalItems / $itemsPerPage);
         // Show page selector if not all records fit into one page
         if ($totalPages <= 1) {
             return '';
         }
-        $content = '';
-        $listURL = $this->listURL('', $this->table, 'firstElementNumber');
-        // 1 = first page
-        // 0 = first element
-        $currentPage = (int)floor($this->firstElementNumber / $this->iLimit) + 1;
-        // Compile first, previous, next, last and refresh buttons
-        if ($currentPage > 1) {
-            $labelFirst = htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:first'));
-            $labelPrevious = htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:previous'));
-            $first = '<li><a href="' . $listURL . '&pointer=' . $this->getPointerForPage(1) . '" title="' . $labelFirst . '">'
-                . $this->iconFactory->getIcon('actions-view-paging-first', Icon::SIZE_SMALL)->render() . '</a></li>';
-            $previous = '<li><a href="' . $listURL . '&pointer=' . $this->getPointerForPage($currentPage - 1) . '" title="' . $labelPrevious . '">'
-                . $this->iconFactory->getIcon('actions-view-paging-previous', Icon::SIZE_SMALL)->render() . '</a></li>';
+        if ($totalItems > $currentPage * $itemsPerPage) {
+            $lastElementNumber = $currentPage * $itemsPerPage;
         } else {
-            $first = '<li class="disabled"><span>' . $this->iconFactory->getIcon('actions-view-paging-first', Icon::SIZE_SMALL)->render() . '</span></li>';
-            $previous = '<li class="disabled"><span>' . $this->iconFactory->getIcon('actions-view-paging-previous', Icon::SIZE_SMALL)->render() . '</span></li>';
+            $lastElementNumber = $totalItems;
         }
-        if ($currentPage < $totalPages) {
-            $labelNext = htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:next'));
-            $labelLast = htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:last'));
-            $next = '<li><a href="' . $listURL . '&pointer=' . $this->getPointerForPage($currentPage + 1) . '" title="' . $labelNext . '">'
-                . $this->iconFactory->getIcon('actions-view-paging-next', Icon::SIZE_SMALL)->render() . '</a></li>';
-            $last = '<li><a href="' . $listURL . '&pointer=' . $this->getPointerForPage($totalPages) . '" title="' . $labelLast . '">'
-                . $this->iconFactory->getIcon('actions-view-paging-last', Icon::SIZE_SMALL)->render() . '</a></li>';
-        } else {
-            $next = '<li class="disabled"><span>' . $this->iconFactory->getIcon('actions-view-paging-next', Icon::SIZE_SMALL)->render() . '</span></li>';
-            $last = '<li class="disabled"><span>' . $this->iconFactory->getIcon('actions-view-paging-last', Icon::SIZE_SMALL)->render() . '</span></li>';
-        }
-        $reload = '<li><a href="#" onclick="document.dblistForm.action=' . GeneralUtility::quoteJSvalue($listURL
-            . '&pointer=') . '+calculatePointer(document.getElementById(' . GeneralUtility::quoteJSvalue('jumpPage-' . $renderPart)
-            . ').value); document.dblistForm.submit(); return true;" title="'
-            . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:reload')) . '">'
-            . $this->iconFactory->getIcon('actions-refresh', Icon::SIZE_SMALL)->render() . '</a></li>';
-        if ($renderPart === 'top') {
-            // Add js to traverse a page select input to a pointer value
-            $content = '
-<script>
-/*<![CDATA[*/
-	function calculatePointer(page) {
-		if (page > ' . $totalPages . ') {
-			page = ' . $totalPages . ';
-		}
-		if (page < 1) {
-			page = 1;
-		}
-		return (page - 1) * ' . $this->iLimit . ';
-	}
-/*]]>*/
-</script>
-';
-        }
-        $pageNumberInput = '
-			<input type="number" min="1" max="' . $totalPages . '" value="' . $currentPage . '" size="3" class="form-control input-sm paginator-input" id="jumpPage-' . $renderPart . '" name="jumpPage-'
-            . $renderPart . '" onkeyup="if (event.keyCode == 13) { document.dblistForm.action=' . htmlspecialchars(GeneralUtility::quoteJSvalue($listURL . '&pointer='))
-            . '+calculatePointer(this.value); document.dblistForm.submit(); } return true;" />
-			';
-        $pageIndicatorText = sprintf(
-            $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:pageIndicator'),
-            $pageNumberInput,
-            $totalPages
-        );
-        $pageIndicator = '<li><span>' . $pageIndicatorText . '</span></li>';
-        if ($this->totalItems > $this->firstElementNumber + $this->iLimit) {
-            $lastElementNumber = $this->firstElementNumber + $this->iLimit;
-        } else {
-            $lastElementNumber = $this->totalItems;
-        }
-        $rangeIndicator = '<li><span>' . sprintf(
-            $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_mod_web_list.xlf:rangeIndicator'),
-            $this->firstElementNumber + 1,
-            $lastElementNumber
-        ) . '</span></li>';
-
-        $titleColumn = $this->fieldArray[0];
-        $data = [
-            $titleColumn => $content . '
-				<nav class="pagination-wrap">
-					<ul class="pagination pagination-block">
-						' . $first . '
-						' . $previous . '
-						' . $rangeIndicator . '
-						' . $pageIndicator . '
-						' . $next . '
-						' . $last . '
-						' . $reload . '
-					</ul>
-				</nav>
-			'
-        ];
-        return $this->addElement(1, '', $data);
+        return $this->getFluidTemplateObject('ListNavigation.html')
+            ->assignMultiple([
+                'currentUrl' => $this->listURL('', $table, 'pointer'),
+                'currentPage' => $currentPage,
+                'totalPages' => $totalPages,
+                'firstElement' => ((($currentPage - 1) * $itemsPerPage) + 1),
+                'lastElement' => $lastElementNumber,
+                'colspan' => $paginationColumns,
+            ])
+            ->render();
     }
 
     /*********************************
@@ -1816,24 +1412,18 @@ class DatabaseRecordList
         $isDeletePlaceHolder = $this->isRecordDeletePlaceholder($row);
         $cells = [
             'primary' => [],
-            'secondary' => []
+            'secondary' => [],
         ];
 
-        // Enables to hide the move elements for localized records - doesn't make much sense to perform these options for them
-        $isL10nOverlay = $row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] != 0;
+        // Hide the move elements for localized records - doesn't make much sense to perform these options for them
+        $isL10nOverlay = (int)($row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? null] ?? 0) !== 0;
+        $localCalcPerms = $this->getPagePermissionsForRecord($table, $row);
         if ($table === 'pages') {
-            // If the listed table is 'pages' we have to request the permission settings for each page.
-            $localCalcPerms = $backendUser->calcPerms(BackendUtility::getRecord('pages', $row['uid']));
+            $permsEdit = ($backendUser->checkLanguageAccess($row[$GLOBALS['TCA']['pages']['ctrl']['languageField'] ?? null] ?? 0))
+                && $localCalcPerms->editPagePermissionIsGranted();
         } else {
-            // If the listed table is not 'pages' we have to request the permission settings from the parent page
-            $localCalcPerms = $backendUser->calcPerms(BackendUtility::getRecord('pages', $row['pid']));
+            $permsEdit = $localCalcPerms->editContentPermissionIsGranted() && $backendUser->recordEditAccessInternals($table, $row);
         }
-        $permsEdit = $table === 'pages'
-                     && $backendUser->checkLanguageAccess((int)$row[$GLOBALS['TCA']['pages']['ctrl']['languageField']])
-                     && $localCalcPerms & Permission::PAGE_EDIT
-                     || $table !== 'pages'
-                        && $localCalcPerms & Permission::CONTENT_EDIT
-                        && $backendUser->recordEditAccessInternals($table, $row);
         $permsEdit = $this->overlayEditLockPermissions($table, $row, $permsEdit);
 
         // "Show" link (only pages and tt_content elements)
@@ -1850,11 +1440,10 @@ class DatabaseRecordList
             )
         ) {
             if (!$isDeletePlaceHolder) {
-                $onClick = $this->getOnClickForRow($table, $row);
-                $viewAction = '<a class="btn btn-default" href="#" onclick="'
-                    . htmlspecialchars(
-                        $onClick
-                    ) . '" title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage')) . '">';
+                $attributes = $this->getPreviewUriBuilder($table, $row)->serializeDispatcherAttributes();
+                $viewAction = '<a href="#"'
+                    . ' class="btn btn-default" ' . $attributes
+                    . ' title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage')) . '">';
                 if ($table === 'pages') {
                     $viewAction .= $this->iconFactory->getIcon('actions-view-page', Icon::SIZE_SMALL)->render();
                 } else {
@@ -1871,16 +1460,23 @@ class DatabaseRecordList
 
         // "Edit" link: ( Only if permissions to edit the page-record of the content of the parent page ($this->id)
         if ($permsEdit && !$isDeletePlaceHolder && $this->isEditable($table)) {
-            $params = '&edit[' . $table . '][' . $row['uid'] . ']=edit';
+            $params = [
+                'edit' => [
+                    $table => [
+                        $row['uid'] => 'edit',
+                    ],
+                ],
+            ];
             $iconIdentifier = 'actions-open';
             if ($table === 'pages') {
                 // Disallow manual adjustment of the language field for pages
-                $params .= '&overrideVals[pages][sys_language_uid]=' . (int)$row[$GLOBALS['TCA']['pages']['ctrl']['languageField']];
+                $params['overrideVals']['pages']['sys_language_uid'] = $row[$GLOBALS['TCA']['pages']['ctrl']['languageField'] ?? null] ?? 0;
                 $iconIdentifier = 'actions-page-open';
             }
-            $editLink = $this->uriBuilder->buildUriFromRoute('record_edit') . $params . $this->makeReturnUrl();
+            $params['returnUrl'] = $this->listURL();
+            $editLink = $this->uriBuilder->buildUriFromRoute('record_edit', $params);
             $editAction = '<a class="btn btn-default" href="' . htmlspecialchars($editLink) . '"'
-                . '" title="' . htmlspecialchars($this->getLanguageService()->getLL('edit')) . '">' . $this->iconFactory->getIcon($iconIdentifier, Icon::SIZE_SMALL)->render() . '</a>';
+                . ' title="' . htmlspecialchars($this->getLanguageService()->getLL('edit')) . '">' . $this->iconFactory->getIcon($iconIdentifier, Icon::SIZE_SMALL)->render() . '</a>';
         } else {
             $editAction = $this->spaceIcon;
         }
@@ -1888,8 +1484,13 @@ class DatabaseRecordList
 
         // "Info"
         if (!$isDeletePlaceHolder) {
-            $viewBigAction = '<a class="btn btn-default" href="#" ' . $this->createShowItemTagAttributes($table . ',' . (int)$row['uid']) . ' title="' . htmlspecialchars($this->getLanguageService()->getLL('showInfo')) . '">'
-                . $this->iconFactory->getIcon('actions-document-info', Icon::SIZE_SMALL)->render() . '</a>';
+            $viewBigAction = '<button type="button" aria-haspopup="dialog"'
+                . ' class="btn btn-default" '
+                . $this->createShowItemTagAttributes($table . ',' . ($row['uid'] ?? 0))
+                . ' title="' . htmlspecialchars($this->getLanguageService()->getLL('showInfo')) . '"'
+                . ' aria-label="' . htmlspecialchars($this->getLanguageService()->getLL('showInfo')) . '">'
+                . $this->iconFactory->getIcon('actions-document-info', Icon::SIZE_SMALL)->render()
+                . '</button>';
             $this->addActionToCellGroup($cells, $viewBigAction, 'viewBig');
         } else {
             $this->addActionToCellGroup($cells, $this->spaceIcon, 'viewBig');
@@ -1907,7 +1508,7 @@ class DatabaseRecordList
                     'uid' => $row['uid'],
                     'returnUrl' => $this->listURL(),
                 ]);
-                $moveAction = '<a class="btn btn-default" href="' . htmlspecialchars($url) . '" title="' . $linkTitleLL . '">' . $icon->render() . '</a>';
+                $moveAction = '<a class="btn btn-default" href="' . htmlspecialchars($url) . '" aria-label="' . $linkTitleLL . '">' . $icon->render() . '</a>';
             }
             $this->addActionToCellGroup($cells, $moveAction, 'move');
         }
@@ -1915,12 +1516,12 @@ class DatabaseRecordList
         // If the table is NOT a read-only table, then show these links:
         if ($this->isEditable($table)) {
             // "Revert" link (history/undo)
-            if ((bool)\trim($userTsConfig['options.']['showHistory.'][$table] ?? $userTsConfig['options.']['showHistory'] ?? '1')) {
+            if (\trim($userTsConfig['options.']['showHistory.'][$table] ?? $userTsConfig['options.']['showHistory'] ?? '1')) {
                 if (!$isDeletePlaceHolder) {
                     $moduleUrl = $this->uriBuilder->buildUriFromRoute('record_history', [
-                            'element' => $table . ':' . $row['uid'],
-                            'returnUrl' => $this->listURL(),
-                        ]) . '#latest';
+                        'element' => $table . ':' . $row['uid'],
+                        'returnUrl' => $this->listURL(),
+                    ]) . '#latest';
                     $historyAction = '<a class="btn btn-default" href="' . htmlspecialchars($moduleUrl) . '" title="'
                         . htmlspecialchars($this->getLanguageService()->getLL('history')) . '">'
                         . $this->iconFactory->getIcon('actions-document-history-open', Icon::SIZE_SMALL)->render() . '</a>';
@@ -1935,7 +1536,12 @@ class DatabaseRecordList
                 if ($isL10nOverlay || $isDeletePlaceHolder) {
                     $permsAction = $this->spaceIcon;
                 } else {
-                    $href = (string)$this->uriBuilder->buildUriFromRoute('system_BeuserTxPermission') . '&id=' . $row['uid'] . '&tx_beuser_system_beusertxpermission[action]=edit' . $this->makeReturnUrl();
+                    $params = [
+                        'id' => $row['uid'],
+                        'action' => 'edit',
+                        'returnUrl' => $this->listURL(),
+                    ];
+                    $href = (string)$this->uriBuilder->buildUriFromRoute('system_BeuserTxPermission', $params);
                     $permsAction = '<a class="btn btn-default" href="' . htmlspecialchars($href) . '" title="'
                         . htmlspecialchars($this->getLanguageService()->getLL('permissions')) . '">'
                         . $this->iconFactory->getIcon('actions-lock', Icon::SIZE_SMALL)->render() . '</a>';
@@ -1945,18 +1551,26 @@ class DatabaseRecordList
 
             // "New record after" link (ONLY if the records in the table are sorted by a "sortby"-row
             // or if default values can depend on previous record):
-            if (($GLOBALS['TCA'][$table]['ctrl']['sortby'] || $GLOBALS['TCA'][$table]['ctrl']['useColumnsForDefaultValues']) && $permsEdit) {
-                if ($table !== 'pages' && $this->calcPerms & Permission::CONTENT_EDIT || $table === 'pages' && $this->calcPerms & Permission::PAGE_NEW) {
+            if ((($GLOBALS['TCA'][$table]['ctrl']['sortby'] ?? false) || ($GLOBALS['TCA'][$table]['ctrl']['useColumnsForDefaultValues'] ?? false)) && $permsEdit) {
+                $neededPermission = $table === 'pages' ? Permission::PAGE_NEW : Permission::CONTENT_EDIT;
+                if ($this->calcPerms->isGranted($neededPermission)) {
                     if ($isL10nOverlay || $isDeletePlaceHolder) {
                         $this->addActionToCellGroup($cells, $this->spaceIcon, 'new');
                     } elseif ($this->showNewRecLink($table)) {
-                        $params = '&edit[' . $table . '][' . -($row['_MOVE_PLH'] ? $row['_MOVE_PLH_uid'] : $row['uid']) . ']=new';
+                        $params = [
+                            'edit' => [
+                                $table => [
+                                    (0 - (($row['_MOVE_PLH'] ?? 0) ? $row['_MOVE_PLH_uid'] : $row['uid'])) => 'new',
+                                ],
+                            ],
+                            'returnUrl' => $this->listURL(),
+                        ];
                         $icon = ($table === 'pages' ? $this->iconFactory->getIcon('actions-page-new', Icon::SIZE_SMALL) : $this->iconFactory->getIcon('actions-add', Icon::SIZE_SMALL));
                         $titleLabel = 'new';
-                        if ($GLOBALS['TCA'][$table]['ctrl']['sortby']) {
+                        if ($GLOBALS['TCA'][$table]['ctrl']['sortby'] ?? false) {
                             $titleLabel .= ($table === 'pages' ? 'Page' : 'Record');
                         }
-                        $newLink = $this->uriBuilder->buildUriFromRoute('record_edit') . $params . $this->makeReturnUrl();
+                        $newLink = $this->uriBuilder->buildUriFromRoute('record_edit', $params);
                         $newAction = '<a class="btn btn-default" href="' . htmlspecialchars($newLink) . '" title="' . htmlspecialchars($this->getLanguageService()->getLL($titleLabel)) . '">'
                             . $icon->render() . '</a>';
                         $this->addActionToCellGroup($cells, $newAction, 'new');
@@ -1964,12 +1578,50 @@ class DatabaseRecordList
                 }
             }
 
+            // "Hide/Unhide" links:
+            $hiddenField = $GLOBALS['TCA'][$table]['ctrl']['enablecolumns']['disabled'] ?? null;
+            if ($hiddenField !== null
+                && !empty($GLOBALS['TCA'][$table]['columns'][$hiddenField])
+                && (empty($GLOBALS['TCA'][$table]['columns'][$hiddenField]['exclude']) || $backendUser->check('non_exclude_fields', $table . ':' . $hiddenField))
+            ) {
+                if (!$permsEdit || $isDeletePlaceHolder || $this->isRecordCurrentBackendUser($table, $row)) {
+                    $hideAction = $this->spaceIcon;
+                } else {
+                    $hideTitle = htmlspecialchars($this->getLanguageService()->getLL('hide' . ($table === 'pages' ? 'Page' : '')));
+                    $unhideTitle = htmlspecialchars($this->getLanguageService()->getLL('unHide' . ($table === 'pages' ? 'Page' : '')));
+                    if ($row[$hiddenField] ?? false) {
+                        $params = 'data[' . $table . '][' . $rowUid . '][' . $hiddenField . ']=0';
+                        $hideAction = '<button type="button"'
+                                        . ' class="btn btn-default t3js-record-hide"'
+                                        . ' data-state="hidden"'
+                                        . ' data-params="' . htmlspecialchars($params) . '"'
+                                        . ' data-toggle-title="' . $hideTitle . '"'
+                                        . ' title="' . $unhideTitle . '">'
+                                        . $this->iconFactory->getIcon('actions-edit-unhide', Icon::SIZE_SMALL)->render()
+                                        . '</button>';
+                    } else {
+                        $params = 'data[' . $table . '][' . $rowUid . '][' . $hiddenField . ']=1';
+                        $hideAction = '<button type="button"'
+                                        . ' class="btn btn-default t3js-record-hide"'
+                                        . ' data-state="visible"'
+                                        . ' data-params="' . htmlspecialchars($params) . '"'
+                                        . ' data-toggle-title="' . $unhideTitle . '"'
+                                        . ' title="' . $hideTitle . '">'
+                                        . $this->iconFactory->getIcon('actions-edit-hide', Icon::SIZE_SMALL)->render()
+                                        . '</button>';
+                    }
+                }
+                $this->addActionToCellGroup($cells, $hideAction, 'hide');
+            }
+
             // "Up/Down" links
-            if ($permsEdit && $GLOBALS['TCA'][$table]['ctrl']['sortby'] && !$this->sortField && !$this->searchLevels) {
+            if ($permsEdit && ($GLOBALS['TCA'][$table]['ctrl']['sortby'] ?? false) && !$this->sortField && !$this->searchLevels) {
                 if (!$isL10nOverlay && !$isDeletePlaceHolder && isset($this->currentTable['prev'][$row['uid']])) {
                     // Up
-                    $params = '&cmd[' . $table . '][' . $row['uid'] . '][move]=' . $this->currentTable['prev'][$row['uid']];
-                    $url = BackendUtility::getLinkToDataHandlerAction($params, $this->listURL());
+                    $params = [];
+                    $params['redirect'] = $this->listURL();
+                    $params['cmd'][$table][$row['uid']]['move'] = $this->currentTable['prev'][$row['uid']];
+                    $url = (string)$this->uriBuilder->buildUriFromRoute('tce_db', $params);
                     $moveUpAction = '<a class="btn btn-default" href="' . htmlspecialchars($url) . '" title="' . htmlspecialchars($this->getLanguageService()->getLL('moveUp')) . '">'
                         . $this->iconFactory->getIcon('actions-move-up', Icon::SIZE_SMALL)->render() . '</a>';
                 } else {
@@ -1977,10 +1629,12 @@ class DatabaseRecordList
                 }
                 $this->addActionToCellGroup($cells, $moveUpAction, 'moveUp');
 
-                if (!$isL10nOverlay && !$isDeletePlaceHolder && $this->currentTable['next'][$row['uid']]) {
+                if (!$isL10nOverlay && !$isDeletePlaceHolder && !empty($this->currentTable['next'][$row['uid']])) {
                     // Down
-                    $params = '&cmd[' . $table . '][' . $row['uid'] . '][move]=' . $this->currentTable['next'][$row['uid']];
-                    $url = BackendUtility::getLinkToDataHandlerAction($params, $this->listURL());
+                    $params = [];
+                    $params['redirect'] = $this->listURL();
+                    $params['cmd'][$table][$row['uid']]['move'] = $this->currentTable['next'][$row['uid']];
+                    $url = (string)$this->uriBuilder->buildUriFromRoute('tce_db', $params);
                     $moveDownAction = '<a class="btn btn-default" href="' . htmlspecialchars($url) . '" title="' . htmlspecialchars($this->getLanguageService()->getLL('moveDown')) . '">'
                         . $this->iconFactory->getIcon('actions-move-down', Icon::SIZE_SMALL)->render() . '</a>';
                 } else {
@@ -1989,40 +1643,11 @@ class DatabaseRecordList
                 $this->addActionToCellGroup($cells, $moveDownAction, 'moveDown');
             }
 
-            // "Hide/Unhide" links:
-            $hiddenField = $GLOBALS['TCA'][$table]['ctrl']['enablecolumns']['disabled'];
-            if (!empty($GLOBALS['TCA'][$table]['columns'][$hiddenField])
-                && (empty($GLOBALS['TCA'][$table]['columns'][$hiddenField]['exclude']) || $backendUser->check('non_exclude_fields', $table . ':' . $hiddenField))
-            ) {
-                if (!$permsEdit || $isDeletePlaceHolder || $this->isRecordCurrentBackendUser($table, $row)) {
-                    $hideAction = $this->spaceIcon;
-                } else {
-                    $hideTitle = htmlspecialchars($this->getLanguageService()->getLL('hide' . ($table === 'pages' ? 'Page' : '')));
-                    $unhideTitle = htmlspecialchars($this->getLanguageService()->getLL('unHide' . ($table === 'pages' ? 'Page' : '')));
-                    if ($row[$hiddenField]) {
-                        $params = 'data[' . $table . '][' . $rowUid . '][' . $hiddenField . ']=0';
-                        $hideAction = '<a class="btn btn-default t3js-record-hide" data-state="hidden" href="#"'
-                                        . ' data-params="' . htmlspecialchars($params) . '"'
-                                        . ' title="' . $unhideTitle . '"'
-                                        . ' data-toggle-title="' . $hideTitle . '">'
-                                        . $this->iconFactory->getIcon('actions-edit-unhide', Icon::SIZE_SMALL)->render() . '</a>';
-                    } else {
-                        $params = 'data[' . $table . '][' . $rowUid . '][' . $hiddenField . ']=1';
-                        $hideAction = '<a class="btn btn-default t3js-record-hide" data-state="visible" href="#"'
-                                        . ' data-params="' . htmlspecialchars($params) . '"'
-                                        . ' title="' . $hideTitle . '"'
-                                        . ' data-toggle-title="' . $unhideTitle . '">'
-                                        . $this->iconFactory->getIcon('actions-edit-hide', Icon::SIZE_SMALL)->render() . '</a>';
-                    }
-                }
-                $this->addActionToCellGroup($cells, $hideAction, 'hide');
-            }
-
             // "Delete" link:
-            $disableDelete = (bool)\trim($userTsConfig['options.']['disableDelete.'][$table] ?? $userTsConfig['options.']['disableDelete'] ?? '0');
+            $disableDelete = (bool)\trim((string)($userTsConfig['options.']['disableDelete.'][$table] ?? $userTsConfig['options.']['disableDelete'] ?? ''));
             if ($permsEdit
                 && !$disableDelete
-                && ($table === 'pages' && $localCalcPerms & Permission::PAGE_DELETE || $table !== 'pages' && $this->calcPerms & Permission::CONTENT_EDIT)
+                && (($table === 'pages' && $localCalcPerms->deletePagePermissionIsGranted()) || ($table !== 'pages' && $this->calcPerms->editContentPermissionIsGranted()))
                 && !$this->isRecordCurrentBackendUser($table, $row)
                 && !$isDeletePlaceHolder
             ) {
@@ -2037,18 +1662,26 @@ class DatabaseRecordList
                     $row['uid'],
                     ' ' . $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.translationsOfRecord')
                 );
+
                 $title = BackendUtility::getRecordTitle($table, $row);
                 $warningText = $this->getLanguageService()->getLL($actionName . 'Warning') . ' "' . $title . '" [' . $table . ':' . $row['uid'] . ']' . $refCountMsg;
                 $params = 'cmd[' . $table . '][' . $row['uid'] . '][delete]=1';
                 $icon = $this->iconFactory->getIcon('actions-edit-' . $actionName, Icon::SIZE_SMALL)->render();
-                $linkTitle = htmlspecialchars($this->getLanguageService()->getLL($actionName));
+                $linkTitle = $this->getLanguageService()->getLL($actionName);
                 $l10nParentField = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? '';
-                $deleteAction = '<a class="btn btn-default t3js-record-delete" href="#" '
-                                . ' data-button-ok-text="' . htmlspecialchars($linkTitle) . '"'
-                                . ' data-l10parent="' . ($l10nParentField ? htmlspecialchars($row[$l10nParentField]) : '') . '"'
-                                . ' data-params="' . htmlspecialchars($params) . '" data-title="' . htmlspecialchars($title) . '"'
-                                . ' data-message="' . htmlspecialchars($warningText) . '" title="' . $linkTitle . '"'
-                                . '>' . $icon . '</a>';
+
+                $deleteActionAttributes = GeneralUtility::implodeAttributes([
+                    'type' => 'button',
+                    'class' => 'btn btn-default t3js-record-delete',
+                    'title' => $linkTitle,
+                    'aria-label' => $linkTitle,
+                    'aria-haspopup' => 'dialog',
+                    'data-button-ok-text' => $linkTitle,
+                    'data-l10parent' => $l10nParentField ? (string)$row[$l10nParentField] : '',
+                    'data-params' => $params,
+                    'data-message' => $warningText,
+                ], true, true);
+                $deleteAction = '<button ' . $deleteActionAttributes . '>' . $icon . '</button>';
             } else {
                 $deleteAction = $this->spaceIcon;
             }
@@ -2057,24 +1690,38 @@ class DatabaseRecordList
             // "Levels" links: Moving pages into new levels...
             if ($permsEdit && $table === 'pages' && !$this->searchLevels) {
                 // Up (Paste as the page right after the current parent page)
-                if ($this->calcPerms & Permission::PAGE_NEW) {
+                if ($this->calcPerms->createPagePermissionIsGranted()) {
                     if (!$isDeletePlaceHolder && !$isL10nOverlay) {
-                        $params = '&cmd[' . $table . '][' . $row['uid'] . '][move]=' . -$this->id;
-                        $url = BackendUtility::getLinkToDataHandlerAction($params, $this->listURL());
-                        $moveLeftAction = '<a class="btn btn-default" href="' . htmlspecialchars($url) . '" title="' . htmlspecialchars($this->getLanguageService()->getLL('prevLevel')) . '">'
-                            . $this->iconFactory->getIcon('actions-move-left', Icon::SIZE_SMALL)->render() . '</a>';
+                        $params = [];
+                        $params['redirect'] = $this->listURL();
+                        $params['cmd'][$table][$row['uid']]['move'] = -$this->id;
+                        $url = (string)$this->uriBuilder->buildUriFromRoute('tce_db', $params);
+                        $moveLeftAction = '<a class="btn btn-default"'
+                            . ' href="' . htmlspecialchars($url) . '"'
+                            . ' title="' . htmlspecialchars($this->getLanguageService()->getLL('prevLevel')) . '"'
+                            . ' aria-label="' . htmlspecialchars($this->getLanguageService()->getLL('prevLevel')) . '">'
+                            . $this->iconFactory->getIcon('actions-move-left', Icon::SIZE_SMALL)->render()
+                            . '</a>';
                         $this->addActionToCellGroup($cells, $moveLeftAction, 'moveLeft');
                     } else {
                         $this->addActionToCellGroup($cells, $this->spaceIcon, 'moveLeft');
                     }
                 }
                 // Down (Paste as subpage to the page right above)
-                if (!$isL10nOverlay && !$isDeletePlaceHolder && $this->currentTable['prevUid'][$row['uid']]) {
-                    $localCalcPerms = $backendUser->calcPerms(BackendUtility::getRecord('pages', $this->currentTable['prevUid'][$row['uid']]));
-                    if ($localCalcPerms & Permission::PAGE_NEW) {
-                        $params = '&cmd[' . $table . '][' . $row['uid'] . '][move]=' . $this->currentTable['prevUid'][$row['uid']];
-                        $url = BackendUtility::getLinkToDataHandlerAction($params, $this->listURL());
-                        $moveRightAction = '<a class="btn btn-default" href="' . htmlspecialchars($url) . '" title="' . htmlspecialchars($this->getLanguageService()->getLL('nextLevel')) . '">'
+                if (!$isL10nOverlay && !$isDeletePlaceHolder && !empty($this->currentTable['prevUid'][$row['uid']])) {
+                    $localCalcPerms = $this->getPagePermissionsForRecord(
+                        'pages',
+                        BackendUtility::getRecord('pages', $this->currentTable['prevUid'][$row['uid']]) ?? []
+                    );
+                    if ($localCalcPerms->createPagePermissionIsGranted()) {
+                        $params = [];
+                        $params['redirect'] = $this->listURL();
+                        $params['cmd'][$table][$row['uid']]['move'] = $this->currentTable['prevUid'][$row['uid']];
+                        $url = (string)$this->uriBuilder->buildUriFromRoute('tce_db', $params);
+                        $moveRightAction = '<a class="btn btn-default"'
+                            . ' href="' . htmlspecialchars($url) . '"'
+                            . ' title="' . htmlspecialchars($this->getLanguageService()->getLL('nextLevel')) . '"'
+                            . ' aria-label="' . htmlspecialchars($this->getLanguageService()->getLL('nextLevel')) . '">'
                             . $this->iconFactory->getIcon('actions-move-right', Icon::SIZE_SMALL)->render() . '</a>';
                     } else {
                         $moveRightAction = $this->spaceIcon;
@@ -2099,12 +1746,21 @@ class DatabaseRecordList
             $this->addActionToCellGroup($cells, $stat, 'stat');
         }
 
+        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'])) {
+            trigger_error(
+                'The hook $TYPO3_CONF_VARS[SC_OPTIONS][typo3/class.db_list_extra.inc][actions] for calling method "makeControl" is deprecated and will stop working in TYPO3 v12.0. Use the ModifyRecordListRecordActionsEvent instead.',
+                E_USER_DEPRECATED
+            );
+        }
+
         /*
          * hook:  makeControl: Allows to change control icons of records in list-module
          * usage: This hook method gets passed the current $cells array as third parameter.
          *        This array contains values for the icons/actions generated for each record in Web>List.
          *        Each array entry is accessible by an index-key.
          *        The order of the icons is depending on the order of those array entries.
+         *
+         * @deprecated in v11, will be removed in TYPO3 v12.0.
          */
         if (is_array($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'] ?? false)) {
             // for compatibility reason, we move all icons to the rootlevel
@@ -2132,20 +1788,61 @@ class DatabaseRecordList
             }
         }
 
-        $output = '<!-- CONTROL PANEL: ' . $table . ':' . $row['uid'] . ' -->';
-        foreach ($cells as $classification => $actions) {
-            $visibilityClass = ($classification !== 'primary' && !$this->moduleData['bigControlPanel'] ? 'collapsed' : 'expanded');
-            if ($visibilityClass === 'collapsed') {
+        // Add clipboard related actions
+        $this->makeClip($table, $row, $cells);
+
+        $event = $this->eventDispatcher->dispatch(
+            new ModifyRecordListRecordActionsEvent($cells, $table, $row, $this)
+        );
+
+        $output = '';
+        foreach ($event->getActions() as $classification => $actions) {
+            if ($classification !== 'primary') {
                 $cellOutput = '';
                 foreach ($actions as $action) {
-                    $cellOutput .= $action;
+                    if ($action === $this->spaceIcon) {
+                        continue;
+                    }
+                    // This is a backwards-compat layer for the existing hook items, which will be removed in TYPO3 v12.
+                    $action = str_replace('btn btn-default', 'dropdown-item', $action);
+                    $title = [];
+                    preg_match('/title="([^"]*)"/', $action, $title);
+                    if (empty($title)) {
+                        preg_match('/aria-label="([^"]*)"/', $action, $title);
+                    }
+                    if (!empty($title[1] ?? '')) {
+                        $action = str_replace(
+                            [
+                                '</a>',
+                                '</button>',
+                            ],
+                            [
+                                ' ' . $title[1] . '</a>',
+                                ' ' . $title[1] . '</button>',
+                            ],
+                            $action
+                        );
+                        // In case we added the title as tag content, we can remove the attribute,
+                        // since this is duplicated and would trigger a tooltip with the same content.
+                        if (!empty($title[0] ?? '')) {
+                            $action = str_replace($title[0], '', $action);
+                        }
+                    }
+                    $cellOutput .= '<li>' . $action . '</li>';
                 }
-                $output .= ' <div class="btn-group">' .
-                    '<span id="actions_' . $table . '_' . $row['uid'] . '" class="btn-group collapse collapse-horizontal width">' . $cellOutput . '</span>' .
-                    '<a href="#actions_' . $table . '_' . $row['uid'] . '" class="btn btn-default collapsed" data-toggle="collapse" aria-expanded="false"><span class="t3-icon fa fa-ellipsis-h"></span></a>' .
-                    '</div>';
+
+                if ($cellOutput !== '') {
+                    $icon = $this->iconFactory->getIcon('actions-menu-alternative', Icon::SIZE_SMALL);
+                    $title = $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.more');
+                    $output .= ' <div class="btn-group dropdown position-static" data-bs-toggle="tooltip" title="' . htmlspecialchars($title) . '">' .
+                        '<a href="#actions_' . $table . '_' . $row['uid'] . '" class="btn btn-default dropdown-toggle dropdown-toggle-no-chevron" data-bs-toggle="dropdown" data-bs-boundary="window" aria-expanded="false">' . $icon->render() . '</a>' .
+                        '<ul id="actions_' . $table . '_' . $row['uid'] . '" class="dropdown-menu dropdown-list">' . $cellOutput . '</ul>' .
+                        '</div>';
+                } else {
+                    $output .= ' <div class="btn-group">' . $this->spaceIcon . '</div>';
+                }
             } else {
-                $output .= ' <div class="btn-group" role="group">' . implode('', $actions) . '</div>';
+                $output .= ' <div class="btn-group">' . implode('', $actions) . '</div>';
             }
         }
 
@@ -2153,159 +1850,160 @@ class DatabaseRecordList
     }
 
     /**
-     * Creates the clipboard panel for a single record in the listing.
+     * Creates the clipboard actions for a single record in the listing.
      *
      * @param string $table The table
-     * @param mixed[] $row The record for which to make the clipboard panel.
-     * @throws \UnexpectedValueException
-     * @return string HTML table with the clipboard panel (unless disabled)
+     * @param array $row The record for which to create the clipboard actions
+     * @param array $cells The already defined cells from makeControl
      */
-    public function makeClip($table, $row)
+    public function makeClip(string $table, array $row, array &$cells): void
     {
-        // Return blank, if disabled:
-        if (!$this->moduleData['clipBoard']
-            || ($table === 'pages' && $this->showOnlyTranslatedRecords)
-            || !$this->isEditable($table)
-            || $this->isRecordDeletePlaceholder($row)
-        ) {
-            return '';
+        // Return, if disabled:
+        if (!$this->isClipboardFunctionalityEnabled($table, $row)) {
+            return;
         }
-        $cells = [];
-        $cells['pasteAfter'] = ($cells['pasteInto'] = $this->spaceIcon);
-        // Enables to hide the copy, cut and paste icons for localized records - doesn't make much sense to perform these options for them
-        $isL10nOverlay = $row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] != 0;
-        $isRecordDeletePlaceholder = $this->isRecordDeletePlaceholder($row);
-        // Return blank, if disabled:
-        // Whether a numeric clipboard pad is active or the normal pad we will see different content of the panel:
-        // For the "Normal" pad:
-        if ($this->clipObj->current === 'normal') {
-            // Show copy/cut icons:
-            $isSel = (string)$this->clipObj->isSelected($table, $row['uid']);
-            if ($isL10nOverlay || !$this->overlayEditLockPermissions($table, $row) || $isRecordDeletePlaceholder) {
-                $cells['copy'] = $this->spaceIcon;
-                $cells['cut'] = $this->spaceIcon;
-            } else {
-                $copyIcon = $this->iconFactory->getIcon('actions-edit-copy', Icon::SIZE_SMALL);
-                $cutIcon = $this->iconFactory->getIcon('actions-edit-cut', Icon::SIZE_SMALL);
+        $clipboardCells = [];
+        $isEditable = $this->isEditable($table);
 
-                if ($isSel === 'copy') {
-                    $copyIcon = $this->iconFactory->getIcon('actions-edit-copy-release', Icon::SIZE_SMALL);
-                } elseif ($isSel === 'cut') {
-                    $cutIcon = $this->iconFactory->getIcon('actions-edit-cut-release', Icon::SIZE_SMALL);
-                }
-
-                $cells['copy'] = '<a class="btn btn-default" href="'
-                    . htmlspecialchars($this->clipObj->selUrlDB(
-                        $table,
-                        $row['uid'],
-                        1,
-                        $isSel === 'copy',
-                        ['returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')]
-                    ))
-                    . '" title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.copy')) . '">'
-                    . $copyIcon->render() . '</a>';
-
-                // Check permission to cut page or content
-                if ($table === 'pages') {
-                    $localCalcPerms = $this->getBackendUserAuthentication()->calcPerms(BackendUtility::getRecord('pages', $row['uid']));
-                    $permsEdit = ($localCalcPerms & Permission::PAGE_EDIT) !== 0;
-                } else {
-                    $permsEdit = ($this->calcPerms & Permission::CONTENT_EDIT) !== 0;
-                }
-                $permsEdit = $this->overlayEditLockPermissions($table, $row, $permsEdit);
-
-                // If the listed table is 'pages' we have to request the permission settings for each page:
-                if ($table === 'pages') {
-                    if ($permsEdit) {
-                        $cells['cut'] = '<a class="btn btn-default" href="'
-                        . htmlspecialchars($this->clipObj->selUrlDB(
-                            $table,
-                            $row['uid'],
-                            0,
-                            $isSel === 'cut',
-                            ['returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')]
-                        ))
-                        . '" title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.cut')) . '">'
-                        . $cutIcon->render() . '</a>';
-                    } else {
-                        $cells['cut'] = $this->spaceIcon;
-                    }
-                } elseif ($this->calcPerms & Permission::CONTENT_EDIT) {
-                    $cells['cut'] = '<a class="btn btn-default" href="'
-                    . htmlspecialchars($this->clipObj->selUrlDB(
-                        $table,
-                        $row['uid'],
-                        0,
-                        $isSel === 'cut',
-                        ['returnUrl' => GeneralUtility::getIndpEnv('REQUEST_URI')]
-                    ))
-                    . '" title="' . htmlspecialchars($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.cut')) . '">'
-                    . $cutIcon->render() . '</a>';
-                } else {
-                    $cells['cut'] = $this->spaceIcon;
-                }
-            }
+        if ($this->clipObj->current !== 'normal') {
+            $clipboardCells['copy'] = $clipboardCells['cut'] = $this->spaceIcon;
         } else {
-            // For the numeric clipboard pads (showing checkboxes where one can select elements on/off)
-            // Setting name of the element in ->CBnames array:
-            $n = $table . '|' . $row['uid'];
-            $this->CBnames[] = $n;
-            // Check if the current element is selected and if so, prepare to set the checkbox as selected:
-            $checked = $this->clipObj->isSelected($table, $row['uid']) ? 'checked="checked" ' : '';
-            // If the "duplicateField" value is set then select all elements which are duplicates...
-            if ($this->duplicateField && isset($row[$this->duplicateField])) {
-                $checked = '';
-                if (in_array($row[$this->duplicateField], $this->duplicateStack)) {
-                    $checked = 'checked="checked" ';
-                }
-                $this->duplicateStack[] = $row[$this->duplicateField];
+            $this->addDividerToCellGroup($cells);
+            $isSel = $this->clipObj->isSelected($table, $row['uid']);
+
+            $copyTitle = $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.' . ($isSel === 'copy' ? 'copyrelease' : 'copy'));
+            $copyUrl = $this->clipObj->selUrlDB($table, (int)$row['uid'], true, $isSel === 'copy');
+            $clipboardCells['copy'] = '
+                <a class="btn btn-default" href="' . htmlspecialchars($copyUrl) . '" title="' . htmlspecialchars($copyTitle) . '" aria-label="' . htmlspecialchars($copyTitle) . '">
+                    ' . $this->iconFactory->getIcon($isSel === 'copy' ? 'actions-edit-copy-release' : 'actions-edit-copy', Icon::SIZE_SMALL)->render() . '
+                </a>';
+
+            // Calculate permission to cut page or content
+            if ($table === 'pages') {
+                $localCalcPerms = $this->getPagePermissionsForRecord('pages', $row);
+                $permsEdit = $localCalcPerms->editPagePermissionIsGranted();
+            } else {
+                $permsEdit = $this->calcPerms->editContentPermissionIsGranted() && $this->getBackendUserAuthentication()->recordEditAccessInternals($table, $row);
             }
-            // Adding the checkbox to the panel:
-            $cells['select'] = $isL10nOverlay
-                ? $this->spaceIcon
-                : '<input type="hidden" name="CBH[' . $n . ']" value="0" /><label class="btn btn-default btn-checkbox"><input type="checkbox"'
-                    . ' name="CBC[' . $n . ']" value="1" ' . $checked . '/><span class="t3-icon fa"></span></label>';
+            if (!$isEditable || !$this->overlayEditLockPermissions($table, $row, $permsEdit)) {
+                $clipboardCells['cut'] = $this->spaceIcon;
+            } else {
+                $cutTitle = $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.' . ($isSel === 'cut' ? 'cutrelease' : 'cut'));
+                $cutUrl = $this->clipObj->selUrlDB($table, (int)$row['uid'], false, $isSel === 'cut');
+                $clipboardCells['cut'] = '
+                    <a class="btn btn-default" href="' . htmlspecialchars($cutUrl) . '" title="' . htmlspecialchars($cutTitle) . '" aria-label="' . htmlspecialchars($cutTitle) . '">
+                        ' . $this->iconFactory->getIcon($isSel === 'cut' ? 'actions-edit-cut-release' : 'actions-edit-cut', Icon::SIZE_SMALL)->render() . '
+                    </a>';
+            }
         }
+
         // Now, looking for selected elements from the current table:
         $elFromTable = $this->clipObj->elFromTable($table);
-        if (!empty($elFromTable) && $GLOBALS['TCA'][$table]['ctrl']['sortby'] && !$isRecordDeletePlaceholder) {
-            // IF elements are found, they can be individually ordered and are not locked by editlock, then add a "paste after" icon:
-            $cells['pasteAfter'] = $isL10nOverlay || !$this->overlayEditLockPermissions($table, $row)
-                ? $this->spaceIcon
-                : '<a class="btn btn-default t3js-modal-trigger"'
-                    . ' href="' . htmlspecialchars($this->clipObj->pasteUrl($table, -$row['uid'])) . '"'
-                    . ' title="' . htmlspecialchars($this->getLanguageService()->getLL('clip_pasteAfter')) . '"'
-                    . ' data-title="' . htmlspecialchars($this->getLanguageService()->getLL('clip_pasteAfter')) . '"'
-                    . ' data-content="' . htmlspecialchars($this->clipObj->confirmMsgText($table, $row, 'after', $elFromTable)) . '"'
-                    . ' data-severity="warning">'
-                    . $this->iconFactory->getIcon('actions-document-paste-after', Icon::SIZE_SMALL)->render() . '</a>';
+        if (!$isEditable
+            || empty($GLOBALS['TCA'][$table]['ctrl']['sortby'])
+            || $this->clipObj->elFromTable($table) === []
+            || !$this->overlayEditLockPermissions($table, $row)
+        ) {
+            $clipboardCells['pasteAfter'] = $this->spaceIcon;
+        } else {
+            $this->addDividerToCellGroup($cells);
+            $pasteAfterUrl = $this->clipObj->pasteUrl($table, -$row['uid']);
+            $pasteAfterTitle = $this->getLanguageService()->getLL('clip_pasteAfter');
+            $pasteAfterContent = $this->clipObj->confirmMsgText($table, $row, 'after', $elFromTable);
+            $clipboardCells['pasteAfter'] = '
+                <button type="button" class="btn btn-default t3js-modal-trigger" data-severity="warning" aria-haspopup="dialog" title="' . htmlspecialchars($pasteAfterTitle) . '" aria-label="' . htmlspecialchars($pasteAfterTitle) . '" data-uri="' . htmlspecialchars($pasteAfterUrl) . '" data-bs-content="' . htmlspecialchars($pasteAfterContent) . '">
+                    ' . $this->iconFactory->getIcon('actions-document-paste-after', Icon::SIZE_SMALL)->render() . '
+                </button>';
         }
+
         // Now, looking for elements in general:
-        $elFromTable = $this->clipObj->elFromTable('');
-        if ($table === 'pages' && !$isL10nOverlay && !empty($elFromTable) && !$isRecordDeletePlaceholder) {
-            $cells['pasteInto'] = '<a class="btn btn-default t3js-modal-trigger"'
-                . ' href="' . htmlspecialchars($this->clipObj->pasteUrl('', $row['uid'])) . '"'
-                . ' title="' . htmlspecialchars($this->getLanguageService()->getLL('clip_pasteInto')) . '"'
-                . ' data-title="' . htmlspecialchars($this->getLanguageService()->getLL('clip_pasteInto')) . '"'
-                . ' data-content="' . htmlspecialchars($this->clipObj->confirmMsgText($table, $row, 'into', $elFromTable)) . '"'
-                . ' data-severity="warning">'
-                . $this->iconFactory->getIcon('actions-document-paste-into', Icon::SIZE_SMALL)->render() . '</a>';
+        if ($table !== 'pages' || !$isEditable || $this->clipObj->elFromTable() === []) {
+            $clipboardCells['pasteInto'] = $this->spaceIcon;
+        } else {
+            $this->addDividerToCellGroup($cells);
+            $pasteIntoUrl = $this->clipObj->pasteUrl('', $row['uid']);
+            $pasteIntoTitle = $this->getLanguageService()->getLL('clip_pasteInto');
+            $pasteIntoContent = $this->clipObj->confirmMsgText($table, $row, 'into', $elFromTable);
+            $clipboardCells['pasteInto'] = '
+                <button type="button" class="btn btn-default t3js-modal-trigger" aria-haspopup="dialog" data-severity="warning" title="' . htmlspecialchars($pasteIntoTitle) . '" aria-label="' . htmlspecialchars($pasteIntoTitle) . '" data-uri="' . htmlspecialchars($pasteIntoUrl) . '" data-bs-content="' . htmlspecialchars($pasteIntoContent) . '">
+                    ' . $this->iconFactory->getIcon('actions-document-paste-into', Icon::SIZE_SMALL)->render() . '
+                </button>';
         }
+
+        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'])) {
+            trigger_error(
+                'The hook $TYPO3_CONF_VARS[SC_OPTIONS][typo3/class.db_list_extra.inc][actions] for calling method "makeClip" is deprecated and will stop working in TYPO3 v12.0. Use the ModifyRecordListRecordActionsEvent instead.',
+                E_USER_DEPRECATED
+            );
+        }
+
         /*
          * hook:  makeClip: Allows to change clip-icons of records in list-module
          * usage: This hook method gets passed the current $cells array as third parameter.
          *        This array contains values for the clipboard icons generated for each record in Web>List.
          *        Each array entry is accessible by an index-key.
          *        The order of the icons is depending on the order of those array entries.
+         *
+         * @deprecated in v11, will be removed in TYPO3 v12.0.
          */
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'] ?? [] as $className) {
-            $hookObject = GeneralUtility::makeInstance($className);
-            if (!$hookObject instanceof RecordListHookInterface) {
-                throw new \UnexpectedValueException($className . ' must implement interface ' . RecordListHookInterface::class, 1195567845);
+        if (is_array($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'] ?? false)) {
+            foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'] as $className) {
+                $hookObject = GeneralUtility::makeInstance($className);
+                if (!$hookObject instanceof RecordListHookInterface) {
+                    throw new \UnexpectedValueException($className . ' must implement interface ' . RecordListHookInterface::class, 1195567845);
+                }
+                $clipboardCells = $hookObject->makeClip($table, $row, $clipboardCells, $this);
             }
-            $cells = $hookObject->makeClip($table, $row, $cells, $this);
         }
-        return '<div class="btn-group" role="group">' . implode('', $cells) . '</div>';
+
+        // Add the clipboard actions to the cell group
+        foreach ($clipboardCells as $key => $value) {
+            if ($key === 'primary' || $key === 'secondary') {
+                continue;
+            }
+            $this->addActionToCellGroup($cells, $value, $key);
+        }
+    }
+
+    /**
+     * Adds the checkbox to select a single record in the listing
+     *
+     * @param string $table The table
+     * @param array $row The record for which to make the checkbox
+     * @return string The checkbox for the record
+     */
+    public function makeCheckbox(string $table, array $row): string
+    {
+        // Early return if current record is a "delete placeholder" or a translation
+        if ($this->isRecordDeletePlaceholder($row)
+            || (int)($row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? null] ?? 0) !== 0
+        ) {
+            return '';
+        }
+
+        // In case clipObj is not set, just add a checkbox without any clipboard functionality
+        if ($this->clipObj === null) {
+            return '
+                <span class="form-check form-toggle">
+                    <input class="form-check-input t3js-multi-record-selection-check" type="checkbox" />
+                </span>';
+        }
+
+        // For the numeric clipboard pads (showing checkboxes where one can select elements on/off)
+        // Setting name of the element in ->CBnames array:
+        $identifier = $table . '|' . $row['uid'];
+        $this->CBnames[] = $identifier;
+        $isSelected = false;
+        // If the "duplicateField" value is set then select all elements which are duplicates...
+        if ($this->duplicateField && isset($row[$this->duplicateField])) {
+            $isSelected = in_array((string)$row[$this->duplicateField], $this->duplicateStack, true);
+            $this->duplicateStack[] = (string)$row[$this->duplicateField];
+        }
+        // Adding the checkbox to the panel:
+        return '
+            <span class="form-check form-toggle">
+                <input class="form-check-input t3js-multi-record-selection-check" type="checkbox" name="CBC[' . $identifier . ']" value="1" ' . ($isSelected ? 'checked="checked" ' : '') . '/>
+            </span>';
     }
 
     /**
@@ -2313,156 +2011,110 @@ class DatabaseRecordList
      *
      * @param string $table The table
      * @param mixed[] $row The record for which to make the localization panel.
-     * @return string[] Array with key 0/1 with content for column 1 and 2
+     * @param array $translations
+     * @return string
      */
-    public function makeLocalizationPanel($table, $row)
+    public function makeLocalizationPanel($table, $row, array $translations): string
     {
-        $out = [
-            0 => '',
-            1 => ''
-        ];
-        // Reset translations
-        $this->translations = [];
-
-        // Language title and icon:
-        $out[0] = $this->languageFlag($row[$GLOBALS['TCA'][$table]['ctrl']['languageField']]);
-        // Guard clause so we can quickly return if a record is localized to "all languages"
-        // It should only be possible to localize a record off default (uid 0)
-        // Reasoning: The Parent is for ALL languages... why overlay with a localization?
-        if ((int)$row[$GLOBALS['TCA'][$table]['ctrl']['languageField']] === -1) {
-            return $out;
+        $out = '';
+        // All records excluding pages
+        $possibleTranslations = $this->possibleTranslations;
+        if ($table === 'pages') {
+            // Calculate possible translations for pages
+            $possibleTranslations = array_map(static fn($siteLanguage) => $siteLanguage->getLanguageId(), $this->languagesAllowedForUser);
+            $possibleTranslations = array_filter($possibleTranslations, static fn($languageUid) => $languageUid > 0);
         }
-        $translations = $this->translateTools->translationInfo($table, $row['uid'], 0, $row, $this->selFieldList);
+
+        // Traverse page translations and add icon for each language that does NOT yet exist and is included in site configuration:
         $pageId = (int)($table === 'pages' ? $row['uid'] : $row['pid']);
         $languageInformation = $this->translateTools->getSystemLanguages($pageId);
-        if (is_array($translations)) {
-            $this->translations = $translations['translations'];
-            // Traverse page translations and add icon for each language that does NOT yet exist and is included in site configuration:
-            $lNew = '';
-            foreach ($this->pageOverlays as $lUid_OnPage => $lsysRec) {
-                if (isset($this->systemLanguagesOnPage[$lUid_OnPage])
-                    && $this->isEditable($table)
-                    && !$this->isRecordDeletePlaceholder($row)
-                    && !isset($translations['translations'][$lUid_OnPage])
-                    && $this->getBackendUserAuthentication()->checkLanguageAccess($lUid_OnPage)
-                ) {
-                    $redirectUrl = (string)$this->uriBuilder->buildUriFromRoute(
-                        'record_edit',
-                        [
-                            'justLocalized' => $table . ':' . $row['uid'] . ':' . $lUid_OnPage,
-                            'returnUrl' => $this->listURL()
-                        ]
-                    );
-                    $href = BackendUtility::getLinkToDataHandlerAction(
-                        '&cmd[' . $table . '][' . $row['uid'] . '][localize]=' . $lUid_OnPage,
-                        $redirectUrl
-                    );
-                    if ($languageInformation[$lUid_OnPage]['flagIcon']) {
-                        $lC = $this->iconFactory->getIcon($languageInformation[$lUid_OnPage]['flagIcon'], Icon::SIZE_SMALL)->render();
-                    } else {
-                        $lC = htmlspecialchars($languageInformation[$lUid_OnPage]['title'] ?? '');
-                    }
-                    $lC = '<a href="' . htmlspecialchars($href) . '" title="'
-                        . htmlspecialchars($languageInformation[$lUid_OnPage]['title'] ?? '') . '" class="btn btn-default t3js-action-localize">'
-                        . $lC . '</a> ';
-                    $lNew .= $lC;
-                }
+
+        foreach ($possibleTranslations as $lUid_OnPage) {
+            if ($this->isEditable($table)
+                && !$this->isRecordDeletePlaceholder($row)
+                && !isset($translations[$lUid_OnPage])
+                && $this->getBackendUserAuthentication()->checkLanguageAccess($lUid_OnPage)
+            ) {
+                $redirectUrl = (string)$this->uriBuilder->buildUriFromRoute(
+                    'record_edit',
+                    [
+                        'justLocalized' => $table . ':' . $row['uid'] . ':' . $lUid_OnPage,
+                        'returnUrl' => $this->listURL(),
+                    ]
+                );
+                $params = [];
+                $params['redirect'] = $redirectUrl;
+                $params['cmd'][$table][$row['uid']]['localize'] = $lUid_OnPage;
+                $href = (string)$this->uriBuilder->buildUriFromRoute('tce_db', $params);
+                $title = htmlspecialchars($languageInformation[$lUid_OnPage]['title'] ?? '');
+
+                $lC = ($languageInformation[$lUid_OnPage]['flagIcon'] ?? false)
+                    ? $this->iconFactory->getIcon($languageInformation[$lUid_OnPage]['flagIcon'], Icon::SIZE_SMALL)->render()
+                    : $title;
+
+                $out .= '<a href="' . htmlspecialchars($href) . '"'
+                    . '" class="btn btn-default t3js-action-localize"'
+                    . ' title="' . $title . '">'
+                    . $lC . '</a> ';
             }
-            if ($lNew) {
-                $out[1] .= $lNew;
-            }
-        } elseif (isset($GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'])
-            && (bool)($row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] ?? false)
-        ) {
-            $out[0] = '&nbsp;&nbsp;&nbsp;&nbsp;' . $out[0];
         }
         return $out;
     }
 
     /**
-     * Creates a checkbox list for selecting fields to display from a table:
+     * Creates a button, which triggers a modal for the column selection
      *
      * @param string $table Table name
-     * @param bool $formFields If TRUE, form-fields will be wrapped around the table.
-     * @return string HTML table with the selector check box (name: displayFields['.$table.'][])
+     * @return string HTML content with the button
      */
-    public function fieldSelectBox($table, $formFields = true)
+    protected function columnSelector(string $table): string
     {
+        if ($this->displayColumnSelector === false) {
+            // Early return in case column selector is disabled
+            return '';
+        }
+
+        $shouldRenderSelector = true;
+        // See if it is disabled in general
+        if (isset($this->modTSconfig['displayColumnSelector'])) {
+            $shouldRenderSelector = (bool)$this->modTSconfig['displayColumnSelector'];
+        }
+        // Table override was explicitly set to false
+        if (isset($this->modTSconfig['table.'][$table . '.']['displayColumnSelector'])) {
+            $shouldRenderSelector = (bool)$this->modTSconfig['table.'][$table . '.']['displayColumnSelector'];
+        }
+        // Do not render button if column selector is disabled
+        if ($shouldRenderSelector === false) {
+            return '';
+        }
+
         $lang = $this->getLanguageService();
-        // Init:
-        $formElements = ['', ''];
-        if ($formFields) {
-            $formElements = ['<form action="' . htmlspecialchars($this->listURL()) . '" method="post" name="fieldSelectBox">', '</form>'];
-        }
-        // Load already selected fields, if any:
-        $setFields = is_array($this->setFields[$table]) ? $this->setFields[$table] : [];
-        // Request fields from table:
-        $fields = $this->makeFieldList($table, false, true);
-        // Add pseudo "control" fields
-        $fields[] = '_PATH_';
-        $fields[] = '_REF_';
-        // Create a checkbox for each field:
-        $checkboxes = [];
-        $checkAllChecked = true;
-        $tsConfig = BackendUtility::getPagesTSconfig($this->id);
-        $tsConfigOfTable = is_array($tsConfig['TCEFORM.'][$table . '.']) ? $tsConfig['TCEFORM.'][$table . '.'] : null;
-        foreach ($fields as $fieldName) {
-            // Hide field if hidden
-            if ($tsConfigOfTable && is_array($tsConfigOfTable[$fieldName . '.']) && isset($tsConfigOfTable[$fieldName . '.']['disabled']) && (int)$tsConfigOfTable[$fieldName . '.']['disabled'] === 1) {
-                continue;
-            }
-            // Determine, if checkbox should be checked
-            if (in_array($fieldName, $setFields, true) || $fieldName === $this->fieldArray[0]) {
-                $checked = ' checked="checked"';
-            } else {
-                $checkAllChecked = false;
-                $checked = '';
-            }
+        $tableIdentifier = $table . (($table === 'pages' && $this->showOnlyTranslatedRecords) ? '_translated' : '');
+        $columnSelectorUrl = $this->uriBuilder->buildUriFromRoute(
+            'ajax_show_columns_selector',
+            ['id' => $this->id, 'table' => $table]
+        );
+        $columnSelectorTitle = sprintf(
+            $lang->sL('LLL:EXT:backend/Resources/Private/Language/locallang_column_selector.xlf:showColumnsSelection'),
+            $lang->sL($GLOBALS['TCA'][$table]['ctrl']['title'] ?? '') ?: $table,
+        );
 
-            // Field label
-            $fieldTSConfig = [];
-            $fieldLabel = '';
-            if (isset($tsConfigOfTable[$fieldName . '.'])
-                && is_array($tsConfigOfTable[$fieldName . '.'])
-            ) {
-                $fieldTSConfig = $tsConfigOfTable[$fieldName . '.'];
-            }
-            if (!empty($fieldTSConfig['label'])) {
-                $fieldLabel = $fieldTSConfig['label'];
-            }
-            if (!empty($fieldTSConfig['label.'][$lang->lang])) {
-                $fieldLabel = $fieldTSConfig['label.'][$lang->lang];
-            }
-
-            $fieldLabel = $fieldLabel ?: BackendUtility::getItemLabel($table, $fieldName);
-
-            $checkboxes[] = '<tr><td class="col-checkbox"><input type="checkbox" id="check-' . $fieldName . '" name="displayFields['
-                . $table . '][]" value="' . $fieldName . '" ' . $checked
-                . ($fieldName === $this->fieldArray[0] ? ' disabled="disabled"' : '') . '></td><td class="col-title">'
-                . '<label class="label-block" for="check-' . $fieldName . '">' . htmlspecialchars($lang->sL($fieldLabel)) . ' <span class="text-muted text-monospace">[' . htmlspecialchars($fieldName) . ']</span></label></td></tr>';
-        }
-        // Table with the field selector::
-        $content = $formElements[0] . '
-			<input type="hidden" name="displayFields[' . $table . '][]" value="">
-			<div class="table-fit table-scrollable">
-				<table border="0" cellpadding="0" cellspacing="0" class="table table-transparent table-hover">
-					<thead>
-						<tr>
-							<th class="col-checkbox checkbox" colspan="2">
-								<label><input type="checkbox" class="checkbox checkAll" ' . ($checkAllChecked ? ' checked="checked"' : '') . '>
-								' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.toggleall')) . '</label>
-							</th>
-						</tr>
-					</thead>
-					<tbody>
-					' . implode('', $checkboxes) . '
-					</tbody>
-				</table>
-			</div>
-			<input type="submit" name="search" class="btn btn-default" value="'
-            . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.setFields')) . '"/>
-			' . $formElements[1];
-        return '<div class="fieldSelectBox">' . $content . '</div>';
+        return '
+            <div class="float-end me-2 p-0">
+                <typo3-backend-column-selector-button
+                    url="' . htmlspecialchars($columnSelectorUrl) . '"
+                    target="' . htmlspecialchars($this->listURL() . '#t3-table-' . $tableIdentifier) . '"
+                    title="' . htmlspecialchars($columnSelectorTitle) . '"
+                    ok="' . htmlspecialchars($lang->sL('LLL:EXT:backend/Resources/Private/Language/locallang_column_selector.xlf:updateColumnView')) . '"
+                    close="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.cancel')) . '"
+                    error="' . htmlspecialchars($lang->sL('LLL:EXT:backend/Resources/Private/Language/locallang_column_selector.xlf:updateColumnView.error')) . '"
+                >
+                    <button type="button" class="btn btn-default btn-sm" title="' . htmlspecialchars($columnSelectorTitle) . '">' .
+                        $this->iconFactory->getIcon('actions-options', Icon::SIZE_SMALL) . ' ' .
+                        htmlspecialchars($lang->sL('LLL:EXT:backend/Resources/Private/Language/locallang_column_selector.xlf:showColumns')) .
+                    '</button>
+                </typo3-backend-column-selector-button>
+            </div>';
     }
 
     /*********************************
@@ -2470,56 +2122,6 @@ class DatabaseRecordList
      * Helper functions
      *
      *********************************/
-    /**
-     * Creates a link around $string. The link contains an onclick action
-     * which submits the script with some clipboard action.
-     * Currently, this is used for setting elements / delete elements.
-     *
-     * @param string $string The HTML content to link (image/text)
-     * @param string $table Table name
-     * @param string $cmd Clipboard command (eg. "setCB" or "delete")
-     * @param string $warning Warning text, if any ("delete" uses this for confirmation
-     * @param string $title title attribute for the anchor
-     * @return string HTML <a> tag wrapped link.
-     */
-    public function linkClipboardHeaderIcon($string, $table, $cmd, $warning = '', $title = '')
-    {
-        $jsCode = 'document.dblistForm.cmd.value=' . GeneralUtility::quoteJSvalue($cmd)
-            . ';document.dblistForm.cmd_table.value='
-            . GeneralUtility::quoteJSvalue($table)
-            . ';document.dblistForm.submit();';
-
-        $attributes = [];
-        if ($title !== '') {
-            $attributes['title'] = $title;
-        }
-        if ($warning) {
-            $attributes['class'] = 'btn btn-default t3js-modal-trigger';
-            $attributes['data-href'] = 'javascript:' . $jsCode;
-            $attributes['data-severity'] = 'warning';
-            $attributes['data-title'] = $title;
-            $attributes['data-content'] = $warning;
-        } else {
-            $attributes['class'] = 'btn btn-default';
-            $attributes['onclick'] = $jsCode . 'return false;';
-        }
-
-        $attributesString = '';
-        foreach ($attributes as $key => $value) {
-            $attributesString .= ' ' . $key . '="' . htmlspecialchars($value) . '"';
-        }
-        return '<a href="#" ' . $attributesString . '>' . $string . '</a>';
-    }
-
-    /**
-     * Returns TRUE if a numeric clipboard pad is selected/active
-     *
-     * @return bool
-     */
-    public function clipNumPane()
-    {
-        return in_array('_CLIPBOARD_', $this->fieldArray) && $this->clipObj->current !== 'normal';
-    }
 
     /**
      * Creates a sort-by link on the input string ($code).
@@ -2534,7 +2136,9 @@ class DatabaseRecordList
     public function addSortLink($code, $field, $table)
     {
         // Certain circumstances just return string right away (no links):
-        if ($field === '_CONTROL_' || $field === '_LOCALIZATION_' || $field === '_CLIPBOARD_' || $field === '_REF_' || $this->disableSingleTableView) {
+        if ($this->disableSingleTableView
+            || in_array($field, ['_SELECTOR', '_CONTROL_', '_LOCALIZATION_', '_REF_'], true)
+        ) {
             return $code;
         }
         // If "_PATH_" (showing record path) is selected, force sorting by pid field (will at least group the records!)
@@ -2542,7 +2146,7 @@ class DatabaseRecordList
             $field = 'pid';
         }
         //	 Create the sort link:
-        $sortUrl = $this->listURL('', '-1', 'sortField,sortRev,table,firstElementNumber') . '&table=' . $table
+        $sortUrl = $this->listURL('', $table, 'sortField,sortRev,table,pointer')
             . '&sortField=' . $field . '&sortRev=' . ($this->sortRev || $this->sortField != $field ? 0 : 1);
         $sortArrow = $this->sortField === $field
             ? $this->iconFactory->getIcon('status-status-sorting-' . ($this->sortRev ? 'desc' : 'asc'), Icon::SIZE_SMALL)->render()
@@ -2568,6 +2172,41 @@ class DatabaseRecordList
     }
 
     /**
+     * Helper method around fetching the permissions of a record, by incorporating the record information AND the
+     * current user information.
+     */
+    protected function getPagePermissionsForRecord(string $table, array $row): Permission
+    {
+        // If the listed table is 'pages' we have to request the permission settings for each page.
+        // If the listed table is not 'pages' we have to request the permission settings from the parent page
+        $pageId = (int)($table === 'pages' ? ($row['l10n_parent'] ?: $row['uid']) : $row['pid']);
+        if (!isset($this->pagePermsCache[$pageId])) {
+            $this->pagePermsCache[$pageId] = new Permission($this->getBackendUserAuthentication()->calcPerms(BackendUtility::getRecord('pages', $pageId)));
+        }
+        return $this->pagePermsCache[$pageId];
+    }
+
+    /**
+     * Helper method around fetching a "cruser_id" information for a record, with a cache, so the same information
+     * does not have to be processed for the same user over and over again.
+     */
+    protected function getBackendUserInformation(int $backendUserId): string
+    {
+        if (!isset($this->backendUserCache[$backendUserId])) {
+            $beUserRecord = BackendUtility::getRecord('be_users', $backendUserId);
+            if (is_array($beUserRecord)) {
+                $avatar = GeneralUtility::makeInstance(Avatar::class);
+                $label = htmlspecialchars(BackendUtility::getRecordTitle('be_users', $beUserRecord));
+                $content = $avatar->render($beUserRecord) . '<strong>' . $label . '</strong>';
+            } else {
+                $content = '<strong>&ndash;</strong>';
+            }
+            $this->backendUserCache[$backendUserId] = $content;
+        }
+        return $this->backendUserCache[$backendUserId];
+    }
+
+    /**
      * Returns TRUE if a link for creating new records should be displayed for $table
      *
      * @param string $table Table name
@@ -2584,121 +2223,6 @@ class DatabaseRecordList
     }
 
     /**
-     * Creates the "&returnUrl" parameter for links - this is used when the script links
-     * to other scripts and passes its own URL with the link so other scripts can return to the listing again.
-     * Uses REQUEST_URI as value.
-     *
-     * @return string
-     */
-    public function makeReturnUrl()
-    {
-        return '&returnUrl=' . rawurlencode(GeneralUtility::getIndpEnv('REQUEST_URI'));
-    }
-
-    /************************************
-     *
-     * CSV related functions
-     *
-     ************************************/
-    /**
-     * Initializes internal csvLines array with the header of field names
-     */
-    protected function initCSV()
-    {
-        $this->addHeaderRowToCSV();
-    }
-
-    /**
-     * Add header line with field names as CSV line
-     */
-    protected function addHeaderRowToCSV()
-    {
-        $fieldArray = array_combine($this->fieldArray, $this->fieldArray);
-        $fieldArray = is_array($fieldArray) ? $fieldArray : [];
-        $hooks = $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS'][__CLASS__]['customizeCsvHeader'] ?? [];
-        if (!empty($hooks)) {
-            $hookParameters = [
-                'fields' => &$fieldArray
-            ];
-            foreach ($hooks as $hookFunction) {
-                GeneralUtility::callUserFunction($hookFunction, $hookParameters, $this);
-            }
-        }
-        // Add header row, control fields will be reduced inside addToCSV()
-        $this->addToCSV($fieldArray);
-    }
-
-    /**
-     * Adds selected columns of one table row as CSV line.
-     *
-     * @param mixed[] $row Record array, from which the values of fields found in $this->fieldArray will be listed in the CSV output.
-     */
-    protected function addToCSV(array $row = [])
-    {
-        $rowReducedByControlFields = self::removeControlFieldsFromFieldRow($row);
-        // Get a field array without control fields but in the expected order
-        $fieldArray = array_intersect_key(array_flip($this->fieldArray), $rowReducedByControlFields);
-        // Overwrite fieldArray to keep the order with an array of needed fields
-        $rowReducedToSelectedColumns = array_replace($fieldArray, array_intersect_key($rowReducedByControlFields, $fieldArray));
-        $this->setCsvRow($rowReducedToSelectedColumns);
-    }
-
-    /**
-     * Remove control fields from row for CSV export
-     *
-     * @param mixed[] $row fieldNames => fieldValues
-     * @return mixed[] Input array reduces by control fields
-     */
-    protected static function removeControlFieldsFromFieldRow(array $row = [])
-    {
-        // Possible control fields in a list row
-        $controlFields = [
-            '_PATH_',
-            '_REF_',
-            '_CONTROL_',
-            '_CLIPBOARD_',
-            '_LOCALIZATION_',
-            '_LOCALIZATION_b'
-        ];
-        return array_diff_key($row, array_flip($controlFields));
-    }
-
-    /**
-     * Adds input row of values to the internal csvLines array as a CSV formatted line
-     *
-     * @param mixed[] $csvRow Array with values to be listed.
-     */
-    public function setCsvRow($csvRow)
-    {
-        $csvDelimiter = $this->modTSconfig['properties']['csvDelimiter'] ?? ',';
-        $csvQuote = $this->modTSconfig['properties']['csvQuote'] ?? '"';
-
-        $this->csvLines[] = CsvUtility::csvValues($csvRow, $csvDelimiter, $csvQuote);
-    }
-
-    /**
-     * Compiles the internal csvLines array to a csv-string and outputs it to the browser.
-     * This function exits!
-     *
-     * @param string $prefix Filename prefix:
-     */
-    public function outputCSV($prefix)
-    {
-        // Setting filename:
-        $filename = $prefix . '_' . date('dmy-Hi') . '.csv';
-        // Creating output header:
-        header('Content-Type: application/octet-stream');
-        header('Content-Disposition: attachment; filename=' . $filename);
-        // Cache-Control header is needed here to solve an issue with browser IE and
-        // versions lower than 9. See for more information: http://support.microsoft.com/kb/323308
-        header("Cache-Control: ''");
-        // Printing the content of the CSV lines:
-        echo implode(CRLF, $this->csvLines);
-        // Exits:
-        die;
-    }
-
-    /**
      * add action into correct section
      *
      * @param array $cells
@@ -2709,11 +2233,11 @@ class DatabaseRecordList
     {
         $cellsMap = [
             'primary' => [
-                'view', 'edit', 'hide', 'delete', 'stat'
+                'edit', 'hide', 'delete', 'moveUp', 'moveDown',
             ],
             'secondary' => [
-                'viewBig', 'history', 'perms', 'new', 'move', 'moveUp', 'moveDown', 'moveLeft', 'moveRight', 'version'
-            ]
+                'view', 'viewBig', 'history', 'stat', 'perms', 'new', 'move', 'moveLeft', 'moveRight', 'version', 'divider', 'copy', 'cut', 'pasteAfter', 'pasteInto',
+            ],
         ];
         $classification = in_array($actionKey, $cellsMap['primary']) ? 'primary' : 'secondary';
         $cells[$classification][$actionKey] = $action;
@@ -2729,7 +2253,7 @@ class DatabaseRecordList
      */
     protected function isRecordCurrentBackendUser($table, $row)
     {
-        return $table === 'be_users' && (int)$row['uid'] === $this->getBackendUserAuthentication()->user['uid'];
+        return $table === 'be_users' && (int)($row['uid'] ?? 0) === (int)$this->getBackendUserAuthentication()->user['uid'];
     }
 
     /**
@@ -2758,7 +2282,7 @@ class DatabaseRecordList
     public function isEditable(string $table): bool
     {
         $backendUser = $this->getBackendUserAuthentication();
-        return !$GLOBALS['TCA'][$table]['ctrl']['readOnly']
+        return !($GLOBALS['TCA'][$table]['ctrl']['readOnly'] ?? false)
             && $this->editable
             && ($backendUser->isAdmin() || $backendUser->check('tables_modify', $table));
     }
@@ -2777,27 +2301,17 @@ class DatabaseRecordList
     {
         if ($editPermission && !$this->getBackendUserAuthentication()->isAdmin()) {
             // If no $row is submitted we only check for general edit lock of current page (except for table "pages")
+            $pageHasEditLock = !empty($this->pageRow['editlock']);
             if (empty($row)) {
-                return $table === 'pages' ? true : !$this->pageRow['editlock'];
+                return ($table === 'pages') || !$pageHasEditLock;
             }
-            if (($table === 'pages' && $row['editlock']) || ($table !== 'pages' && $this->pageRow['editlock'])) {
+            if (($table === 'pages' && ($row['editlock'] ?? false)) || ($table !== 'pages' && $pageHasEditLock)) {
                 $editPermission = false;
-            } elseif (isset($GLOBALS['TCA'][$table]['ctrl']['editlock']) && $row[$GLOBALS['TCA'][$table]['ctrl']['editlock']]) {
+            } elseif (isset($GLOBALS['TCA'][$table]['ctrl']['editlock']) && ($row[$GLOBALS['TCA'][$table]['ctrl']['editlock']] ?? false)) {
                 $editPermission = false;
             }
         }
         return $editPermission;
-    }
-
-    /**
-     * Check whether or not the current backend user is an admin or the current page is
-     * locked by editlock.
-     *
-     * @return bool
-     */
-    protected function editLockPermissions()
-    {
-        return $this->getBackendUserAuthentication()->isAdmin() || !$this->pageRow['editlock'];
     }
 
     /**
@@ -2828,43 +2342,21 @@ class DatabaseRecordList
         // Setting internal variables:
         // sets the parent id
         $this->id = (int)$id;
-        // Store languages that are included in the site configuration for the current page.
-        $this->systemLanguagesOnPage = $this->translateTools->getSystemLanguages($this->id);
-        if ($GLOBALS['TCA'][$table]) {
+        if ($GLOBALS['TCA'][$table] ?? false) {
             // Setting single table mode, if table exists:
             $this->table = $table;
         }
-        $this->firstElementNumber = $pointer;
+        $this->page = MathUtility::forceIntegerInRange((int)$pointer, 1, 1000);
+        $this->showLimit = MathUtility::forceIntegerInRange((int)$showLimit, 0, 10000);
         $this->searchString = trim($search);
         $this->searchLevels = (int)$levels;
-        $this->showLimit = MathUtility::forceIntegerInRange($showLimit, 0, 10000);
         // Setting GPvars:
-        $this->csvOutput = (bool)GeneralUtility::_GP('csv');
         $this->sortField = GeneralUtility::_GP('sortField');
         $this->sortRev = GeneralUtility::_GP('sortRev');
-        $this->displayFields = GeneralUtility::_GP('displayFields');
         $this->duplicateField = GeneralUtility::_GP('duplicateField');
-        // Init dynamic vars:
-        $this->counter = 0;
-        $this->HTMLcode = '';
-        // Limits
-        if (isset($this->modTSconfig['properties']['itemsLimitPerTable'])) {
-            $this->itemsLimitPerTable = MathUtility::forceIntegerInRange(
-                (int)$this->modTSconfig['properties']['itemsLimitPerTable'],
-                1,
-                10000
-            );
-        }
-        if (isset($this->modTSconfig['properties']['itemsLimitSingleTable'])) {
-            $this->itemsLimitSingleTable = MathUtility::forceIntegerInRange(
-                (int)$this->modTSconfig['properties']['itemsLimitSingleTable'],
-                1,
-                10000
-            );
-        }
 
         // If there is a current link to a record, set the current link uid and get the table name from the link handler configuration
-        $currentLinkValue = isset($this->overrideUrlParameters['P']['currentValue']) ? trim($this->overrideUrlParameters['P']['currentValue']) : '';
+        $currentLinkValue = trim($this->overrideUrlParameters['P']['currentValue'] ?? '');
         if ($currentLinkValue) {
             $linkService = GeneralUtility::makeInstance(LinkService::class);
             try {
@@ -2891,35 +2383,44 @@ class DatabaseRecordList
         }
         $this->perms_clause = (string)$permsClause;
 
-        // Get configuration of collapsed tables from user uc and merge with sanitized GP vars
-        $this->tablesCollapsed = is_array($backendUser->uc['moduleData']['list'])
-            ? $backendUser->uc['moduleData']['list']
-            : [];
-        $this->initializeLanguages();
+        $this->possibleTranslations = $this->getPossibleTranslations($this->id);
     }
 
     /**
-     * Traverses the table(s) to be listed and renders the output code for each:
-     * The HTML is accumulated in $this->HTMLcode
-     * Finishes off with a stopper-gif
+     * Traverses the table(s) to be listed and renders the output code for each.
+     *
+     * @return string Rendered HTML
      */
-    public function generateList()
+    public function generateList(): string
     {
-        // Set page record in header
-        $this->pageRecord = BackendUtility::getRecordWSOL('pages', $this->id);
-        $hideTablesArray = GeneralUtility::trimExplode(',', $this->hideTables);
+        $tableNames = $this->getTablesToRender();
+        $output = '';
+        foreach ($tableNames as $tableName) {
+            $output .= $this->getTable($tableName, $this->id);
+        }
+        return $output;
+    }
 
+    /**
+     * Depending on various options returns a list of all TCA tables which should be shown
+     * and are allowed by the current user.
+     *
+     * @return array a list of all TCA tables
+     */
+    protected function getTablesToRender(): array
+    {
+        $hideTablesArray = GeneralUtility::trimExplode(',', $this->hideTables);
         $backendUser = $this->getBackendUserAuthentication();
 
         // pre-process tables and add sorting instructions
         $tableNames = array_flip(array_keys($GLOBALS['TCA']));
-        foreach ($tableNames as $tableName => &$config) {
+        foreach ($tableNames as $tableName => $_) {
             $hideTable = false;
 
             // Checking if the table should be rendered:
             // Checks that we see only permitted/requested tables:
-            if ($this->table && $tableName !== $this->table
-                || $this->tableList && !GeneralUtility::inList($this->tableList, $tableName)
+            if (($this->table && $tableName !== $this->table)
+                || ($this->tableList && !GeneralUtility::inList($this->tableList, (string)$tableName))
                 || !$backendUser->check('tables_select', $tableName)
             ) {
                 $hideTable = true;
@@ -2928,14 +2429,11 @@ class DatabaseRecordList
             if (!$hideTable) {
                 // Don't show table if hidden by TCA ctrl section
                 // Don't show table if hidden by pageTSconfig mod.web_list.hideTables
-                $hideTable = $hideTable
-                    || !empty($GLOBALS['TCA'][$tableName]['ctrl']['hideTable'])
+                $hideTable = !empty($GLOBALS['TCA'][$tableName]['ctrl']['hideTable'])
                     || in_array($tableName, $hideTablesArray, true)
                     || in_array('*', $hideTablesArray, true);
                 // Override previous selection if table is enabled or hidden by TSconfig TCA override mod.web_list.table
-                if (isset($this->tableTSconfigOverTCA[$tableName . '.']['hideTable'])) {
-                    $hideTable = (bool)$this->tableTSconfigOverTCA[$tableName . '.']['hideTable'];
-                }
+                $hideTable = (bool)($this->tableTSconfigOverTCA[$tableName . '.']['hideTable'] ?? $hideTable);
             }
             if ($hideTable) {
                 unset($tableNames[$tableName]);
@@ -2948,176 +2446,18 @@ class DatabaseRecordList
                 }
             }
         }
-        unset($config);
-
         $orderedTableNames = GeneralUtility::makeInstance(DependencyOrderingService::class)
             ->orderByDependencies($tableNames);
-
-        foreach ($orderedTableNames as $tableName => $_) {
-            // check if we are in single- or multi-table mode
-            if ($this->table) {
-                $this->iLimit = isset($GLOBALS['TCA'][$tableName]['interface']['maxSingleDBListItems'])
-                    ? (int)$GLOBALS['TCA'][$tableName]['interface']['maxSingleDBListItems']
-                    : $this->itemsLimitSingleTable;
-            } else {
-                // if there are no records in table continue current foreach
-                $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-                    ->getQueryBuilderForTable($tableName);
-                $queryBuilder->getRestrictions()
-                    ->removeAll()
-                    ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-                    ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, (int)$this->getBackendUserAuthentication()->workspace));
-                $queryBuilder = $this->addPageIdConstraint($tableName, $queryBuilder);
-                $firstRow = $queryBuilder->select('uid')
-                    ->from($tableName)
-                    ->setMaxResults(1)
-                    ->execute()
-                    ->fetch();
-                if (!is_array($firstRow)) {
-                    continue;
-                }
-                $this->iLimit = isset($GLOBALS['TCA'][$tableName]['interface']['maxDBListItems'])
-                    ? (int)$GLOBALS['TCA'][$tableName]['interface']['maxDBListItems']
-                    : $this->itemsLimitPerTable;
-            }
-            if ($this->showLimit) {
-                $this->iLimit = $this->showLimit;
-            }
-            // Setting fields to select:
-            if ($this->allFields) {
-                $fields = $this->makeFieldList($tableName, false, true);
-                $fields[] = '_PATH_';
-                $fields[] = '_REF_';
-                if (is_array($this->setFields[$tableName])) {
-                    $fields = array_intersect($fields, $this->setFields[$tableName]);
-                } else {
-                    $fields = [];
-                }
-            } else {
-                $fields = [];
-            }
-            // Finally, render the list:
-            $this->HTMLcode .= $this->getTable($tableName, $this->id, implode(',', $fields));
-        }
+        return array_keys($orderedTableNames);
     }
 
     /**
-     * Creates the search box
-     *
-     * @param bool $formFields If TRUE, the search box is wrapped in its own form-tags
-     * @return string HTML for the search box
+     * Fetching the user defined fields to be displayed.
+     * Sets the internal variable $this->setFields.
      */
-    public function getSearchBox($formFields = true)
+    public function setDispFields(): void
     {
-        /** @var IconFactory $iconFactory */
-        $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
-        $lang = $this->getLanguageService();
-        // Setting form-elements, if applicable:
-        $formElements = ['', ''];
-        if ($formFields) {
-            $formElements = [
-                '<form action="' . htmlspecialchars(
-                    $this->listURL('', '-1', 'firstElementNumber,search_field')
-                ) . '" method="post">',
-                '</form>'
-            ];
-        }
-        // Make level selector:
-        $opt = [];
-
-        // "New" generation of search levels ... based on TS config
-        $config = BackendUtility::getPagesTSconfig($this->id);
-        $searchLevelsFromTSconfig = $config['mod.']['web_list.']['searchLevel.']['items.'];
-        $searchLevelItems = [];
-
-        // get translated labels for search levels from pageTS
-        foreach ($searchLevelsFromTSconfig as $keySearchLevel => $labelConfigured) {
-            $label = $lang->sL('LLL:' . $labelConfigured);
-            if ($label === '') {
-                $label = $labelConfigured;
-            }
-            $searchLevelItems[$keySearchLevel] = $label;
-        }
-
-        foreach ($searchLevelItems as $kv => $label) {
-            $opt[] = '<option value="' . $kv . '"' . ($kv === $this->searchLevels ? ' selected="selected"' : '') . '>' . htmlspecialchars(
-                $label
-            ) . '</option>';
-        }
-        $lMenu = '<select class="form-control" name="search_levels" title="' . htmlspecialchars(
-            $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.search_levels')
-        ) . '" id="search_levels">' . implode('', $opt) . '</select>';
-        // Table with the search box:
-        $content = '<div class="db_list-searchbox-form db_list-searchbox-toolbar module-docheader-bar module-docheader-bar-search t3js-module-docheader-bar t3js-module-docheader-bar-search" id="db_list-searchbox-toolbar" style="display: ' . ($this->searchString == '' ? 'none' : 'block') . ';">
-			' . $formElements[0] . '
-                <div id="typo3-dblist-search">
-                    <div class="panel panel-default">
-                        <div class="panel-body">
-                            <div class="row">
-                                <div class="col-sm-6 col-xs-12">
-                                    <label for="search_field">' . htmlspecialchars(
-            $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.label.searchString')
-        ) . '</label>
-									<input class="form-control" type="search" placeholder="' . htmlspecialchars(
-            $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.enterSearchString')
-        ) . '" title="' . htmlspecialchars(
-            $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.searchString')
-        ) . '" name="search_field" id="search_field" value="' . htmlspecialchars($this->searchString) . '" />
-                                </div>
-                                <div class="col-xs-12 col-sm-3">
-									<label for="search_levels">' . htmlspecialchars(
-            $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.label.search_levels')
-        ) . '</label>
-									' . $lMenu . '
-                                </div>
-                                <div class="col-xs-12 col-sm-3">
-									<label for="showLimit">' . htmlspecialchars(
-            $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.label.limit')
-        ) . '</label>
-									<input class="form-control" type="number" min="0" max="10000" placeholder="10" title="' . htmlspecialchars(
-            $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.limit')
-        ) . '" name="showLimit" id="showLimit" value="' . htmlspecialchars(
-            (string)($this->showLimit ?: '')
-        ) . '" />
-                                </div>
-                                <div class="col-xs-12">
-                                    <div class="form-control-wrap">
-                                        <button type="submit" class="btn btn-default" name="search" title="' . htmlspecialchars(
-            $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.title.search')
-        ) . '">
-                                            ' . $iconFactory->getIcon('actions-search', Icon::SIZE_SMALL)->render(
-            ) . ' ' . htmlspecialchars(
-                $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.search')
-            ) . '
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-			' . $formElements[1] . '</div>';
-        return $content;
-    }
-
-    /**
-     * Setting the field names to display in extended list.
-     * Sets the internal variable $this->setFields
-     */
-    public function setDispFields()
-    {
-        $backendUser = $this->getBackendUserAuthentication();
-        // Getting from session:
-        $dispFields = $backendUser->getModuleData('list/displayFields');
-        // If fields has been inputted, then set those as the value and push it to session variable:
-        if (is_array($this->displayFields)) {
-            reset($this->displayFields);
-            $tKey = key($this->displayFields);
-            $dispFields[$tKey] = $this->displayFields[$tKey];
-            $backendUser->pushModuleData('list/displayFields', $dispFields);
-        }
-        // Setting result:
-        $this->setFields = $dispFields;
+        $this->setFields = $this->getBackendUserAuthentication()->getModuleData('list/displayFields');
     }
 
     /**
@@ -3128,13 +2468,19 @@ class DatabaseRecordList
      * @param int $pageId Page id Only used to build the search constraints, getPageIdConstraint() used for restrictions
      * @param string[] $additionalConstraints Additional part for where clause
      * @param string[] $fields Field list to select, * for all
+     * @param bool $addSorting
+     * @param int $firstResult
+     * @param int $maxResult
      * @return \TYPO3\CMS\Core\Database\Query\QueryBuilder
      */
     public function getQueryBuilder(
         string $table,
         int $pageId,
-        array $additionalConstraints = [],
-        array $fields = ['*']
+        array $additionalConstraints,
+        array $fields,
+        bool $addSorting,
+        int $firstResult,
+        int $maxResult
     ): QueryBuilder {
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getQueryBuilderForTable($table);
@@ -3145,59 +2491,64 @@ class DatabaseRecordList
         $queryBuilder
             ->select(...$fields)
             ->from($table);
-
         if (!empty($additionalConstraints)) {
             $queryBuilder->andWhere(...$additionalConstraints);
         }
-
-        $queryBuilder = $this->prepareQueryBuilder($table, $pageId, $fields, $additionalConstraints, $queryBuilder);
-
-        return $queryBuilder;
-    }
-
-    /**
-     * Return the modified QueryBuilder object ($queryBuilder) which will be
-     * used to select the records from a table $table with pid = $this->pidList
-     *
-     * @param string $table Table name
-     * @param int $pageId Page id Only used to build the search constraints, $this->pidList is used for restrictions
-     * @param string[] $fieldList List of fields to select from the table
-     * @param string[] $additionalConstraints Additional part for where clause
-     * @param QueryBuilder $queryBuilder
-     * @param bool $addSorting
-     * @return QueryBuilder
-     */
-    protected function prepareQueryBuilder(
-        string $table,
-        int $pageId,
-        array $fieldList = ['*'],
-        array $additionalConstraints = [],
-        QueryBuilder $queryBuilder,
-        bool $addSorting = true
-    ): QueryBuilder {
-        $parameters = [
-            'table' => $table,
-            'fields' => $fieldList,
-            'groupBy' => null,
-            'orderBy' => null,
-            'firstResult' => $this->firstElementNumber ?: null,
-            'maxResults' => $this->iLimit ?: null
-        ];
-
-        if ($this->iLimit > 0) {
-            $queryBuilder->setMaxResults($this->iLimit);
+        // Legacy hook
+        $addWhere = '';
+        $selFieldList = implode(',', $fields);
+        if ($selFieldList === '*') {
+            $selFieldList = '';
         }
-
-        if ($this->firstElementNumber > 0) {
-            $queryBuilder->setFirstResult($this->firstElementNumber);
+        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['getTable'] ?? [] as $className) {
+            $hookObject = GeneralUtility::makeInstance($className);
+            if (!$hookObject instanceof RecordListGetTableHookInterface) {
+                throw new \UnexpectedValueException($className . ' must implement interface ' . RecordListGetTableHookInterface::class, 1195114460);
+            }
+            $hookObject->getDBlistQuery($table, $pageId, $addWhere, $selFieldList, $this);
         }
-
+        if (!empty($addWhere)) {
+            $queryBuilder->andWhere(QueryHelper::stripLogicalOperatorPrefix($addWhere));
+        }
+        $fields = GeneralUtility::trimExplode(',', $selFieldList, true);
+        if ($fields === []) {
+            $fields = ['*'];
+        }
+        // Additional constraints from getTable
+        if (($GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? false)
+            && ($GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? false)) {
+            // Only restrict to the default language if no search request is in place
+            // And if only translations should be shown
+            if ($this->searchString === '' && !$this->showOnlyTranslatedRecords) {
+                $queryBuilder->andWhere(
+                    $queryBuilder->expr()->orX(
+                        $queryBuilder->expr()->lte($GLOBALS['TCA'][$table]['ctrl']['languageField'], 0),
+                        $queryBuilder->expr()->eq($GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'], 0)
+                    )
+                );
+            }
+        }
+        if ($table === 'pages' && $this->showOnlyTranslatedRecords) {
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->in(
+                    $GLOBALS['TCA']['pages']['ctrl']['languageField'],
+                    array_keys($this->languagesAllowedForUser)
+                )
+            );
+        }
+        // Former prepareQueryBuilder
+        if ($maxResult > 0) {
+            $queryBuilder->setMaxResults($maxResult);
+        }
+        if ($firstResult > 0) {
+            $queryBuilder->setFirstResult($firstResult);
+        }
         if ($addSorting) {
-            if ($this->sortField && in_array($this->sortField, $this->makeFieldList($table, true))) {
+            if ($this->sortField && in_array($this->sortField, BackendUtility::getAllowedFieldsForTable($table, false))) {
                 $queryBuilder->orderBy($this->sortField, $this->sortRev ? 'DESC' : 'ASC');
             } else {
-                $orderBy = $GLOBALS['TCA'][$table]['ctrl']['sortby'] ?: $GLOBALS['TCA'][$table]['ctrl']['default_sortby'];
-                $orderBys = QueryHelper::parseOrderBy((string)$orderBy);
+                $orderBy = ($GLOBALS['TCA'][$table]['ctrl']['sortby'] ?? '') ?: $GLOBALS['TCA'][$table]['ctrl']['default_sortby'] ?? '';
+                $orderBys = QueryHelper::parseOrderBy($orderBy);
                 foreach ($orderBys as $orderBy) {
                     $queryBuilder->addOrderBy($orderBy[0], $orderBy[1]);
                 }
@@ -3205,8 +2556,8 @@ class DatabaseRecordList
         }
 
         // Build the query constraints
-        $queryBuilder = $this->addPageIdConstraint($table, $queryBuilder);
-        $searchWhere = $this->makeSearchString($table, $pageId);
+        $queryBuilder = $this->addPageIdConstraint($table, $queryBuilder, $this->searchLevels);
+        $searchWhere = $this->makeSearchString($table, $pageId, $queryBuilder);
         if (!empty($searchWhere)) {
             $queryBuilder->andWhere($searchWhere);
         }
@@ -3234,12 +2585,20 @@ class DatabaseRecordList
                     $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
                     $queryBuilder->createNamedParameter(
                         $this->id,
-                        \PDO::PARAM_INT
+                        Connection::PARAM_INT
                     )
                 )
             );
         }
 
+        $parameters = [
+            'table' => $table,
+            'fields' => $fields,
+            'groupBy' => null,
+            'orderBy' => null,
+            'firstResult' => $firstResult,
+            'maxResults' => $maxResult,
+        ];
         $hookName = DatabaseRecordList::class;
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS'][$hookName]['modifyQuery'] ?? [] as $className) {
             $hookObject = GeneralUtility::makeInstance($className);
@@ -3249,47 +2608,12 @@ class DatabaseRecordList
                     $table,
                     $pageId,
                     $additionalConstraints,
-                    $fieldList,
+                    $fields,
                     $queryBuilder
                 );
             }
         }
-
         return $queryBuilder;
-    }
-
-    /**
-     * Executed a query to set $this->totalItems to the number of total
-     * items, eg. for pagination
-     *
-     * @param string $table Table name
-     * @param int $pageId Only used to build the search constraints, $this->pidList is used for restrictions
-     * @param array $constraints Additional constraints for where clause
-     */
-    public function setTotalItems(string $table, int $pageId, array $constraints)
-    {
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable($table);
-
-        $queryBuilder->getRestrictions()
-            ->removeAll()
-            ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-            ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, (int)$this->getBackendUserAuthentication()->workspace));
-        $queryBuilder
-            ->from($table);
-
-        if (!empty($constraints)) {
-            $queryBuilder->andWhere(...$constraints);
-        }
-
-        $queryBuilder = $this->prepareQueryBuilder($table, $pageId, ['*'], $constraints, $queryBuilder, false);
-        // Reset limit and offset for full count query
-        $queryBuilder->setFirstResult(0);
-        $queryBuilder->setMaxResults(1);
-
-        $this->totalItems = (int)$queryBuilder->count('*')
-            ->execute()
-            ->fetchColumn();
     }
 
     /**
@@ -3297,22 +2621,26 @@ class DatabaseRecordList
      * fields in input table.
      *
      * @param string $table Table, in which the fields are being searched.
-     * @param int $currentPid Page id for the possible search limit. -1 only if called from an old XCLASS.
+     * @param int $currentPid Page id for the possible search limit
+     * @param QueryBuilder $queryBuilder
      * @return string Returns part of WHERE-clause for searching, if applicable.
      */
-    public function makeSearchString($table, $currentPid = -1)
+    public function makeSearchString($table, int $currentPid, QueryBuilder $queryBuilder)
     {
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
         $expressionBuilder = $queryBuilder->expr();
         $constraints = [];
-        $currentPid = (int)$currentPid;
         $tablePidField = $table === 'pages' ? 'uid' : 'pid';
         // Make query only if table is valid and a search string is actually defined
         if (empty($this->searchString)) {
             return '';
         }
 
-        $searchableFields = $this->getSearchFields($table);
+        $searchableFields = [];
+        // Get fields from ctrl section of TCA first
+        if (isset($GLOBALS['TCA'][$table]['ctrl']['searchFields'])) {
+            $searchableFields = GeneralUtility::trimExplode(',', $GLOBALS['TCA'][$table]['ctrl']['searchFields'], true);
+        }
+
         if (MathUtility::canBeInterpretedAsInteger($this->searchString)) {
             $constraints[] = $expressionBuilder->eq('uid', (int)$this->searchString);
             foreach ($searchableFields as $fieldName) {
@@ -3321,7 +2649,7 @@ class DatabaseRecordList
                 }
                 $fieldConfig = $GLOBALS['TCA'][$table]['columns'][$fieldName]['config'];
                 $fieldType = $fieldConfig['type'];
-                $evalRules = $fieldConfig['eval'] ?: '';
+                $evalRules = ($fieldConfig['eval'] ?? false) ?: '';
                 if ($fieldType === 'input' && $evalRules && GeneralUtility::inList($evalRules, 'int')) {
                     if (!isset($fieldConfig['search']['pidonly'])
                         || ($fieldConfig['search']['pidonly'] && $currentPid > 0)
@@ -3350,7 +2678,7 @@ class DatabaseRecordList
                 }
                 $fieldConfig = $GLOBALS['TCA'][$table]['columns'][$fieldName]['config'];
                 $fieldType = $fieldConfig['type'];
-                $evalRules = $fieldConfig['eval'] ?: '';
+                $evalRules = ($fieldConfig['eval'] ?? false) ?: '';
                 $searchConstraint = $expressionBuilder->andX(
                     $expressionBuilder->comparison(
                         'LOWER(' . $queryBuilder->castFieldToTextType($fieldName) . ')',
@@ -3358,25 +2686,31 @@ class DatabaseRecordList
                         'LOWER(' . $like . ')'
                     )
                 );
-                if (is_array($fieldConfig['search'])) {
+                if (is_array($fieldConfig['search'] ?? null)) {
                     $searchConfig = $fieldConfig['search'];
-                    if (in_array('case', $searchConfig)) {
+                    if ($searchConfig['case'] ?? false) {
                         // Replace case insensitive default constraint
                         $searchConstraint = $expressionBuilder->andX($expressionBuilder->like($fieldName, $like));
                     }
-                    if (in_array('pidonly', $searchConfig) && $currentPid > 0) {
+                    if (($searchConfig['pidonly'] ?? false) && $currentPid > 0) {
                         $searchConstraint->add($expressionBuilder->eq($tablePidField, (int)$currentPid));
                     }
-                    if ($searchConfig['andWhere']) {
-                        $searchConstraint->add(
-                            QueryHelper::stripLogicalOperatorPrefix($fieldConfig['search']['andWhere'])
-                        );
+                    if ($searchConfig['andWhere'] ?? false) {
+                        if (GeneralUtility::makeInstance(Features::class)->isFeatureEnabled('runtimeDbQuotingOfTcaConfiguration')) {
+                            $searchConstraint->add(
+                                QueryHelper::quoteDatabaseIdentifiers($queryBuilder->getConnection(), QueryHelper::stripLogicalOperatorPrefix($fieldConfig['search']['andWhere']))
+                            );
+                        } else {
+                            $searchConstraint->add(
+                                QueryHelper::stripLogicalOperatorPrefix($fieldConfig['search']['andWhere'])
+                            );
+                        }
                     }
                 }
                 if ($fieldType === 'text'
                     || $fieldType === 'flex'
                     || $fieldType === 'slug'
-                    || $fieldType === 'input' && (!$evalRules || !preg_match('/\b(?:date|time|int)\b/', $evalRules))
+                    || ($fieldType === 'input' && (!$evalRules || !preg_match('/\b(?:date|time|int)\b/', $evalRules)))
                 ) {
                     if ($searchConstraint->count() !== 0) {
                         $constraints[] = $searchConstraint;
@@ -3406,53 +2740,21 @@ class DatabaseRecordList
     }
 
     /**
-     * Fetches a list of fields to use in the Backend search for the given table.
-     *
-     * @param string $tableName
-     * @return string[]
-     */
-    protected function getSearchFields($tableName)
-    {
-        $fieldArray = [];
-        $fieldListWasSet = false;
-        // Get fields from ctrl section of TCA first
-        if (isset($GLOBALS['TCA'][$tableName]['ctrl']['searchFields'])) {
-            $fieldArray = GeneralUtility::trimExplode(',', $GLOBALS['TCA'][$tableName]['ctrl']['searchFields'], true);
-            $fieldListWasSet = true;
-        }
-        // Call hook to add or change the list
-        if (is_array($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['mod_list']['getSearchFieldList'])) {
-            $hookParameters = [
-                'tableHasSearchConfiguration' => $fieldListWasSet,
-                'tableName' => $tableName,
-                'searchFields' => &$fieldArray,
-                'searchString' => $this->searchString
-            ];
-            foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['mod_list']['getSearchFieldList'] as $hookFunction) {
-                GeneralUtility::callUserFunction($hookFunction, $hookParameters, $this);
-            }
-        }
-        return $fieldArray;
-    }
-
-    /**
-     * Returns the title (based on $code) of a table ($table) with the proper link around. For headers over tables.
+     * Returns the title (based on $label) of a table ($table) with the proper link around. For headers over tables.
      * The link will cause the display of all extended mode or not for the table.
      *
      * @param string $table Table name
-     * @param string $code Table label
+     * @param string $label Table label
      * @return string The linked table label
      */
-    public function linkWrapTable($table, $code)
+    public function linkWrapTable(string $table, string $label): string
     {
         if ($this->table !== $table) {
-            return '<a href="' . htmlspecialchars(
-                $this->listURL('', $table, 'firstElementNumber')
-            ) . '">' . $code . '</a>';
+            $url = $this->listURL('', $table, 'pointer');
+        } else {
+            $url = $this->listURL('', '', 'sortField,sortRev,table,pointer');
         }
-        return '<a href="' . htmlspecialchars(
-            $this->listURL('', '', 'sortField,sortRev,table,firstElementNumber')
-        ) . '">' . $code . '</a>';
+        return '<a href="' . htmlspecialchars($url) . '">' . $label . '</a>';
     }
 
     /**
@@ -3475,57 +2777,62 @@ class DatabaseRecordList
             ) . ']</i> - '
                 . htmlspecialchars(BackendUtility::getRecordTitle($table, $row));
         } else {
-            $code = htmlspecialchars($code, ENT_QUOTES, 'UTF-8', false);
-            if ($code != htmlspecialchars($origCode)) {
-                $code = '<span title="' . htmlspecialchars(
-                    $origCode,
-                    ENT_QUOTES,
-                    'UTF-8',
-                    false
-                ) . '">' . $code . '</span>';
-            } else {
-                $code = '<span title="' . $code . '">' . $code . '</span>';
-            }
+            $code = htmlspecialchars($code);
         }
         switch ((string)$this->clickTitleMode) {
             case 'edit':
                 // If the listed table is 'pages' we have to request the permission settings for each page:
                 if ($table === 'pages') {
-                    $localCalcPerms = $this->getBackendUserAuthentication()->calcPerms(
-                        BackendUtility::getRecord('pages', $row['uid'])
-                    );
-                    $permsEdit = $localCalcPerms & Permission::PAGE_EDIT;
+                    $localCalcPerms = $this->getPagePermissionsForRecord('pages', $row);
+                    $permsEdit = $localCalcPerms->editPagePermissionIsGranted();
                 } else {
                     $backendUser = $this->getBackendUserAuthentication();
-                    $permsEdit = $this->calcPerms & Permission::CONTENT_EDIT && $backendUser->recordEditAccessInternals($table, $row);
+                    $permsEdit = $this->calcPerms->editContentPermissionIsGranted() && $backendUser->recordEditAccessInternals($table, $row);
                 }
                 // "Edit" link: ( Only if permissions to edit the page-record of the content of the parent page ($this->id)
                 if ($permsEdit && $this->isEditable($table)) {
-                    $params = '&edit[' . $table . '][' . $row['uid'] . ']=edit';
-                    $editLink = $this->uriBuilder->buildUriFromRoute('record_edit') . $params . $this->makeReturnUrl();
-                    $code = '<a href="' . htmlspecialchars($editLink) . '" title="' . htmlspecialchars($lang->getLL('edit')) . '">' . $code . '</a>';
+                    $params = [
+                        'edit' => [
+                            $table => [
+                                $row['uid'] => 'edit',
+                            ],
+                        ],
+                        'returnUrl' => $this->listURL(),
+                    ];
+                    $editLink = $this->uriBuilder->buildUriFromRoute('record_edit', $params);
+                    $code = '<a href="' . htmlspecialchars($editLink) . '"'
+                        . ' title="' . htmlspecialchars($lang->getLL('edit')) . '"'
+                        . ' aria-label="' . htmlspecialchars($lang->getLL('edit')) . '">'
+                        . $code . '</a>';
                 }
                 break;
             case 'show':
                 // "Show" link (only pages and tt_content elements)
                 if ($table === 'pages' || $table === 'tt_content') {
-                    $onClick = $this->getOnClickForRow($table, $row);
-                    $code = '<a href="#" onclick="' . htmlspecialchars($onClick) . '" title="' . htmlspecialchars(
-                        $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage')
-                    ) . '">' . $code . '</a>';
+                    $attributes = $this->getPreviewUriBuilder($table, $row)->serializeDispatcherAttributes();
+                    $title = htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.showPage'));
+                    $code = '<a href="#" ' . $attributes
+                        . ' title="' . $title . '"'
+                        . ' aria-label="' . $title . '">'
+                        . $code . '</a>';
                 }
                 break;
             case 'info':
                 // "Info": (All records)
-                $code = '<a href="#" ' . $this->createShowItemTagAttributes($table . ',' . (int)$row['uid'])
-                    . ' title="' . htmlspecialchars($lang->getLL('showInfo')) . '">' . $code . '</a>';
+                $code = '<a href="#" role="button"' // @todo add handler that triggers click on space key
+                    . $this->createShowItemTagAttributes($table . ',' . (int)$row['uid'])
+                    . ' title="' . htmlspecialchars($lang->getLL('showInfo')) . '"'
+                    . ' aria-label="' . htmlspecialchars($lang->getLL('showInfo')) . '"'
+                    . ' aria-haspopup="dialog">'
+                    . $code
+                    . '</a>';
                 break;
             default:
                 // Output the label now:
                 if ($table === 'pages') {
                     $code = '<a href="' . htmlspecialchars(
-                        $this->listURL((string)$uid, '', 'firstElementNumber')
-                    ) . '" onclick="setHighlight(' . (int)$uid . ')">' . $code . '</a>';
+                        $this->listURL((string)$uid, '', 'pointer')
+                    ) . '">' . $code . '</a>';
                 } else {
                     $code = $this->linkUrlMail($code, $origCode);
                 }
@@ -3539,9 +2846,14 @@ class DatabaseRecordList
      * @param string $code code to wrap
      * @param string $testString String which is tested for being a URL or email and which will be used for the link if so.
      * @return string Link-Wrapped $code value, if $testString was URL or email.
+     * @todo Change signature to (string $code, string $testString): string as breaking change in v12. Also protect method.
      */
     public function linkUrlMail($code, $testString)
     {
+        // @todo Remove next two lines after changing signature in v12.
+        $code = (string)$code;
+        $testString = (string)$testString;
+
         // Check for URL:
         $scheme = parse_url($testString, PHP_URL_SCHEME);
         if ($scheme === 'http' || $scheme === 'https' || $scheme === 'ftp') {
@@ -3557,12 +2869,12 @@ class DatabaseRecordList
 
     /**
      * Creates the URL to this script, including all relevant GPvars
-     * Fixed GPvars are id, table, imagemode, returnUrl, search_field, search_levels and showLimit
+     * Fixed GPvars are id, table, returnUrl, search_field, and search_levels
      * The GPvars "sortField" and "sortRev" are also included UNLESS they are found in the $exclList variable.
      *
      * @param string $altId Alternative id value. Enter blank string for the current id ($this->id)
      * @param string $table Table name to display. Enter "-1" for the current table.
-     * @param string $exclList Comma separated list of fields NOT to include ("sortField", "sortRev" or "firstElementNumber")
+     * @param string $exclList Comma separated list of fields NOT to include ("sortField", "sortRev" or "pointer")
      * @return string URL
      */
     public function listURL($altId = '', $table = '-1', $exclList = '')
@@ -3578,9 +2890,6 @@ class DatabaseRecordList
         } else {
             $urlParameters['table'] = $table;
         }
-        if ($this->thumbs) {
-            $urlParameters['imagemode'] = $this->thumbs;
-        }
         if ($this->returnUrl) {
             $urlParameters['returnUrl'] = $this->returnUrl;
         }
@@ -3590,11 +2899,8 @@ class DatabaseRecordList
         if ($this->searchLevels) {
             $urlParameters['search_levels'] = $this->searchLevels;
         }
-        if ($this->showLimit) {
-            $urlParameters['showLimit'] = $this->showLimit;
-        }
-        if ((!$exclList || !GeneralUtility::inList($exclList, 'firstElementNumber')) && $this->firstElementNumber) {
-            $urlParameters['pointer'] = $this->firstElementNumber;
+        if ((!$exclList || !GeneralUtility::inList($exclList, 'pointer')) && $this->page) {
+            $urlParameters['pointer'] = $this->page;
         }
         if ((!$exclList || !GeneralUtility::inList($exclList, 'sortField')) && $this->sortField) {
             $urlParameters['sortField'] = $this->sortField;
@@ -3603,80 +2909,10 @@ class DatabaseRecordList
             $urlParameters['sortRev'] = $this->sortRev;
         }
 
-        $urlParameters = array_merge_recursive($urlParameters, $this->overrideUrlParameters);
-
-        if ($routePath = GeneralUtility::_GP('route')) {
-            $url = (string)$this->uriBuilder->buildUriFromRoutePath($routePath, $urlParameters);
-        } else {
-            $url = GeneralUtility::getIndpEnv('SCRIPT_NAME') . HttpUtility::buildQueryString($urlParameters, '?');
-        }
-        return $url;
-    }
-
-    /**
-     * Makes the list of fields to select for a table
-     *
-     * @param string $table Table name
-     * @param bool $dontCheckUser If set, users access to the field (non-exclude-fields) is NOT checked.
-     * @param bool $addDateFields If set, also adds crdate and tstamp fields (note: they will also be added if user is admin or dontCheckUser is set)
-     * @return string[] Array, where values are fieldnames to include in query
-     */
-    public function makeFieldList($table, $dontCheckUser = false, $addDateFields = false)
-    {
-        $backendUser = $this->getBackendUserAuthentication();
-        // Init fieldlist array:
-        $fieldListArr = [];
-        // Check table:
-        if (is_array($GLOBALS['TCA'][$table]) && isset($GLOBALS['TCA'][$table]['columns']) && is_array(
-            $GLOBALS['TCA'][$table]['columns']
-        )) {
-            if (isset($GLOBALS['TCA'][$table]['columns']) && is_array($GLOBALS['TCA'][$table]['columns'])) {
-                // Traverse configured columns and add them to field array, if available for user.
-                foreach ($GLOBALS['TCA'][$table]['columns'] as $fN => $fieldValue) {
-                    if ($fieldValue['config']['type'] === 'none') {
-                        // Never render or fetch type=none fields from db
-                        continue;
-                    }
-                    if ($dontCheckUser
-                        || (!$fieldValue['exclude'] || $backendUser->check('non_exclude_fields', $table . ':' . $fN)) && $fieldValue['config']['type'] !== 'passthrough'
-                    ) {
-                        $fieldListArr[] = $fN;
-                    }
-                }
-
-                $fieldListArr[] = 'uid';
-                $fieldListArr[] = 'pid';
-
-                // Add date fields
-                if ($dontCheckUser || $backendUser->isAdmin() || $addDateFields) {
-                    if ($GLOBALS['TCA'][$table]['ctrl']['tstamp']) {
-                        $fieldListArr[] = $GLOBALS['TCA'][$table]['ctrl']['tstamp'];
-                    }
-                    if ($GLOBALS['TCA'][$table]['ctrl']['crdate']) {
-                        $fieldListArr[] = $GLOBALS['TCA'][$table]['ctrl']['crdate'];
-                    }
-                }
-                // Add more special fields:
-                if ($dontCheckUser || $backendUser->isAdmin()) {
-                    if ($GLOBALS['TCA'][$table]['ctrl']['cruser_id']) {
-                        $fieldListArr[] = $GLOBALS['TCA'][$table]['ctrl']['cruser_id'];
-                    }
-                    if ($GLOBALS['TCA'][$table]['ctrl']['sortby']) {
-                        $fieldListArr[] = $GLOBALS['TCA'][$table]['ctrl']['sortby'];
-                    }
-                    if (BackendUtility::isTableWorkspaceEnabled($table)) {
-                        $fieldListArr[] = 't3ver_state';
-                        $fieldListArr[] = 't3ver_wsid';
-                        $fieldListArr[] = 't3ver_oid';
-                    }
-                }
-            } else {
-                GeneralUtility::makeInstance(LogManager::class)
-                    ->getLogger(__CLASS__)
-                    ->error('TCA is broken for the table "' . $table . '": no required "columns" entry in TCA.');
-            }
-        }
-        return $fieldListArr;
+        return (string)$this->uriBuilder->buildUriFromRoute(
+            $GLOBALS['TYPO3_REQUEST']->getAttribute('route')->getOption('_identifier'),
+            array_replace($urlParameters, $this->overrideUrlParameters)
+        );
     }
 
     /**
@@ -3763,7 +2999,6 @@ class DatabaseRecordList
         $idList = $runtimeCache->get($hash);
         if ($idList === false) {
             $backendUser = $this->getBackendUserAuthentication();
-            /** @var PageTreeView $tree */
             $tree = GeneralUtility::makeInstance(PageTreeView::class);
             $tree->init('AND ' . $perms_clause);
             $tree->makeHTML = 0;
@@ -3777,10 +3012,11 @@ class DatabaseRecordList
             foreach ($allowedMounts as $allowedMount) {
                 $idList[] = $allowedMount;
                 if ($depth) {
-                    $tree->getTree($allowedMount, $depth, '');
+                    $tree->getTree($allowedMount, $depth);
                 }
                 $idList = array_merge($idList, $tree->ids);
             }
+            $idList = array_unique($idList);
             $runtimeCache->set($hash, $idList);
         }
 
@@ -3793,13 +3029,11 @@ class DatabaseRecordList
      *
      * @param string $tableName
      * @param QueryBuilder $queryBuilder
+     * @param int $searchLevels
      * @return QueryBuilder Modified QueryBuilder object
      */
-    protected function addPageIdConstraint(string $tableName, QueryBuilder $queryBuilder): QueryBuilder
+    protected function addPageIdConstraint(string $tableName, QueryBuilder $queryBuilder, int $searchLevels): QueryBuilder
     {
-        // Set search levels:
-        $searchLevels = $this->searchLevels;
-
         // Set search levels to 999 instead of -1 as the following methods
         // do not support -1 as valid value for infinite search.
         if ($searchLevels === -1) {
@@ -3809,17 +3043,18 @@ class DatabaseRecordList
         // When querying translated pages, the PID of the translated pages should be the same as the
         // the PID of the current page
         if ($tableName === 'pages' && $this->showOnlyTranslatedRecords) {
+            $pageRecord = BackendUtility::getRecordWSOL('pages', $this->id);
             $queryBuilder->andWhere(
                 $queryBuilder->expr()->eq(
                     $tableName . '.pid',
-                    $queryBuilder->createNamedParameter($this->pageRecord['pid'], \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pageRecord['pid'] ?? 0, Connection::PARAM_INT)
                 )
             );
         } elseif ($searchLevels === 0) {
             $queryBuilder->andWhere(
                 $queryBuilder->expr()->eq(
                     $tableName . '.pid',
-                    $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->id, Connection::PARAM_INT)
                 )
             );
         } elseif ($searchLevels > 0) {
@@ -3856,67 +3091,43 @@ class DatabaseRecordList
      * Returns a table-row with the content from the fields in the input data array.
      * OBS: $this->fieldArray MUST be set! (represents the list of fields to display)
      *
-     * @param int $h Is an integer >=0 and denotes how tall an element is. Set to '0' makes a half line, -1 = full line, set to 1 makes a 'join' and above makes 'line'
-     * @param string $icon Is the <img>+<a> of the record. If not supplied the first 'join'-icon will be a 'line' instead
      * @param array $data Is the data array, record with the fields. Notice: These fields are (currently) NOT htmlspecialchar'ed before being wrapped in <td>-tags
      * @param string $rowParams Is insert in the <tr>-tags. Must carry a ' ' as first character
-     * @param string $_ OBSOLETE - NOT USED ANYMORE. $lMargin is the leftMargin (int)
-     * @param string $_2 OBSOLETE - NOT USED ANYMORE. Is the HTML <img>-tag for an alternative 'gfx/ol/line.gif'-icon (used in the top)
      * @param string $colType Defines the tag being used for the columns. Default is td.
      *
      * @return string HTML content for the table row
      */
-    public function addElement($h, $icon, $data, $rowParams = '', $_ = '', $_2 = '', $colType = 'td')
+    protected function addElement($data, $rowParams = '', $colType = 'td')
     {
         $colType = ($colType === 'th') ? 'th' : 'td';
-        // Start up:
-        $l10nParent = isset($data['_l10nparent_']) ? (int)$data['_l10nparent_'] : 0;
-        $out = '
-		<!-- Element, begin: -->
-		<tr ' . $rowParams . ' data-uid="' . (int)$data['uid'] . '" data-l10nparent="' . $l10nParent . '">';
-        // Show icon and lines
-        if ($this->showIcon) {
-            $out .= '
-			<' . $colType . ' class="col-icon nowrap">';
-            if (!$h) {
-                $out .= '&nbsp;';
-            } else {
-                for ($a = 0; $a < $h; $a++) {
-                    if (!$a) {
-                        if ($icon) {
-                            $out .= $icon;
-                        }
-                    }
-                }
-            }
-            $out .= '</' . $colType . '>
-			';
-        }
+        $dataUid = ($colType === 'td') ? ($data['uid'] ?? 0) : 0;
+        $l10nParent = $data['_l10nparent_'] ?? 0;
+        $out = '<tr ' . $rowParams . ' data-uid="' . $dataUid . '" data-l10nparent="' . $l10nParent . '">';
+
         // Init rendering.
         $colsp = '';
         $lastKey = '';
         $c = 0;
-        $ccount = 0;
         // __label is used as the label key to circumvent problems with uid used as label (see #67756)
         // as it was introduced later on, check if it really exists before using it
         $fields = $this->fieldArray;
-        if ($colType === 'td' && array_key_exists('__label', $data)) {
-            $fields[0] = '__label';
+        if ($colType === 'td' && isset($data['__label'])) {
+            // The title label column does always follow the icon column. Since
+            // in some cases the first column - "_SELECTOR_" - might not be rendered,
+            // we always have to calculate the key by searching for the icon column.
+            $titleLabelKey = (int)(array_search('icon', $fields, true)) + 1;
+            $fields[$titleLabelKey] = '__label';
         }
         // Traverse field array which contains the data to present:
         foreach ($fields as $vKey) {
             if (isset($data[$vKey])) {
                 if ($lastKey) {
-                    $cssClass = $this->addElement_tdCssClass[$lastKey];
-                    if ($this->oddColumnsCssClass && $ccount % 2 == 0) {
-                        $cssClass = implode(' ', [$this->addElement_tdCssClass[$lastKey], $this->oddColumnsCssClass]);
-                    }
+                    $cssClass = $this->addElement_tdCssClass[$lastKey] ?? '';
                     $out .= '
-						<' . $colType . ' class="' . $cssClass . ' nowrap' . '"' . $colsp . $this->addElement_tdParams[$lastKey] . '>' . $data[$lastKey] . '</' . $colType . '>';
+						<' . $colType . ' class="' . $cssClass . ' nowrap' . '"' . $colsp . '>' . $data[$lastKey] . '</' . $colType . '>';
                 }
                 $lastKey = $vKey;
                 $c = 1;
-                $ccount++;
             } else {
                 if (!$lastKey) {
                     $lastKey = $vKey;
@@ -3930,28 +3141,35 @@ class DatabaseRecordList
             }
         }
         if ($lastKey) {
-            $cssClass = $this->addElement_tdCssClass[$lastKey];
-            if ($this->oddColumnsCssClass) {
-                $cssClass = implode(' ', [$this->addElement_tdCssClass[$lastKey], $this->oddColumnsCssClass]);
-            }
+            $cssClass = $this->addElement_tdCssClass[$lastKey] ?? '';
             $out .= '
-				<' . $colType . ' class="' . $cssClass . ' nowrap' . '"' . $colsp . $this->addElement_tdParams[$lastKey] . '>' . $data[$lastKey] . '</' . $colType . '>';
+				<' . $colType . ' class="' . $cssClass . ' nowrap' . '"' . $colsp . '>' . $data[$lastKey] . '</' . $colType . '>';
         }
         // End row
         $out .= '
 		</tr>';
-        // Return row.
         return $out;
     }
 
     /**
-     * Initializes page languages and icons
+     * Fetches all possible translations for the given page
+     *
+     * This depends on the site config and the current translations of the page record
+     * It is used to set the possible translations for all records excluding pages
+     *
+     * @param int $pageUid
+     * @return int[]
      */
-    public function initializeLanguages()
+    protected function getPossibleTranslations(int $pageUid): array
     {
+        // Store languages that are included in the site configuration for the current page.
+        $availableSystemLanguageUids = array_keys($this->translateTools->getSystemLanguages($pageUid));
+        if ($availableSystemLanguageUids === []) {
+            return [];
+        }
         // Look up page overlays:
-        $localizationParentField = $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'];
-        $languageField = $GLOBALS['TCA']['pages']['ctrl']['languageField'];
+        $localizationParentField = $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'] ?? '';
+        $languageField = $GLOBALS['TCA']['pages']['ctrl']['languageField'] ?? '';
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getQueryBuilderForTable('pages');
         $queryBuilder->getRestrictions()
@@ -3963,80 +3181,43 @@ class DatabaseRecordList
             ->from('pages')
             ->where(
                 $queryBuilder->expr()->andX(
-                    $queryBuilder->expr()->eq($localizationParentField, $queryBuilder->createNamedParameter($this->id, \PDO::PARAM_INT)),
+                    $queryBuilder->expr()->eq($localizationParentField, $queryBuilder->createNamedParameter($pageUid, Connection::PARAM_INT)),
+                    $queryBuilder->expr()->in($languageField, $queryBuilder->createNamedParameter($availableSystemLanguageUids, Connection::PARAM_INT_ARRAY)),
                     $queryBuilder->expr()->gt(
                         $languageField,
-                        $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                     )
                 )
             )
-            ->execute();
-
-        $this->pageOverlays = [];
-        while ($row = $result->fetch()) {
-            $this->pageOverlays[$row[$languageField]] = $row;
+            ->executeQuery();
+        $allowedTranslationsOnPage = [];
+        while ($row = $result->fetchAssociative()) {
+            $allowedTranslationsOnPage[] = (int)$row[$languageField];
         }
-
-        $this->languageIconTitles = $this->getTranslateTools()->getSystemLanguages($this->id);
+        return $allowedTranslationsOnPage;
     }
 
     /**
      * Return the icon for the language
      *
-     * @param int $sys_language_uid Sys language uid
-     * @param bool $addAsAdditionalText If set to true, only the flag is returned
+     * @param string $table
+     * @param array $row
      * @return string Language icon
      */
-    public function languageFlag($sys_language_uid, $addAsAdditionalText = true)
+    protected function languageFlag(string $table, array $row): string
     {
-        $out = '';
-        $languageInformation = $this->getTranslateTools()->getSystemLanguages($this->id);
-        $title = htmlspecialchars($languageInformation[$sys_language_uid]['title']);
-        if ($languageInformation[$sys_language_uid]['flagIcon']) {
-            $out .= '<span title="' . $title . '">' . $this->iconFactory->getIcon(
-                $languageInformation[$sys_language_uid]['flagIcon'],
+        $pageId = (int)($table === 'pages' ? ($row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']] ?: $row['uid']) : $row['pid']);
+        $languageUid = (int)($row[$GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? null] ?? 0);
+        $languageInformation = $this->translateTools->getSystemLanguages($pageId);
+        $title = htmlspecialchars($languageInformation[$languageUid]['title'] ?? '');
+        $indent = ($table !== 'pages' && $this->isLocalized($table, $row)) ? ' style="margin-left: 16px;"' : '';
+        if ($languageInformation[$languageUid]['flagIcon'] ?? false) {
+            return '<span title="' . $title . '"' . $indent . '>' . $this->iconFactory->getIcon(
+                $languageInformation[$languageUid]['flagIcon'],
                 Icon::SIZE_SMALL
-            )->render() . '</span>';
-            if (!$addAsAdditionalText) {
-                return $out;
-            }
-            $out .= '&nbsp;';
+            )->render() . '</span>&nbsp;' . $title;
         }
-        $out .= $title;
-        return $out;
-    }
-
-    /**
-     * Sets the script url depending on being a module or script request
-     */
-    protected function determineScriptUrl()
-    {
-        if ($routePath = GeneralUtility::_GP('route')) {
-            $this->thisScript = (string)$this->uriBuilder->buildUriFromRoutePath($routePath);
-        } else {
-            $this->thisScript = GeneralUtility::getIndpEnv('SCRIPT_NAME');
-        }
-    }
-
-    /**
-     * @return string
-     */
-    protected function getThisScript()
-    {
-        return strpos($this->thisScript, '?') === false ? $this->thisScript . '?' : $this->thisScript . '&';
-    }
-
-    /**
-     * Gets an instance of TranslationConfigurationProvider
-     *
-     * @return TranslationConfigurationProvider
-     */
-    protected function getTranslateTools()
-    {
-        if (!isset($this->translateTools)) {
-            $this->translateTools = GeneralUtility::makeInstance(TranslationConfigurationProvider::class);
-        }
-        return $this->translateTools;
+        return $title;
     }
 
     /**
@@ -4047,20 +3228,183 @@ class DatabaseRecordList
     {
         $numberOfReferences = $this->getReferenceCount($table, $uid);
         if (!$numberOfReferences) {
-            $htmlCode = '-';
+            $htmlCode = '<button type="button" class="btn btn-default" disabled><span style="display:inline-block;min-width:16px">-</span></button>';
         } else {
-            $htmlCode = '<a href="#"';
-            $htmlCode .= ' ' . $this->createShowItemTagAttributes($table . ',' . $uid);
-
-            $htmlCode .= ' title="' . htmlspecialchars(
-                $this->getLanguageService()->sL(
-                    'LLL:EXT:backend/Resources/Private/Language/locallang.xlf:show_references'
-                ) . ' (' . $numberOfReferences . ')'
-            ) . '">';
-            $htmlCode .= $numberOfReferences;
-            $htmlCode .= '</a>';
+            $showReferences = $this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang.xlf:show_references');
+            $htmlCode = '<button type="button"'
+                . ' class="btn btn-default"'
+                . ' aria-haspopup="dialog"'
+                . ' ' . $this->createShowItemTagAttributes($table . ',' . $uid)
+                . ' title="' . htmlspecialchars($showReferences) . ' (' . $numberOfReferences . ')' . '">'
+                . '<span style="display:inline-block;min-width:16px">'
+                . $numberOfReferences
+                . '<span class="visually-hidden">' . $showReferences . '</span>'
+                . '</span>'
+                . '</button>';
         }
         return $htmlCode;
+    }
+
+    /**
+     * Render convenience actions, such as "check all"
+     *
+     * @return string HTML markup for the checkbox actions
+     */
+    protected function renderCheckboxActions(): string
+    {
+        $lang = $this->getLanguageService();
+
+        $dropdownItems['checkAll'] = '
+            <li>
+                <button type="button" class="btn btn-link dropdown-item disabled" data-multi-record-selection-check-action="check-all" title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.checkAll')) . '">
+                    ' . $this->iconFactory->getIcon('actions-check-square', Icon::SIZE_SMALL)->render() . '
+                    ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.checkAll')) . '
+                </button>
+            </li>';
+
+        $dropdownItems['checkNone'] = '
+            <li>
+                <button type="button" class="btn btn-link dropdown-item disabled" data-multi-record-selection-check-action="check-none" title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.uncheckAll')) . '">
+                    ' . $this->iconFactory->getIcon('actions-square', Icon::SIZE_SMALL)->render() . '
+                    ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.uncheckAll')) . '
+                </button>
+            </li>';
+
+        $dropdownItems['toggleSelection'] = '
+            <li>
+                <button type="button" class="btn btn-link dropdown-item disabled" data-multi-record-selection-check-action="toggle" title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.toggleSelection')) . '">
+                    ' . $this->iconFactory->getIcon('actions-document-select', Icon::SIZE_SMALL)->render() . '
+                    ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.toggleSelection')) . '
+                </button>
+            </li>';
+
+        return '
+            <div class="btn-group dropdown position-static">
+                <button type="button" class="btn btn-borderless dropdown-toggle t3js-multi-record-selection-check-actions-toggle" data-bs-toggle="dropdown" data-bs-boundary="window" aria-expanded="false">
+                    ' . $this->iconFactory->getIcon('content-special-div', Icon::SIZE_SMALL) . '
+                </button>
+                <ul class="dropdown-menu t3js-multi-record-selection-check-actions">
+                    ' . implode(PHP_EOL, $dropdownItems) . '
+                </ul>
+            </div>';
+    }
+
+    /**
+     * Render the multi record selection actions, which are shown as soon as one record is selected
+     *
+     * @param string $table
+     * @param array $currentIdList
+     * @return string
+     */
+    protected function renderMultiRecordSelectionActions(string $table, array $currentIdList): string
+    {
+        $actions = [];
+        $lang = $this->getLanguageService();
+        $userTsConfig = $this->getBackendUserAuthentication()->getTSConfig();
+        $addClipboardActions = $this->showClipboardActions && $this->isClipboardFunctionalityEnabled($table);
+        $editPermission = (
+            ($table === 'pages') ? $this->calcPerms->editPagePermissionIsGranted() : $this->calcPerms->editContentPermissionIsGranted()
+        ) && $this->overlayEditLockPermissions($table);
+
+        // Add actions in case table can be modified by the current user
+        if ($editPermission && $this->isEditable($table)) {
+            $editActionConfiguration = GeneralUtility::jsonEncodeForHtmlAttribute([
+                'idField' => 'uid',
+                'tableName' => $table,
+                'returnUrl' =>  $this->listURL(),
+            ], true);
+            $actions['edit'] = '
+                <button type="button" class="btn btn-default btn-sm" data-multi-record-selection-action="edit" data-multi-record-selection-action-config="' . $editActionConfiguration . '">
+                    <span title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.edit')) . '">
+                        ' . $this->iconFactory->getIcon('actions-document-open', Icon::SIZE_SMALL)->render() . ' ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.edit')) . '
+                    </span>
+                </button>';
+
+            if (!(bool)trim((string)($userTsConfig['options.']['disableDelete.'][$table] ?? $userTsConfig['options.']['disableDelete'] ?? ''))) {
+                $deleteActionConfiguration = GeneralUtility::jsonEncodeForHtmlAttribute([
+                    'idField' => 'uid',
+                    'ok' => $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.delete'),
+                    'title' => $lang->getLL('clip_deleteMarked'),
+                    'content' => sprintf($lang->getLL('clip_deleteMarkedWarning'), $lang->sL($GLOBALS['TCA'][$table]['ctrl']['title'])),
+                ], true);
+                $actions['delete'] = '
+                    <button type="button" class="btn btn-default btn-sm" data-multi-record-selection-action="delete" data-multi-record-selection-action-config="' . $deleteActionConfiguration . '" aria-haspopup="dialog">
+                        <span title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.delete')) . '">
+                            ' . $this->iconFactory->getIcon('actions-edit-delete', Icon::SIZE_SMALL)->render() . ' ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.delete')) . '
+                        </span>
+                    </button>';
+            }
+        }
+
+        // Add clipboard actions in case they  are enabled and clipboard is not deactivated
+        if ($addClipboardActions && (string)($this->modTSconfig['enableClipBoard'] ?? '') !== 'deactivated') {
+            $copyMarked = '
+                <button type="button" class="btn btn-default btn-sm ' . ($this->clipObj->current === 'normal' ? 'disabled' : '') . '" data-multi-record-selection-action="copyMarked">
+                    <span title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.transferToClipboard')) . '">
+                        ' . $this->iconFactory->getIcon('actions-edit-copy', Icon::SIZE_SMALL)->render() . ' ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.transferToClipboard')) . '
+                    </span>
+                </button>';
+            $removeMarked = '
+                <button type="button" class="btn btn-default btn-sm ' . ($this->clipObj->current === 'normal' ? 'disabled' : '') . '" data-multi-record-selection-action="removeMarked">
+                    <span title="' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.removeFromClipboard')) . '">
+                        ' . $this->iconFactory->getIcon('actions-remove', Icon::SIZE_SMALL)->render() . ' ' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.removeFromClipboard')) . '
+                    </span>
+                </button>';
+            // Add "copy marked" after "edit", or in case "edit" is not set, as first item
+            if (!isset($actions['edit'])) {
+                $actions = array_merge(['copyMarked' => $copyMarked], $actions);
+            } else {
+                $end = array_splice($actions, (int)(array_search('edit', array_keys($actions), true)) + 1);
+                $actions = array_merge($actions, ['copyMarked' => $copyMarked, 'removeMarked' => $removeMarked], $end);
+            }
+        }
+
+        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'])) {
+            trigger_error(
+                'The hook $TYPO3_CONF_VARS[SC_OPTIONS][typo3/class.db_list_extra.inc][actions] for calling method "renderListHeaderActions" is deprecated and will stop working in TYPO3 v12.0. Use the ModifyRecordListTableActionsEvent instead.',
+                E_USER_DEPRECATED
+            );
+        }
+
+        /*
+         * hook:  renderListHeaderActions: Allows to influence the table header actions
+         * usage: Above each listed table in Web>List a header row is shown.
+         *        This hook allows to modify the icons responsible for the clipboard functions
+         *        or other "Action" functions which perform operations on the listed records.
+         *
+         * @deprecated in v11, will be removed in TYPO3 v12.0.
+         */
+        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['typo3/class.db_list_extra.inc']['actions'] ?? [] as $className) {
+            $hookObject = GeneralUtility::makeInstance($className);
+            if (!$hookObject instanceof RecordListHookInterface) {
+                throw new \UnexpectedValueException($className . ' must implement interface ' . RecordListHookInterface::class, 1195567850);
+            }
+            $actions = $hookObject->renderListHeaderActions($table, $currentIdList, $actions, $this);
+        }
+
+        $event = $this->eventDispatcher->dispatch(
+            new ModifyRecordListTableActionsEvent($actions, $table, $currentIdList, $this)
+        );
+        $actions = $event->getActions();
+
+        if ($actions === []) {
+            // In case the user does not have permissions to execute on of the above
+            // actions or a hook removed all remaining actions, inform the user about this.
+            return '
+                <div class="col pt-1 pb-1">
+                    <span class="label label-info">
+                    ' . htmlspecialchars($lang->sL($event->getNoActionLabel() ?: 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.noActionAvailable')) . '
+                    </span>
+                </div>';
+        }
+
+        // In case both clipboard actions should be rendered, wrap them into a button group
+        if (($actions['copyMarked'] ?? false) && ($actions['removeMarked'] ?? false)) {
+            $actions['copyMarked'] = '<div class="btn-group">' . $actions['copyMarked'] . $actions['removeMarked'] . '</div>';
+            unset($actions['removeMarked']);
+        }
+
+        return implode(LF, array_map(static fn(string $action): string => '<div class="col">' . $action . '</div>', $actions));
     }
 
     /**
@@ -4089,35 +3433,6 @@ class DatabaseRecordList
     }
 
     /**
-     * Flatten palettes into types showitem
-     *
-     * By replacing the palettes in showitem of a TCA type with each palette content, the fields within a palette
-     * can be considered as visible database columns for a backend form.
-     *
-     * @param array $tableTCA
-     * @param string $type
-     * @return string
-     */
-    protected function getVisibleColumns(array $tableTCA, string $type)
-    {
-        $visibleColumns = $tableTCA['types'][$type]['showitem'] ?? '';
-
-        if (strpos($visibleColumns, '--palette--') !== false) {
-            $matches = [];
-            preg_match_all('/--palette--\s*;[^;]*;\s*(\w+)/', $visibleColumns, $matches, PREG_SET_ORDER);
-            if (!empty($matches)) {
-                foreach ($matches as $palette) {
-                    $paletteColumns = $tableTCA['palettes'][$palette[1]]['showitem'] ?? '';
-                    $paletteColumns = rtrim($paletteColumns, ", \t\r\n");
-                    $visibleColumns = str_replace($palette[0], $paletteColumns, $visibleColumns);
-                }
-            }
-        }
-
-        return $visibleColumns;
-    }
-
-    /**
      * Returns the language service
      * @return LanguageService
      */
@@ -4137,6 +3452,38 @@ class DatabaseRecordList
     }
 
     /**
+     * Returns a new standalone view, shorthand function
+     *
+     * @param string $filename Which templateFile should be used.
+     * @return StandaloneView
+     */
+    protected function getFluidTemplateObject(string $filename): StandaloneView
+    {
+        $view = GeneralUtility::makeInstance(StandaloneView::class);
+        $view->setLayoutRootPaths(['EXT:recordlist/Resources/Private/Layouts']);
+        $view->setPartialRootPaths(['EXT:recordlist/Resources/Private/Partials']);
+        $view->setTemplateRootPaths(['EXT:recordlist/Resources/Private/Templates']);
+        $view->setTemplate($filename);
+        return $view;
+    }
+
+    /**
+     * Check if a given record is a localization
+     *
+     * @param string $table
+     * @param array $row
+     *
+     * @return bool
+     */
+    protected function isLocalized(string $table, array $row): bool
+    {
+        $languageField = $GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? '';
+        $transOrigPointerField = $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? '';
+
+        return ($row[$languageField] ?? false) && ($row[$transOrigPointerField] ?? false);
+    }
+
+    /**
      * Returns the configuration of mod.web_list.noViewWithDokTypes or the
      * default value 254 (Sys Folders) and 255 (Recycler), if not set.
      *
@@ -4151,10 +3498,44 @@ class DatabaseRecordList
             $noViewDokTypes = [
                 PageRepository::DOKTYPE_SPACER,
                 PageRepository::DOKTYPE_SYSFOLDER,
-                PageRepository::DOKTYPE_RECYCLER
+                PageRepository::DOKTYPE_RECYCLER,
             ];
         }
 
         return $noViewDokTypes;
+    }
+
+    /**
+     * Check whether the clipboard functionality is generally enabled.
+     * In case a row is given, this checks if the record is neither
+     * a "delete placeholder", nor a translation.
+     *
+     * @param string $table
+     * @param array $row
+     * @return bool
+     */
+    protected function isClipboardFunctionalityEnabled(string $table, array $row = []): bool
+    {
+        return $this->clipObj !== null
+            && ($table !== 'pages' || !$this->showOnlyTranslatedRecords)
+            && (
+                $row === []
+                || (
+                    !$this->isRecordDeletePlaceholder($row)
+                    && (int)($row[$GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? null] ?? 0) === 0
+                )
+            );
+    }
+
+    /**
+     * Add a divider to the secondary cell gorup, if not already present
+     *
+     * @param array $cells
+     */
+    protected function addDividerToCellGroup(array &$cells): void
+    {
+        if (!($cells['secondary']['divider'] ?? false)) {
+            $this->addActionToCellGroup($cells, '<hr class="dropdown-divider me-0 ms-0 border-white">', 'divider');
+        }
     }
 }

@@ -22,10 +22,14 @@ use TYPO3\CMS\Backend\History\RecordHistoryRollback;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Template\Components\ButtonBar;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\DataHandling\History\RecordHistoryStore;
 use TYPO3\CMS\Core\Http\HtmlResponse;
 use TYPO3\CMS\Core\Imaging\Icon;
+use TYPO3\CMS\Core\Imaging\IconFactory;
+use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\DiffUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -49,11 +53,11 @@ class ElementHistoryController
     protected $historyObject;
 
     /**
-     * Display diff or not (0-no diff, 1-inline)
+     * Display inline differences or not
      *
-     * @var int
+     * @var bool
      */
-    protected $showDiff = 1;
+    protected $showDiff = true;
 
     /**
      * @var array
@@ -68,23 +72,27 @@ class ElementHistoryController
     protected $moduleTemplate;
 
     /**
-     * Restrict editing by non-Admins (0-no, 1-yes)
-     *
-     * @var bool
+     * @var string
      */
-    protected $editLock = false;
+    protected string $returnUrl = '';
 
-    /**
-     * Constructor
-     */
-    public function __construct()
-    {
-        $this->moduleTemplate = GeneralUtility::makeInstance(ModuleTemplate::class);
+    protected IconFactory $iconFactory;
+    protected UriBuilder $uriBuilder;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
+
+    public function __construct(
+        IconFactory $iconFactory,
+        UriBuilder $uriBuilder,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
+        $this->iconFactory = $iconFactory;
+        $this->uriBuilder = $uriBuilder;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
         $this->view = $this->initializeView();
     }
 
     /**
-     * Injects the request object for the current request or subrequest
+     * Injects the request object for the current request or sub request
      * As this controller goes only through the main() method, it is rather simple for now
      *
      * @param ServerRequestInterface $request the current request
@@ -92,24 +100,30 @@ class ElementHistoryController
      */
     public function mainAction(ServerRequestInterface $request): ResponseInterface
     {
+        $this->moduleTemplate = $this->moduleTemplateFactory->create($request);
+        $backendUser = $this->getBackendUser();
         $this->moduleTemplate->getDocHeaderComponent()->setMetaInformation([]);
+        $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
 
         $parsedBody = $request->getParsedBody();
         $queryParams = $request->getQueryParams();
+
+        $this->returnUrl = GeneralUtility::sanitizeLocalUrl($parsedBody['returnUrl'] ?? $queryParams['returnUrl'] ?? '');
+
         $lastHistoryEntry = (int)($parsedBody['historyEntry'] ?? $queryParams['historyEntry'] ?? 0);
         $rollbackFields = $parsedBody['rollbackFields'] ?? $queryParams['rollbackFields'] ?? null;
         $element = $parsedBody['element'] ?? $queryParams['element'] ?? null;
-        $displaySettings = $this->prepareDisplaySettings($request);
-        $this->view->assign('currentSelection', $displaySettings);
+        $moduleSettings = $this->processSettings($request);
+        $this->view->assign('isUserInWorkspace', $backendUser->workspace > 0);
 
-        $this->showDiff = (int)$displaySettings['showDiff'];
+        $this->showDiff = (bool)$moduleSettings['showDiff'];
 
         // Start history object
         $this->historyObject = GeneralUtility::makeInstance(RecordHistory::class, $element, $rollbackFields);
-        $this->historyObject->setShowSubElements((int)$displaySettings['showSubElements']);
+        $this->historyObject->setShowSubElements((bool)$moduleSettings['showSubElements']);
         $this->historyObject->setLastHistoryEntryNumber($lastHistoryEntry);
-        if ($displaySettings['maxSteps']) {
-            $this->historyObject->setMaxSteps((int)$displaySettings['maxSteps']);
+        if ($moduleSettings['maxSteps']) {
+            $this->historyObject->setMaxSteps((int)$moduleSettings['maxSteps']);
         }
 
         // Do the actual logic now (rollback, show a diff for certain changes,
@@ -117,44 +131,52 @@ class ElementHistoryController
         $changeLog = $this->historyObject->getChangeLog();
         if (!empty($changeLog)) {
             if ($rollbackFields !== null) {
-                GeneralUtility::makeInstance(RecordHistoryRollback::class)
-                    ->performRollback($rollbackFields, $this->historyObject->getDiff($changeLog));
-                $this->historyObject->legacyUpdates();
+                $diff = $this->historyObject->getDiff($changeLog);
+                GeneralUtility::makeInstance(RecordHistoryRollback::class)->performRollback($rollbackFields, $diff);
             } elseif ($lastHistoryEntry) {
                 $completeDiff = $this->historyObject->getDiff($changeLog);
                 $this->displayMultipleDiff($completeDiff);
-                $this->view->assign('showDifferences', true);
-                $this->view->assign('fullViewUrl', $this->buildUrl(['historyEntry' => '']));
+                $button = $buttonBar->makeLinkButton()
+                    ->setHref($this->buildUrl(['historyEntry' => '']))
+                    ->setIcon($this->iconFactory->getIcon('actions-view-go-back', Icon::SIZE_SMALL))
+                    ->setTitle($this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_show_rechis.xlf:fullView'))
+                    ->setShowLabelText(true);
+                $buttonBar->addButton($button);
             }
             if ($this->historyObject->getElementString() !== '') {
                 $this->displayHistory($changeLog);
             }
         }
 
-        /** @var \TYPO3\CMS\Core\Http\NormalizedParams $normalizedParams */
-        $normalizedParams = $request->getAttribute('normalizedParams');
         $elementData = $this->historyObject->getElementInformation();
+        $editLock = false;
         if (!empty($elementData)) {
-            $this->setPagePath($elementData[0], $elementData[1]);
-            $this->editLock = $this->getEditLockFromElement($elementData[0], $elementData[1]);
+            [$elementTable, $elementUid] = $elementData;
+            $this->setPagePath($elementTable, $elementUid);
+            $editLock = $this->getEditLockFromElement($elementTable, $elementUid);
             // Get link to page history if the element history is shown
-            if ($elementData[0] !== 'pages') {
-                $this->view->assign('singleElement', true);
-                $parentPage = BackendUtility::getRecord($elementData[0], $elementData[1], '*', '', false);
-                if ($parentPage['pid'] > 0 && BackendUtility::readPageAccess($parentPage['pid'], $this->getBackendUser()->getPagePermsClause(Permission::PAGE_SHOW))) {
-                    $this->view->assign('fullHistoryUrl', $this->buildUrl([
-                        'element' => 'pages:' . $parentPage['pid'],
-                        'historyEntry' => '',
-                        'returnUrl' => $normalizedParams->getRequestUri(),
-                    ]));
+            if ($elementTable !== 'pages') {
+                $parentPage = BackendUtility::getRecord($elementTable, $elementUid, '*', '', false);
+                if ($parentPage['pid'] > 0 && BackendUtility::readPageAccess($parentPage['pid'], $backendUser->getPagePermsClause(Permission::PAGE_SHOW))) {
+                    $button = $buttonBar->makeLinkButton()
+                        ->setHref($this->buildUrl([
+                            'element' => 'pages:' . $parentPage['pid'],
+                            'historyEntry' => '',
+                        ]))
+                        ->setIcon($this->iconFactory->getIcon('apps-pagetree-page-default', Icon::SIZE_SMALL))
+                        ->setTitle($this->getLanguageService()->sL('LLL:EXT:backend/Resources/Private/Language/locallang_show_rechis.xlf:elementHistory_link'))
+                        ->setShowLabelText(true);
+                    $buttonBar->addButton($button, ButtonBar::BUTTON_POSITION_LEFT, 2);
                 }
             }
         }
 
-        $this->view->assign('editLock', $this->editLock);
+        $this->view->assign('editLock', $editLock);
+        $this->view->assign('moduleSettings', $moduleSettings);
+        $this->view->assign('settingsFormUrl', $this->buildUrl());
 
         // Setting up the buttons and markers for docheader
-        $this->getButtons($request);
+        $this->getButtons();
         // Build the <body> for the module
         $this->moduleTemplate->setContent($this->view->render());
 
@@ -171,10 +193,10 @@ class ElementHistoryController
     {
         $uid = (int)$uid;
 
+        $record = BackendUtility::getRecord($table, $uid, '*', '', false);
         if ($table === 'pages') {
             $pageId = $uid;
         } else {
-            $record = BackendUtility::getRecord($table, $uid, '*', '', false);
             $pageId = $record['pid'];
         }
 
@@ -182,102 +204,40 @@ class ElementHistoryController
         if (is_array($pageAccess)) {
             $this->moduleTemplate->getDocHeaderComponent()->setMetaInformation($pageAccess);
         }
+        $this->view->assign('recordTable', $this->getLanguageService()->sL($GLOBALS['TCA'][$table]['ctrl']['title']));
+        $this->view->assign('recordUid', $uid);
     }
 
-    /**
-     * Create the panel of buttons for submitting the form or otherwise perform operations.
-     *
-     * @param ServerRequestInterface $request
-     */
-    protected function getButtons(ServerRequestInterface $request)
+    protected function getButtons(): void
     {
         $buttonBar = $this->moduleTemplate->getDocHeaderComponent()->getButtonBar();
-
         $helpButton = $buttonBar->makeHelpButton()
             ->setModuleName('xMOD_csh_corebe')
             ->setFieldName('history_log');
         $buttonBar->addButton($helpButton);
 
-        // Get returnUrl parameter
-        $parsedBody = $request->getParsedBody();
-        $queryParams = $request->getQueryParams();
-        $returnUrl = GeneralUtility::sanitizeLocalUrl($parsedBody['returnUrl'] ?? $queryParams['returnUrl'] ?? '');
-
-        if ($returnUrl) {
+        if ($this->returnUrl) {
             $backButton = $buttonBar->makeLinkButton()
-                ->setHref($returnUrl)
+                ->setHref($this->returnUrl)
                 ->setTitle($this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:rm.closeDoc'))
-                ->setIcon($this->moduleTemplate->getIconFactory()->getIcon('actions-view-go-back', Icon::SIZE_SMALL));
+                ->setShowLabelText(true)
+                ->setIcon($this->iconFactory->getIcon('actions-close', Icon::SIZE_SMALL));
             $buttonBar->addButton($backButton, ButtonBar::BUTTON_POSITION_LEFT, 10);
         }
     }
 
-    /**
-     * Displays settings evaluation
-     *
-     * @param ServerRequestInterface $request
-     * @return array
-     */
-    protected function prepareDisplaySettings(ServerRequestInterface $request)
+    protected function processSettings(ServerRequestInterface $request): array
     {
-        $selector = [];
         // Get current selection from UC, merge data, write it back to UC
-        $currentSelection = is_array($this->getBackendUser()->uc['moduleData']['history'])
-            ? $this->getBackendUser()->uc['moduleData']['history']
-            : ['maxSteps' => '', 'showDiff' => 1, 'showSubElements' => 1];
-        $parsedBody = $request->getParsedBody();
-        $queryParams = $request->getQueryParams();
-        $currentSelectionOverride = $parsedBody['settings'] ?? $queryParams['settings'] ?? null;
-
+        $currentSelection = $this->getBackendUser()->getModuleData('history');
+        if (!is_array($currentSelection)) {
+            $currentSelection = ['maxSteps' => '', 'showDiff' => 1, 'showSubElements' => 1];
+        }
+        $currentSelectionOverride = $request->getParsedBody()['settings'] ?? null;
         if (is_array($currentSelectionOverride) && !empty($currentSelectionOverride)) {
             $currentSelection = array_merge($currentSelection, $currentSelectionOverride);
-            $this->getBackendUser()->uc['moduleData']['history'] = $currentSelection;
-            $this->getBackendUser()->writeUC($this->getBackendUser()->uc);
+            $this->getBackendUser()->pushModuleData('history', $currentSelection);
         }
-
-        // Display selector for number of history entries
-        $selector['maxSteps'] = [
-            10 => [
-                'value' => 10
-            ],
-            20 => [
-                'value' => 20
-            ],
-            50 => [
-                'value' => 50
-            ],
-            100 => [
-                'value' => 100
-            ],
-            999 => [
-                'value' => 'maxSteps_all'
-            ]
-        ];
-        $selector['showDiff'] = [
-            0 => [
-                'value' => 'showDiff_no'
-            ],
-            1 => [
-                'value' => 'showDiff_inline'
-            ]
-        ];
-        $selector['showSubElements'] = [
-            0 => [
-                'value' => 'no'
-            ],
-            1 => [
-                'value' => 'yes'
-            ]
-        ];
-
-        $scriptUrl = GeneralUtility::linkThisScript();
-
-        foreach ($selector as $key => $values) {
-            foreach ($values as $singleKey => $singleVal) {
-                $selector[$key][$singleKey]['scriptUrl'] = $scriptUrl . '&settings[' . $key . ']=' . $singleKey;
-            }
-        }
-        $this->view->assign('settings', $selector);
         return $currentSelection;
     }
 
@@ -298,20 +258,20 @@ class ElementHistoryController
                 $singleLine = [];
                 $elParts = explode(':', $key);
                 // Turn around diff because it should be a "rollback preview"
-                if ((int)$diff['insertsDeletes'][$key] === 1) {
+                if ((int)($diff['insertsDeletes'][$key] ?? 0) === 1) {
                     // insert
                     $singleLine['insertDelete'] = 'delete';
-                } elseif ((int)$diff['insertsDeletes'][$key] === -1) {
+                } elseif ((int)($diff['insertsDeletes'][$key] ?? 0) === -1) {
                     $singleLine['insertDelete'] = 'insert';
                 }
                 // Build up temporary diff array
                 // turn around diff because it should be a "rollback preview"
-                if ($diff['newData'][$key]) {
+                if ($diff['newData'][$key] ?? false) {
                     $tmpArr = [
                         'newRecord' => $diff['oldData'][$key],
-                        'oldRecord' => $diff['newData'][$key]
+                        'oldRecord' => $diff['newData'][$key],
                     ];
-                    $singleLine['differences'] = $this->renderDiff($tmpArr, $elParts[0], (int)$elParts[1]);
+                    $singleLine['differences'] = $this->renderDiff($tmpArr, $elParts[0], (int)$elParts[1], true);
                 }
                 $elParts = explode(':', $key);
                 $singleLine['revertRecordUrl'] = $this->buildUrl(['rollbackFields' => $key]);
@@ -321,6 +281,7 @@ class ElementHistoryController
             $this->view->assign('revertAllUrl', $this->buildUrl(['rollbackFields' => 'ALL']));
             $this->view->assign('multipleDiff', $lines);
         }
+        $this->view->assign('showDifferences', true);
     }
 
     /**
@@ -344,11 +305,15 @@ class ElementHistoryController
 
             // Get user names
             $singleLine['backendUserUid'] = $entry['userid'];
-            $singleLine['backendUserName'] = $entry['userid'] ? $beUserArray[$entry['userid']]['username'] : '';
+            $singleLine['backendUserName'] = $beUserArray[$entry['userid']]['username'] ?? '';
             // Executed by switch user
             if (!empty($entry['originaluserid'])) {
-                $singleLine['originalBackendUserName'] = $beUserArray[$entry['originaluserid']]['username'];
+                $singleLine['originalBackendUserUid'] = $entry['originaluserid'];
+                $singleLine['originalBackendUserName'] = $beUserArray[$entry['originaluserid']]['username'] ?? '';
             }
+
+            // Is a change in a workspace?
+            $singleLine['isChangedInWorkspace'] = (int)$entry['workspace'] > 0;
 
             // Diff link
             $singleLine['diffUrl'] = $this->buildUrl(['historyEntry' => $entry['uid']]);
@@ -393,33 +358,34 @@ class ElementHistoryController
      *
      * @param array $entry sys_history entry record.
      * @param string $table The table name
-     * @param int $rollbackUid If set to UID of record, display rollback links
+     * @param int $rollbackUid The UID of the record
+     * @param bool $showRollbackLink Whether a rollback link should be shown for each changed field
      * @return array array of records
      */
-    protected function renderDiff($entry, $table, $rollbackUid = 0): array
+    protected function renderDiff($entry, $table, $rollbackUid = 0, bool $showRollbackLink = false): array
     {
         $lines = [];
-        if (is_array($entry['newRecord'])) {
+        if (is_array($entry['newRecord'] ?? null)) {
             /* @var DiffUtility $diffUtility */
             $diffUtility = GeneralUtility::makeInstance(DiffUtility::class);
             $diffUtility->stripTags = false;
             $fieldsToDisplay = array_keys($entry['newRecord']);
             $languageService = $this->getLanguageService();
             foreach ($fieldsToDisplay as $fN) {
-                if (is_array($GLOBALS['TCA'][$table]['columns'][$fN]) && $GLOBALS['TCA'][$table]['columns'][$fN]['config']['type'] !== 'passthrough') {
+                if (is_array($GLOBALS['TCA'][$table]['columns'][$fN] ?? null) && ($GLOBALS['TCA'][$table]['columns'][$fN]['config']['type'] ?? '') !== 'passthrough') {
                     // Create diff-result:
                     $diffres = $diffUtility->makeDiffDisplay(
-                        BackendUtility::getProcessedValue($table, $fN, $entry['oldRecord'][$fN], 0, true),
-                        BackendUtility::getProcessedValue($table, $fN, $entry['newRecord'][$fN], 0, true)
+                        BackendUtility::getProcessedValue($table, $fN, ($entry['oldRecord'][$fN] ?? ''), 0, true),
+                        BackendUtility::getProcessedValue($table, $fN, ($entry['newRecord'][$fN] ?? ''), 0, true)
                     );
                     $rollbackUrl = '';
-                    if ($rollbackUid) {
+                    if ($rollbackUid && $showRollbackLink) {
                         $rollbackUrl = $this->buildUrl(['rollbackFields' => $table . ':' . $rollbackUid . ':' . $fN]);
                     }
                     $lines[] = [
                         'title' => $languageService->sL(BackendUtility::getItemLabel($table, $fN)),
                         'rollbackUrl' => $rollbackUrl,
-                        'result' => str_replace('\n', PHP_EOL, str_replace('\r\n', '\n', $diffres))
+                        'result' => str_replace('\n', PHP_EOL, str_replace('\r\n', '\n', $diffres)),
                     ];
                 }
             }
@@ -444,12 +410,15 @@ class ElementHistoryController
         }
         $params['historyEntry'] = $this->historyObject->getLastHistoryEntryNumber();
 
+        if (!empty($this->returnUrl)) {
+            $params['returnUrl'] = $this->returnUrl;
+        }
+
         // Merging overriding values:
         $params = array_merge($params, $overrideParameters);
 
         // Make the link:
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        return (string)$uriBuilder->buildUriFromRoute('record_history', $params);
+        return (string)$this->uriBuilder->buildUriFromRoute('record_history', $params);
     }
 
     /**
@@ -491,7 +460,6 @@ class ElementHistoryController
      */
     protected function initializeView()
     {
-        /** @var StandaloneView $view */
         $view = GeneralUtility::makeInstance(StandaloneView::class);
         $view->setLayoutRootPaths([GeneralUtility::getFileAbsFileName('EXT:backend/Resources/Private/Layouts')]);
         $view->setPartialRootPaths([GeneralUtility::getFileAbsFileName('EXT:backend/Resources/Private/Partials')]);
@@ -503,22 +471,12 @@ class ElementHistoryController
         return $view;
     }
 
-    /**
-     * Returns LanguageService
-     *
-     * @return \TYPO3\CMS\Core\Localization\LanguageService
-     */
-    protected function getLanguageService()
+    protected function getLanguageService(): LanguageService
     {
         return $GLOBALS['LANG'];
     }
 
-    /**
-     * Gets the current backend user.
-     *
-     * @return \TYPO3\CMS\Core\Authentication\BackendUserAuthentication
-     */
-    protected function getBackendUser()
+    protected function getBackendUser(): BackendUserAuthentication
     {
         return $GLOBALS['BE_USER'];
     }
@@ -536,6 +494,11 @@ class ElementHistoryController
         // If the user is admin, then he may always edit the page.
         if ($this->getBackendUser()->isAdmin()) {
             return false;
+        }
+
+        // Early return if $elementUid is zero
+        if ((int)$elementUid === 0) {
+            return !($GLOBALS['TCA'][$tableName]['ctrl']['security']['ignoreRootLevelRestriction'] ?? false);
         }
 
         $record = BackendUtility::getRecord($tableName, $elementUid, '*', '', false);

@@ -20,7 +20,6 @@ use TYPO3\CMS\Core\Page\AssetCollector;
 use TYPO3\CMS\Core\Service\MarkerBasedTemplateService;
 use TYPO3\CMS\Core\TypoScript\TypoScriptService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
 
 /**
  * Contains IMAGE class object.
@@ -39,7 +38,7 @@ class ImageContentObject extends AbstractContentObject
             return '';
         }
 
-        $theValue = $this->cImage($conf['file'], $conf);
+        $theValue = $this->cImage($conf['file'] ?? '', $conf);
         if (isset($conf['stdWrap.'])) {
             $theValue = $this->cObj->stdWrap($theValue, $conf['stdWrap.']);
         }
@@ -57,31 +56,31 @@ class ImageContentObject extends AbstractContentObject
     protected function cImage($file, $conf)
     {
         $tsfe = $this->getTypoScriptFrontendController();
-        $info = $this->cObj->getImgResource($file, $conf['file.']);
-        $tsfe->lastImageInfo = $info;
+        $info = $this->cObj->getImgResource($file, $conf['file.'] ?? []);
         if (!is_array($info)) {
             return '';
         }
-        if (is_file(Environment::getPublicPath() . '/' . $info['3'])) {
-            $source = $tsfe->absRefPrefix . str_replace('%2F', '/', rawurlencode($info['3']));
+        // $info['originalFile'] will be set, when the file is processed by FAL.
+        // In that case the URL is final and we must not add a prefix
+        if (!isset($info['originalFile']) && is_file(Environment::getPublicPath() . '/' . ($info['3'] ?? ''))) {
+            $source = $tsfe->absRefPrefix . str_replace('%2F', '/', rawurlencode($info['3'] ?? ''));
         } else {
-            $source = $info[3];
+            $source = $info[3] ?? '';
         }
         // Remove file objects for AssetCollector, as it only allows to store scalar values
+        $infoOriginalFile = $info['originalFile'] ?? null;
         unset($info['originalFile'], $info['processedFile']);
         GeneralUtility::makeInstance(AssetCollector::class)->addMedia(
             $source,
             $info
         );
 
-        $layoutKey = $this->cObj->stdWrap($conf['layoutKey'], $conf['layoutKey.']);
+        $layoutKey = (string)$this->cObj->stdWrapValue('layoutKey', $conf ?? []);
         $imageTagTemplate = $this->getImageTagTemplate($layoutKey, $conf);
         $sourceCollection = $this->getImageSourceCollection($layoutKey, $conf, $file);
 
-        // This array is used to collect the image-refs on the page...
-        $tsfe->imagesOnPage[] = $source;
         $altParam = $this->getAltParam($conf);
-        $params = $this->cObj->stdWrapValue('params', $conf);
+        $params = $this->cObj->stdWrapValue('params', $conf ?? []);
         if ($params !== '' && $params[0] !== ' ') {
             $params = ' ' . $params;
         }
@@ -92,7 +91,7 @@ class ImageContentObject extends AbstractContentObject
             'src' => htmlspecialchars($source),
             'params' => $params,
             'altParams' => $altParam,
-            'border' =>  $this->getBorderAttr(' border="' . (int)$conf['border'] . '"'),
+            'border' =>  $this->getBorderAttr(' border="' . (int)($conf['border'] ?? 0) . '"'),
             'sourceCollection' => $sourceCollection,
             'selfClosingTagSlash' => !empty($tsfe->xhtmlDoctype) ? ' /' : '',
         ];
@@ -100,14 +99,14 @@ class ImageContentObject extends AbstractContentObject
         $markerTemplateEngine = GeneralUtility::makeInstance(MarkerBasedTemplateService::class);
         $theValue = $markerTemplateEngine->substituteMarkerArray($imageTagTemplate, $imageTagValues, '###|###', true, true);
 
-        $linkWrap = isset($conf['linkWrap.']) ? $this->cObj->stdWrap($conf['linkWrap'], $conf['linkWrap.']) : $conf['linkWrap'];
-        if ($linkWrap) {
-            $theValue = $this->linkWrap($theValue, $linkWrap);
-        } elseif ($conf['imageLinkWrap']) {
-            $originalFile = !empty($info['originalFile']) ? $info['originalFile'] : $info['origFile'];
+        $linkWrap = (string)$this->cObj->stdWrapValue('linkWrap', $conf ?? []);
+        if ($linkWrap !== '') {
+            $theValue = $this->linkWrap((string)$theValue, $linkWrap);
+        } elseif ($conf['imageLinkWrap'] ?? false) {
+            $originalFile = !empty($infoOriginalFile) ? $infoOriginalFile : urldecode($info['origFile']);
             $theValue = $this->cObj->imageLinkWrap($theValue, $originalFile, $conf['imageLinkWrap.']);
         }
-        $wrap = isset($conf['wrap.']) ? $this->cObj->stdWrap($conf['wrap'], $conf['wrap.']) : $conf['wrap'];
+        $wrap = $this->cObj->stdWrapValue('wrap', $conf ?? []);
         if ((string)$wrap !== '') {
             $theValue = $this->cObj->wrap($theValue, $conf['wrap']);
         }
@@ -127,8 +126,8 @@ class ImageContentObject extends AbstractContentObject
         $docType = $tsfe->xhtmlDoctype;
         if (
             $docType !== 'xhtml_strict' && $docType !== 'xhtml_11'
-            && $tsfe->config['config']['doctype'] !== 'html5'
-            && !$tsfe->config['config']['disableImgBorderAttr']
+            && ($tsfe->config['config']['doctype'] ?? '') !== 'html5'
+            && !($tsfe->config['config']['disableImgBorderAttr'] ?? false)
         ) {
             return $borderAttr;
         }
@@ -146,10 +145,7 @@ class ImageContentObject extends AbstractContentObject
     protected function getImageTagTemplate($layoutKey, $conf): string
     {
         if ($layoutKey && isset($conf['layout.']) && isset($conf['layout.'][$layoutKey . '.'])) {
-            return $this->cObj->stdWrap(
-                $conf['layout.'][$layoutKey . '.']['element'] ?? '',
-                $conf['layout.'][$layoutKey . '.']['element.'] ?? []
-            );
+            return $this->cObj->stdWrapValue('element', $conf['layout.'][$layoutKey . '.']);
         }
         return '<img src="###SRC###" width="###WIDTH###" height="###HEIGHT###" ###PARAMS### ###ALTPARAMS### ###BORDER######SELFCLOSINGTAGSLASH###>';
     }
@@ -173,7 +169,6 @@ class ImageContentObject extends AbstractContentObject
                 || isset($conf['layout.'][$layoutKey . '.']['source.']) && $conf['layout.'][$layoutKey . '.']['source.']
             )
         ) {
-
             // find active sourceCollection
             $activeSourceCollections = [];
             foreach ($conf['sourceCollection.'] as $sourceCollectionKey => $sourceCollectionConfiguration) {
@@ -191,48 +186,27 @@ class ImageContentObject extends AbstractContentObject
 
             // render sources
             foreach ($activeSourceCollections as $key => $sourceConfiguration) {
-                $sourceLayout = $this->cObj->stdWrap(
-                    $srcLayoutOptionSplitted[$key]['source'] ?? '',
-                    $srcLayoutOptionSplitted[$key]['source.'] ?? []
-                );
+                $sourceLayout = $this->cObj->stdWrapValue('source', $srcLayoutOptionSplitted[$key] ?? []);
 
                 $sourceRenderConfiguration = [
                     'file' => $file,
-                    'file.' => $conf['file.'] ?? null
+                    'file.' => $conf['file.'] ?? null,
                 ];
 
-                if (isset($sourceConfiguration['quality']) || isset($sourceConfiguration['quality.'])) {
-                    $imageQuality = $sourceConfiguration['quality'] ?? '';
-                    if (isset($sourceConfiguration['quality.'])) {
-                        $imageQuality = $this->cObj->stdWrap($sourceConfiguration['quality'], $sourceConfiguration['quality.']);
-                    }
-                    if ($imageQuality) {
-                        $sourceRenderConfiguration['file.']['params'] = '-quality ' . (int)$imageQuality;
-                    }
+                $imageQuality = $this->cObj->stdWrapValue('quality', $sourceConfiguration ?? []);
+                if ($imageQuality) {
+                    $sourceRenderConfiguration['file.']['params'] = '-quality ' . (int)$imageQuality;
                 }
 
-                if (isset($sourceConfiguration['pixelDensity'])) {
-                    $pixelDensity = (int)$this->cObj->stdWrap(
-                        $sourceConfiguration['pixelDensity'] ?? '',
-                        $sourceConfiguration['pixelDensity.'] ?? []
-                    );
-                } else {
-                    $pixelDensity = 1;
-                }
+                $pixelDensity = (int)$this->cObj->stdWrapValue('pixelDensity', $sourceConfiguration, 1);
                 $dimensionKeys = ['width', 'height', 'maxW', 'minW', 'maxH', 'minH', 'maxWidth', 'maxHeight', 'XY'];
                 foreach ($dimensionKeys as $dimensionKey) {
-                    $dimension = $this->cObj->stdWrap(
-                        $sourceConfiguration[$dimensionKey] ?? '',
-                        $sourceConfiguration[$dimensionKey . '.'] ?? []
-                    );
-                    if (!$dimension) {
-                        $dimension = $this->cObj->stdWrap(
-                            $conf['file.'][$dimensionKey] ?? '',
-                            $conf['file.'][$dimensionKey . '.'] ?? []
-                        );
+                    $dimension = (string)$this->cObj->stdWrapValue($dimensionKey, $sourceConfiguration);
+                    if ($dimension === '') {
+                        $dimension = (string)$this->cObj->stdWrapValue($dimensionKey, $conf['file.'] ?? []);
                     }
                     if ($dimension !== '') {
-                        if (strpos($dimension, 'c') !== false && ($dimensionKey === 'width' || $dimensionKey === 'height')) {
+                        if (str_contains($dimension, 'c') && ($dimensionKey === 'width' || $dimensionKey === 'height')) {
                             $dimensionParts = explode('c', $dimension, 2);
                             $dimension = ((int)$dimensionParts[0] * $pixelDensity) . 'c';
                             if ($dimensionParts[1]) {
@@ -256,10 +230,15 @@ class ImageContentObject extends AbstractContentObject
                 if ($sourceInfo) {
                     $sourceConfiguration['width'] = $sourceInfo[0];
                     $sourceConfiguration['height'] = $sourceInfo[1];
+
                     $urlPrefix = '';
-                    if (parse_url($sourceInfo[3], PHP_URL_HOST) === null) {
+
+                    // Prepend 'absRefPrefix' to file path only if file was not processed
+                    // by FAL, e.g. GIFBUILDER
+                    if (!isset($sourceInfo['originalFile']) && is_file(Environment::getPublicPath() . '/' . $sourceInfo['3'])) {
                         $urlPrefix = $tsfe->absRefPrefix;
                     }
+
                     $sourceConfiguration['src'] = htmlspecialchars($urlPrefix . $sourceInfo[3]);
                     $sourceConfiguration['selfClosingTagSlash'] = !empty($tsfe->xhtmlDoctype) ? ' /' : '';
 
@@ -290,11 +269,8 @@ class ImageContentObject extends AbstractContentObject
      *
      * @param string $content Input string
      * @param string $wrap A string where the first two parts separated by "|" (vertical line) will be wrapped around the input string
-     * @return string Wrapped output string
-     * @see wrap()
-     * @see cImage()
      */
-    protected function linkWrap($content, $wrap)
+    protected function linkWrap(string $content, string $wrap): string
     {
         $wrapArr = explode('|', $wrap);
         if (preg_match('/\\{([0-9]*)\\}/', $wrapArr[0], $reg)) {
@@ -317,19 +293,22 @@ class ImageContentObject extends AbstractContentObject
      */
     public function getAltParam($conf, $longDesc = true)
     {
-        $altText = isset($conf['altText.']) ? trim($this->cObj->stdWrap($conf['altText'], $conf['altText.'])) : trim($conf['altText']);
-        $titleText = isset($conf['titleText.']) ? trim($this->cObj->stdWrap($conf['titleText'], $conf['titleText.'])) : trim($conf['titleText']);
-        if (isset($conf['longdescURL.']) && $this->getTypoScriptFrontendController()->config['config']['doctype'] !== 'html5') {
+        $altText = trim((string)$this->cObj->stdWrapValue('altText', $conf ?? []));
+        $titleText = trim((string)$this->cObj->stdWrapValue('titleText', $conf ?? []));
+        $frontendController = $this->hasTypoScriptFrontendController()
+            ? $this->getTypoScriptFrontendController()
+            : null;
+        if (isset($conf['longdescURL.']) && ($frontendController->config['config']['doctype'] ?? '') !== 'html5') {
             $longDescUrl = $this->cObj->typoLink_URL($conf['longdescURL.']);
         } else {
-            $longDescUrl = trim($conf['longdescURL']);
+            $longDescUrl = trim($conf['longdescURL'] ?? '');
         }
         $longDescUrl = strip_tags($longDescUrl);
 
         // "alt":
         $altParam = ' alt="' . htmlspecialchars($altText) . '"';
         // "title":
-        $emptyTitleHandling = isset($conf['emptyTitleHandling.']) ? $this->cObj->stdWrap($conf['emptyTitleHandling'], $conf['emptyTitleHandling.']) : $conf['emptyTitleHandling'];
+        $emptyTitleHandling = $this->cObj->stdWrapValue('emptyTitleHandling', $conf ?? []);
         // Choices: 'keepEmpty' | 'useAlt' | 'removeAttr'
         if ($titleText || $emptyTitleHandling === 'keepEmpty') {
             $altParam .= ' title="' . htmlspecialchars($titleText) . '"';
@@ -341,13 +320,5 @@ class ImageContentObject extends AbstractContentObject
             $altParam .= ' longdesc="' . htmlspecialchars($longDescUrl) . '"';
         }
         return $altParam;
-    }
-
-    /**
-     * @return TypoScriptFrontendController
-     */
-    protected function getTypoScriptFrontendController()
-    {
-        return $GLOBALS['TSFE'];
     }
 }

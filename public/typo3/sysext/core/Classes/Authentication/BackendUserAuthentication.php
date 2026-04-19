@@ -15,8 +15,6 @@
 
 namespace TYPO3\CMS\Core\Authentication;
 
-use Doctrine\DBAL\Driver\Statement;
-use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Configuration\TypoScript\ConditionMatching\ConditionMatcher;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Cache\CacheManager;
@@ -30,25 +28,27 @@ use TYPO3\CMS\Core\Database\Query\Restriction\HiddenRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\RootLevelRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
 use TYPO3\CMS\Core\FormProtection\FormProtectionFactory;
-use TYPO3\CMS\Core\Mail\FluidEmail;
-use TYPO3\CMS\Core\Mail\Mailer;
+use TYPO3\CMS\Core\Http\ImmediateResponseException;
+use TYPO3\CMS\Core\Http\RedirectResponse;
 use TYPO3\CMS\Core\Resource\Exception;
+use TYPO3\CMS\Core\Resource\Exception\FolderDoesNotExistException;
 use TYPO3\CMS\Core\Resource\Filter\FileNameFilter;
 use TYPO3\CMS\Core\Resource\Folder;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
 use TYPO3\CMS\Core\Resource\ResourceStorage;
 use TYPO3\CMS\Core\Resource\StorageRepository;
 use TYPO3\CMS\Core\SysLog\Action as SystemLogGenericAction;
-use TYPO3\CMS\Core\SysLog\Action\Login as SystemLogLoginAction;
 use TYPO3\CMS\Core\SysLog\Error as SystemLogErrorClassification;
+use TYPO3\CMS\Core\SysLog\Type;
 use TYPO3\CMS\Core\SysLog\Type as SystemLogType;
+use TYPO3\CMS\Core\Type\Bitmask\BackendGroupMountOption;
 use TYPO3\CMS\Core\Type\Bitmask\JsConfirmation;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Type\Exception\InvalidEnumerationValueException;
 use TYPO3\CMS\Core\TypoScript\Parser\TypoScriptParser;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\HttpUtility;
+use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\CMS\Install\Service\SessionService;
 
 /**
@@ -80,26 +80,21 @@ class BackendUserAuthentication extends AbstractUserAuthentication
      * @internal
      */
     public $groupData = [
-        'filemounts' => []
+        'allowed_languages' => '',
+        'tables_select' => '',
+        'tables_modify' => '',
+        'pagetypes_select' => '',
+        'non_exclude_fields' => '',
+        'explicit_allowdeny' => '',
+        'custom_options' => '',
+        'file_permissions' => '',
     ];
-
-    /**
-     * This array will hold the groups that the user is a member of
-     * @var array
-     */
-    public $userGroups = [];
 
     /**
      * This array holds the uid's of the groups in the listed order
      * @var array
      */
     public $userGroupsUID = [];
-
-    /**
-     * This is $this->userGroupsUID imploded to a comma list... Will correspond to the 'usergroup_cached_list'
-     * @var string
-     */
-    public $groupList = '';
 
     /**
      * User workspace.
@@ -115,36 +110,6 @@ class BackendUserAuthentication extends AbstractUserAuthentication
      * @var array
      */
     public $workspaceRec = [];
-
-    /**
-     * Used to accumulate data for the user-group.
-     * DON NOT USE THIS EXTERNALLY!
-     * Use $this->groupData instead
-     * @var array
-     * @internal
-     */
-    public $dataLists = [
-        'webmount_list' => '',
-        'filemount_list' => '',
-        'file_permissions' => '',
-        'modList' => '',
-        'tables_select' => '',
-        'tables_modify' => '',
-        'pagetypes_select' => '',
-        'non_exclude_fields' => '',
-        'explicit_allowdeny' => '',
-        'allowed_languages' => '',
-        'workspace_perms' => '',
-        'available_widgets' => '',
-        'custom_options' => ''
-    ];
-
-    /**
-     * List of group_id's in the order they are processed.
-     * @var array
-     * @internal should only be used from within TYPO3 Core
-     */
-    public $includeGroupArray = [];
 
     /**
      * @var array Parsed user TSconfig
@@ -175,7 +140,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
     protected $fileStorages;
 
     /**
-     * @var array
+     * @var array|null
      */
     protected $filePermissions;
 
@@ -216,7 +181,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
         'deleted' => 'deleted',
         'disabled' => 'disable',
         'starttime' => 'starttime',
-        'endtime' => 'endtime'
+        'endtime' => 'endtime',
     ];
 
     /**
@@ -250,18 +215,6 @@ class BackendUserAuthentication extends AbstractUserAuthentication
     public $writeAttemptLog = true;
 
     /**
-     * Session timeout (on the server), defaults to 8 hours for backend user
-     *
-     * If >0: session-timeout in seconds.
-     * If <=0: Instant logout after login.
-     * The value must be at least 180 to avoid side effects.
-     *
-     * @var int
-     * @internal should only be used from within TYPO3 Core
-     */
-    public $sessionTimeout = 28800;
-
-    /**
      * @var int
      * @internal should only be used from within TYPO3 Core
      */
@@ -269,7 +222,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
 
     /**
      * User Config
-     * @var array
+     * @var array|string
      */
     public $uc;
 
@@ -288,14 +241,11 @@ class BackendUserAuthentication extends AbstractUserAuthentication
         // serialized content that is used to store interface pane and menu positions. Set by the logout.php-script
         'moduleData' => [],
         // user-data for the modules
-        'thumbnailsByDefault' => 1,
         'emailMeAtLogin' => 0,
         'titleLen' => 50,
         'edit_RTE' => '1',
         'edit_docModuleUpload' => '1',
-        'resizeTextareas' => 1,
         'resizeTextareas_MaxHeight' => 500,
-        'resizeTextareas_Flexible' => 0
     ];
 
     /**
@@ -310,8 +260,6 @@ class BackendUserAuthentication extends AbstractUserAuthentication
     public function __construct()
     {
         $this->name = self::getCookieName();
-        $this->warningEmail = $GLOBALS['TYPO3_CONF_VARS']['BE']['warning_email_addr'];
-        $this->sessionTimeout = (int)$GLOBALS['TYPO3_CONF_VARS']['BE']['sessionTimeout'];
         parent::__construct();
     }
 
@@ -323,23 +271,23 @@ class BackendUserAuthentication extends AbstractUserAuthentication
      */
     public function isAdmin()
     {
-        return is_array($this->user) && ($this->user['admin'] & 1) == 1;
+        return is_array($this->user) && (($this->user['admin'] ?? 0) & 1) == 1;
     }
 
     /**
      * Returns TRUE if the current user is a member of group $groupId
-     * $groupId must be set. $this->groupList must contain groups
+     * $groupId must be set. $this->userGroupsUID must contain groups
      * Will return TRUE also if the user is a member of a group through subgroups.
      *
-     * @param int $groupId Group ID to look for in $this->groupList
+     * @param int $groupId Group ID to look for in $this->userGroupsUID
      * @return bool
      * @internal should only be used from within TYPO3 Core, use Context API for quicker access
      */
     public function isMemberOfGroup($groupId)
     {
         $groupId = (int)$groupId;
-        if ($this->groupList && $groupId) {
-            return GeneralUtility::inList($this->groupList, (string)$groupId);
+        if (!empty($this->userGroupsUID) && $groupId) {
+            return in_array($groupId, $this->userGroupsUID, true);
         }
         return false;
     }
@@ -371,19 +319,23 @@ class BackendUserAuthentication extends AbstractUserAuthentication
      * The point is that this will add the security that a user can NEVER touch parts outside his mounted
      * pages in the page tree. This is otherwise possible if the raw page permissions allows for it.
      * So this security check just makes it easier to make safe user configurations.
-     * If the user is admin OR if this feature is disabled
-     * (fx. by setting TYPO3_CONF_VARS['BE']['lockBeUserToDBmounts']=0) then it returns "1" right away
+     * If the user is admin then it returns "1" right away
      * Otherwise the function will return the uid of the webmount which was first found in the rootline of the input page $id
      *
      * @param int|array $idOrRow Page ID or full page record to check
      * @param string $readPerms Content of "->getPagePermsClause(1)" (read-permissions). If not set, they will be internally calculated (but if you have the correct value right away you can save that database lookup!)
-     * @param bool|int $exitOnError If set, then the function will exit with an error message.
+     * @param bool|int|null $exitOnError If set, then the function will exit with an error message. @deprecated will be removed in TYPO3 v12.0.
      * @throws \RuntimeException
      * @return int|null The page UID of a page in the rootline that matched a mount point
      */
-    public function isInWebMount($idOrRow, $readPerms = '', $exitOnError = 0)
+    public function isInWebMount($idOrRow, $readPerms = '', $exitOnError = null)
     {
-        if (!$GLOBALS['TYPO3_CONF_VARS']['BE']['lockBeUserToDBmounts'] || $this->isAdmin()) {
+        if ($exitOnError !== null) {
+            trigger_error('Calling BackendUserAuthentication->isInWebMount() with the third argument $exitOnError will have no effect anymore in TYPO3 v12.0.', E_USER_DEPRECATED);
+        } else {
+            $exitOnError = 0;
+        }
+        if ($this->isAdmin()) {
             return 1;
         }
         $checkRec = [];
@@ -411,12 +363,14 @@ class BackendUserAuthentication extends AbstractUserAuthentication
                 . $GLOBALS['TCA']['pages']['ctrl']['languageField']
             );
         }
-        if ($checkRec['t3ver_oid'] > 0) {
+        if ((int)($checkRec['t3ver_oid'] ?? 0) > 0) {
             $id = (int)$checkRec['t3ver_oid'];
         }
         // if current rec is a translation then get uid from l10n_parent instead
         // because web mounts point to pages in default language and rootline returns uids of default languages
-        if ((int)$checkRec[$GLOBALS['TCA']['pages']['ctrl']['languageField']] !== 0 && (int)$checkRec[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']] !== 0) {
+        if ((int)($checkRec[$GLOBALS['TCA']['pages']['ctrl']['languageField'] ?? null] ?? 0) !== 0
+            && (int)($checkRec[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'] ?? null] ?? 0) !== 0
+        ) {
             $id = (int)$checkRec[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']];
         }
         if (!$readPerms) {
@@ -431,6 +385,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
                 }
             }
         }
+        // @deprecated will be removed in TYPO3 v12.0.
         if ($exitOnError) {
             throw new \RuntimeException('Access Error: This page is not within your DB-mounts', 1294586445);
         }
@@ -446,36 +401,37 @@ class BackendUserAuthentication extends AbstractUserAuthentication
      */
     public function modAccess($conf)
     {
-        if (!BackendUtility::isModuleSetInTBE_MODULES($conf['name'])) {
-            throw new \RuntimeException('Fatal Error: This module "' . $conf['name'] . '" is not enabled in TBE_MODULES', 1294586446);
+        $moduleName = $conf['name'] ?? '';
+        if (!BackendUtility::isModuleSetInTBE_MODULES($moduleName)) {
+            throw new \RuntimeException('Fatal Error: This module "' . $moduleName . '" is not enabled in TBE_MODULES', 1294586446);
         }
         // Workspaces check:
         if (
             !empty($conf['workspaces'])
             && ExtensionManagementUtility::isLoaded('workspaces')
             && ($this->workspace !== 0 || !GeneralUtility::inList($conf['workspaces'], 'online'))
-            && ($this->workspace !== -1 || !GeneralUtility::inList($conf['workspaces'], 'offline'))
             && ($this->workspace <= 0 || !GeneralUtility::inList($conf['workspaces'], 'custom'))
         ) {
-            throw new \RuntimeException('Workspace Error: This module "' . $conf['name'] . '" is not available under the current workspace', 1294586447);
+            throw new \RuntimeException('Workspace Error: This module "' . $moduleName . '" is not available under the current workspace', 1294586447);
         }
-        // Returns false if conf[access] is set to system maintainers and the user is system maintainer
-        if (strpos($conf['access'], self::ROLE_SYSTEMMAINTAINER) !== false && !$this->isSystemMaintainer()) {
-            throw new \RuntimeException('This module "' . $conf['name'] . '" is only available as system maintainer', 1504804727);
+        // Throws exception if conf[access] is set to system maintainer and the user is no system maintainer
+        if (str_contains($conf['access'] ?? '', self::ROLE_SYSTEMMAINTAINER) && !$this->isSystemMaintainer()) {
+            throw new \RuntimeException('This module "' . $moduleName . '" is only available as system maintainer', 1504804727);
         }
         // Returns TRUE if conf[access] is not set at all or if the user is admin
-        if (!$conf['access'] || $this->isAdmin()) {
+        if (!($conf['access'] ?? false) || $this->isAdmin()) {
             return true;
         }
         // If $conf['access'] is set but not with 'admin' then we return TRUE, if the module is found in the modList
         $acs = false;
-        if (strpos($conf['access'], 'admin') === false && $conf['name']) {
-            $acs = $this->check('modules', $conf['name']);
+        if ($moduleName && !str_contains($conf['access'] ?? '', 'admin')) {
+            $acs = $this->check('modules', $moduleName);
         }
         if (!$acs) {
             throw new \RuntimeException('Access Error: You don\'t have access to this module.', 1294586448);
         }
-        return $acs;
+        // User has access (Otherwise an exception would haven been thrown)
+        return true;
     }
 
     /**
@@ -491,7 +447,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
             return false;
         }
 
-        if ((int)$GLOBALS['BE_USER']->user['ses_backuserid'] !== 0) {
+        if ($GLOBALS['BE_USER']->getOriginalUserIdWhenInSwitchUserMode()) {
             return false;
         }
         if (Environment::getContext()->isDevelopment()) {
@@ -558,12 +514,12 @@ class BackendUserAuthentication extends AbstractUserAuthentication
             );
 
             // Group (if any is set)
-            if ($this->groupList) {
+            if (!empty($this->userGroupsUID)) {
                 $constraint->add(
                     $expressionBuilder->andX(
                         $expressionBuilder->in(
                             'pages.perms_groupid',
-                            GeneralUtility::intExplode(',', $this->groupList)
+                            $this->userGroupsUID
                         ),
                         $expressionBuilder->comparison(
                             $expressionBuilder->bitAnd('pages.perms_group', $perms),
@@ -610,7 +566,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
         $out = Permission::NOTHING;
         if (
             isset($row['perms_userid']) && isset($row['perms_user']) && isset($row['perms_groupid'])
-            && isset($row['perms_group']) && isset($row['perms_everybody']) && isset($this->groupList)
+            && isset($row['perms_group']) && isset($row['perms_everybody']) && !empty($this->userGroupsUID)
         ) {
             if ($this->user['uid'] == $row['perms_userid']) {
                 $out |= $row['perms_user'];
@@ -626,7 +582,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_userauthgroup.php']['calcPerms'] ?? [] as $_funcRef) {
             $_params = [
                 'row' => $row,
-                'outputPermissions' => $out
+                'outputPermissions' => $out,
             ];
             $out = GeneralUtility::callUserFunction($_funcRef, $_params, $this);
         }
@@ -648,9 +604,8 @@ class BackendUserAuthentication extends AbstractUserAuthentication
      * Returns TRUE if the $value is found in the list in a $this->groupData[] index pointed to by $type (array key).
      * Can thus be users to check for modules, exclude-fields, select/modify permissions for tables etc.
      * If user is admin TRUE is also returned
-     * Please see the document Inside TYPO3 for examples.
      *
-     * @param string $type The type value; "webmounts", "filemounts", "pagetypes_select", "tables_select", "tables_modify", "non_exclude_fields", "modules", "available_widgets"
+     * @param string $type The type value; "webmounts", "filemounts", "pagetypes_select", "tables_select", "tables_modify", "non_exclude_fields", "modules", "available_widgets", "mfa_providers"
      * @param string $value String to search for in the groupData-list
      * @return bool TRUE if permission is granted (that is, the value was found in the groupData list - or the BE_USER is "admin")
      */
@@ -778,11 +733,11 @@ class BackendUserAuthentication extends AbstractUserAuthentication
                 ->where(
                     $queryBuilder->expr()->eq(
                         $pointerField,
-                        $queryBuilder->createNamedParameter($pointerValue, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($pointerValue, Connection::PARAM_INT)
                     )
                 )
-                ->execute()
-                ->fetchAll();
+                ->executeQuery()
+                ->fetchAllAssociative();
 
             foreach ($recordLocalizations as $recordLocalization) {
                 if (!$this->checkLanguageAccess($recordLocalization[$GLOBALS['TCA'][$table]['ctrl']['languageField']])) {
@@ -809,7 +764,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
      * @return bool TRUE if OK, otherwise FALSE
      * @internal should only be used from within TYPO3 Core
      */
-    public function recordEditAccessInternals($table, $idOrRow, $newRecord = false, $deletedRecord = false, $checkFullLanguageAccess = false)
+    public function recordEditAccessInternals($table, $idOrRow, $newRecord = false, $deletedRecord = false, $checkFullLanguageAccess = false): bool
     {
         if (!isset($GLOBALS['TCA'][$table])) {
             return false;
@@ -834,7 +789,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
         if ($table === 'pages' && $checkFullLanguageAccess && !$this->checkFullLanguagesAccess($table, $idOrRow)) {
             return false;
         }
-        if ($GLOBALS['TCA'][$table]['ctrl']['languageField']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? false) {
             // Language field must be found in input row - otherwise it does not make sense.
             if (isset($idOrRow[$GLOBALS['TCA'][$table]['ctrl']['languageField']])) {
                 if (!$this->checkLanguageAccess($idOrRow[$GLOBALS['TCA'][$table]['ctrl']['languageField']])) {
@@ -857,23 +812,20 @@ class BackendUserAuthentication extends AbstractUserAuthentication
         // Checking authMode fields:
         if (is_array($GLOBALS['TCA'][$table]['columns'])) {
             foreach ($GLOBALS['TCA'][$table]['columns'] as $fieldName => $fieldValue) {
-                if (isset($idOrRow[$fieldName])) {
-                    if (
-                        $fieldValue['config']['type'] === 'select' && $fieldValue['config']['authMode']
-                        && $fieldValue['config']['authMode_enforce'] === 'strict'
-                    ) {
-                        if (!$this->checkAuthMode($table, $fieldName, $idOrRow[$fieldName], $fieldValue['config']['authMode'])) {
-                            $this->errorMsg = 'ERROR: authMode "' . $fieldValue['config']['authMode']
-                                . '" failed for field "' . $fieldName . '" with value "'
-                                . $idOrRow[$fieldName] . '" evaluated';
-                            return false;
-                        }
-                    }
+                if (isset($idOrRow[$fieldName])
+                    && ($fieldValue['config']['type'] ?? '') === 'select'
+                    && ($fieldValue['config']['authMode'] ?? false)
+                    && ($fieldValue['config']['authMode_enforce'] ?? '') === 'strict'
+                    && !$this->checkAuthMode($table, $fieldName, $idOrRow[$fieldName], $fieldValue['config']['authMode'])) {
+                    $this->errorMsg = 'ERROR: authMode "' . $fieldValue['config']['authMode']
+                            . '" failed for field "' . $fieldName . '" with value "'
+                            . $idOrRow[$fieldName] . '" evaluated';
+                    return false;
                 }
             }
         }
         // Checking "editlock" feature (doesn't apply to new records)
-        if (!$newRecord && $GLOBALS['TCA'][$table]['ctrl']['editlock']) {
+        if (!$newRecord && ($GLOBALS['TCA'][$table]['ctrl']['editlock'] ?? false)) {
             if (isset($idOrRow[$GLOBALS['TCA'][$table]['ctrl']['editlock']])) {
                 if ($idOrRow[$GLOBALS['TCA'][$table]['ctrl']['editlock']]) {
                     $this->errorMsg = 'ERROR: Record was locked for editing. Only admin users can change this state.';
@@ -892,7 +844,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
             $params = [
                 'table' => $table,
                 'idOrRow' => $idOrRow,
-                'newRecord' => $newRecord
+                'newRecord' => $newRecord,
             ];
             if (!GeneralUtility::callUserFunction($funcRef, $params, $this)) {
                 return false;
@@ -914,112 +866,6 @@ class BackendUserAuthentication extends AbstractUserAuthentication
     }
 
     /**
-     * Checking if editing of an existing record is allowed in current workspace if that is offline.
-     * Rules for editing in offline mode:
-     * - record supports versioning and is an offline version from workspace and has the current stage
-     * - or record (any) is in a branch where there is a page which is a version from the workspace
-     *   and where the stage is not preventing records
-     *
-     * @param string $table Table of record
-     * @param array|int $recData Integer (record uid) or array where fields are at least: pid, t3ver_wsid, t3ver_oid, t3ver_stage (if versioningWS is set)
-     * @return string String error code, telling the failure state. FALSE=All ok
-     * @internal should only be used from within TYPO3 Core
-     */
-    public function workspaceCannotEditRecord($table, $recData)
-    {
-        // Only test if the user is in a workspace
-        if ($this->workspace === 0) {
-            return false;
-        }
-        $tableSupportsVersioning = BackendUtility::isTableWorkspaceEnabled($table);
-        if (!is_array($recData)) {
-            $recData = BackendUtility::getRecord(
-                $table,
-                $recData,
-                'pid' . ($tableSupportsVersioning ? ',t3ver_oid,t3ver_wsid,t3ver_stage' : '')
-            );
-        }
-        if (is_array($recData)) {
-            // We are testing a "version" (identified by having a t3ver_oid): it can be edited provided
-            // that workspace matches and versioning is enabled for the table.
-            if ($tableSupportsVersioning && (int)($recData['t3ver_oid'] ?? 0) > 0) {
-                if ((int)$recData['t3ver_wsid'] !== $this->workspace) {
-                    // So does workspace match?
-                    return 'Workspace ID of record didn\'t match current workspace';
-                }
-                // So is the user allowed to "use" the edit stage within the workspace?
-                return $this->workspaceCheckStageForCurrent(0)
-                        ? false
-                        : 'User\'s access level did not allow for editing';
-            }
-            // Check if we are testing a "live" record
-            if ($this->workspaceAllowsLiveEditingInTable($table)) {
-                // Live records are OK in the current workspace
-                return false;
-            }
-            // If not offline, output error
-            return 'Online record was not in a workspace!';
-        }
-        return 'No record';
-    }
-
-    /**
-     * Evaluates if a user is allowed to edit the offline version
-     *
-     * @param string $table Table of record
-     * @param array|int $recData Integer (record uid) or array where fields are at least: pid, t3ver_wsid, t3ver_stage (if versioningWS is set)
-     * @return string String error code, telling the failure state. FALSE=All ok
-     * @see workspaceCannotEditRecord()
-     * @internal this method will be moved to EXT:workspaces
-     */
-    public function workspaceCannotEditOfflineVersion($table, $recData)
-    {
-        if (!BackendUtility::isTableWorkspaceEnabled($table)) {
-            return 'Table does not support versioning.';
-        }
-        if (!is_array($recData)) {
-            $recData = BackendUtility::getRecord($table, $recData, 'uid,pid,t3ver_oid,t3ver_wsid,t3ver_stage');
-        }
-        if (is_array($recData)) {
-            if ((int)$recData['t3ver_oid'] > 0) {
-                return $this->workspaceCannotEditRecord($table, $recData);
-            }
-            return 'Not an offline version';
-        }
-        return 'No record';
-    }
-
-    /**
-     * Check if "live" records from $table may be created or edited in this PID.
-     * If the answer is FALSE it means the only valid way to create or edit records in the PID is by versioning
-     * If the answer is 1 or 2 it means it is OK to create a record, if -1 it means that it is OK in terms
-     * of versioning because the element was within a versionized branch
-     * but NOT ok in terms of the state the root point had!
-     *
-     * Note: this method is not in use anymore and will likely be deprecated in future TYPO3 versions.
-     *
-     * @param int $pid PID value to check for. OBSOLETE!
-     * @param string $table Table name
-     * @return mixed Returns FALSE if a live record cannot be created and must be versionized in order to do so. 2 means a) Workspace is "Live" or workspace allows "live edit" of records from non-versionized tables (and the $table is not versionizable). 1 and -1 means the pid is inside a versionized branch where -1 means that the branch-point did NOT allow a new record according to its state.
-     * @internal should only be used from within TYPO3 Core
-     */
-    public function workspaceAllowLiveRecordsInPID($pid, $table)
-    {
-        // Always for Live workspace AND if live-edit is enabled
-        // and tables are completely without versioning it is ok as well.
-        if (
-            $this->workspace === 0
-            || $this->workspaceRec['live_edit'] && !BackendUtility::isTableWorkspaceEnabled($table)
-            || $GLOBALS['TCA'][$table]['ctrl']['versioningWS_alwaysAllowLiveEdit']
-        ) {
-            // OK to create for this table.
-            return 2;
-        }
-        // If the answer is FALSE it means the only valid way to create or edit records in the PID is by versioning
-        return false;
-    }
-
-    /**
      * Checks if a record is allowed to be edited in the current workspace.
      * This is not bound to an actual record, but to the mere fact if the user is in a workspace
      * and depending on the table settings.
@@ -1035,36 +881,18 @@ class BackendUserAuthentication extends AbstractUserAuthentication
             return true;
         }
         // Workspace setting allows to "live edit" records of tables without versioning
-        if ($this->workspaceRec['live_edit'] && !BackendUtility::isTableWorkspaceEnabled($table)) {
+        if (($this->workspaceRec['live_edit'] ?? false)
+            && !BackendUtility::isTableWorkspaceEnabled($table)
+        ) {
             return true;
         }
         // Always for Live workspace AND if live-edit is enabled
         // and tables are completely without versioning it is ok as well.
-        if ($GLOBALS['TCA'][$table]['ctrl']['versioningWS_alwaysAllowLiveEdit']) {
+        if ($GLOBALS['TCA'][$table]['ctrl']['versioningWS_alwaysAllowLiveEdit'] ?? false) {
             return true;
         }
         // If the answer is FALSE it means the only valid way to create or edit records by creating records in the workspace
         return false;
-    }
-
-    /**
-     * Evaluates if a record from $table can be created in $pid
-     *
-     * Note: this method is not in use anymore and will likely be deprecated in future TYPO3 versions.
-     *
-     * @param int $pid Page id. This value must be the _ORIG_uid if available: So when you have pages versionized as "page" or "element" you must supply the id of the page version in the workspace!
-     * @param string $table Table name
-     * @return bool TRUE if OK.
-     * @internal should only be used from within TYPO3 Core
-     */
-    public function workspaceCreateNewRecord($pid, $table)
-    {
-        // If LIVE records cannot be created due to workspace restrictions, prepare creation of placeholder-record
-        if (!$this->workspaceAllowsLiveEditingInTable($table) && !BackendUtility::isTableWorkspaceEnabled($table)) {
-            // So, if no live records were allowed, we have to create a new version of this record
-            return false;
-        }
-        return true;
     }
 
     /**
@@ -1080,38 +908,6 @@ class BackendUserAuthentication extends AbstractUserAuthentication
     {
         // If LIVE records cannot be created due to workspace restrictions, prepare creation of placeholder-record
         if (!$this->workspaceAllowsLiveEditingInTable($table) && !BackendUtility::isTableWorkspaceEnabled($table)) {
-            return false;
-        }
-        return true;
-    }
-
-    /**
-     * Evaluates if auto creation of a version of a record is allowed.
-     * Auto-creation of version: In offline workspace, test if versioning is
-     * enabled and look for workspace version of input record.
-     * If there is no versionized record found we will create one and save to that.
-     *
-     * @param string $table Table of the record
-     * @param int $id UID of record
-     * @param int $recpid PID of record
-     * @return bool TRUE if ok.
-     * @internal should only be used from within TYPO3 Core
-     */
-    public function workspaceAllowAutoCreation($table, $id, $recpid)
-    {
-        // No version can be created in live workspace
-        if ($this->workspace === 0) {
-            return false;
-        }
-        // No versioning support for this table, so no version can be created
-        if (!BackendUtility::isTableWorkspaceEnabled($table)) {
-            return false;
-        }
-        if ($recpid < 0) {
-            return false;
-        }
-        // There must be no existing version of this record in workspace
-        if (BackendUtility::getWorkspaceVersionOfRecord($this->workspace, $table, $id, 'uid')) {
             return false;
         }
         return true;
@@ -1153,7 +949,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
             // Check if the user is responsible for the current stage
             if (
                 $accessType === 'member'
-                && GeneralUtility::inList($workspaceStageRec['responsible_persons'], 'be_users_' . $this->user['uid'])
+                && GeneralUtility::inList($workspaceStageRec['responsible_persons'] ?? '', 'be_users_' . $this->user['uid'])
             ) {
                 return true;
             }
@@ -1161,7 +957,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
             foreach ($this->userGroupsUID as $groupUid) {
                 if (
                     $accessType === 'member'
-                    && GeneralUtility::inList($workspaceStageRec['responsible_persons'], 'be_groups_' . $groupUid)
+                    && GeneralUtility::inList($workspaceStageRec['responsible_persons'] ?? '', 'be_groups_' . $groupUid)
                 ) {
                     return true;
                 }
@@ -1214,25 +1010,6 @@ class BackendUserAuthentication extends AbstractUserAuthentication
     }
 
     /**
-     * Workspace swap-mode access?
-     *
-     * @return bool Returns TRUE if records can be swapped in the current workspace, otherwise FALSE
-     * @internal this method will be moved to EXT:workspaces
-     */
-    public function workspaceSwapAccess()
-    {
-        // Always possible in live workspace
-        if ($this->workspace === 0) {
-            return true;
-        }
-        // In custom workspaces, only possible if swap_modes flag is not "2" (explicitly disabling swapping)
-        if ((int)$this->workspaceRec['swap_modes'] !== 2) {
-            return true;
-        }
-        return false;
-    }
-
-    /**
      * Returns full parsed user TSconfig array, merged with TSconfig from groups.
      *
      * Example:
@@ -1261,7 +1038,10 @@ class BackendUserAuthentication extends AbstractUserAuthentication
      */
     public function returnWebmounts()
     {
-        return (string)$this->groupData['webmounts'] != '' ? explode(',', $this->groupData['webmounts']) : [];
+        $webMounts = $this->groupData['webmounts'] ?? null;
+        return is_string($webMounts) && $webMounts !== ''
+            ? explode(',', $webMounts)
+            : [];
     }
 
     /**
@@ -1344,93 +1124,152 @@ class BackendUserAuthentication extends AbstractUserAuthentication
         if ($this->user['uid']) {
             // Get lists for the be_user record and set them as default/primary values.
             // Enabled Backend Modules
-            $this->dataLists['modList'] = $this->user['userMods'];
+            $this->groupData['modules'] = $this->user['userMods'] ?? '';
             // Add available widgets
-            $this->dataLists['available_widgets'] = $this->user['available_widgets'] ?? '';
+            $this->groupData['available_widgets'] = $this->user['available_widgets'] ?? '';
+            // Add allowed mfa providers
+            $this->groupData['mfa_providers'] = $this->user['mfa_providers'] ?? '';
             // Add Allowed Languages
-            $this->dataLists['allowed_languages'] = $this->user['allowed_languages'];
+            $this->groupData['allowed_languages'] = $this->user['allowed_languages'] ?? '';
             // Set user value for workspace permissions.
-            $this->dataLists['workspace_perms'] = $this->user['workspace_perms'];
+            $this->groupData['workspace_perms'] = $this->user['workspace_perms'] ?? 0;
             // Database mountpoints
-            $this->dataLists['webmount_list'] = $this->user['db_mountpoints'];
+            $this->groupData['webmounts'] = $this->user['db_mountpoints'] ?? '';
             // File mountpoints
-            $this->dataLists['filemount_list'] = $this->user['file_mountpoints'];
+            $this->groupData['filemounts'] = $this->user['file_mountpoints'] ?? '';
             // Fileoperation permissions
-            $this->dataLists['file_permissions'] = $this->user['file_permissions'];
+            $this->groupData['file_permissions'] = $this->user['file_permissions'] ?? '';
 
-            // BE_GROUPS:
-            // Get the groups...
-            if (!empty($this->user[$this->usergroup_column])) {
-                // Fetch groups will add a lot of information to the internal arrays: modules, accesslists, TSconfig etc.
-                // Refer to fetchGroups() function.
-                $this->fetchGroups($this->user[$this->usergroup_column]);
+            // Get the groups and accumulate their permission settings
+            $mountOptions = new BackendGroupMountOption((int)($this->user['options'] ?? 0));
+            $groupResolver = GeneralUtility::makeInstance(GroupResolver::class);
+            $resolvedGroups = $groupResolver->resolveGroupsForUser($this->user, $this->usergroup_table);
+            foreach ($resolvedGroups as $groupInfo) {
+                $groupInfo += [
+                    'uid' => 0,
+                    'db_mountpoints' => '',
+                    'file_mountpoints' => '',
+                    'groupMods' => '',
+                    'availableWidgets' => '',
+                    'mfa_providers' => '',
+                    'tables_select' => '',
+                    'tables_modify' => '',
+                    'pagetypes_select' => '',
+                    'non_exclude_fields' => '',
+                    'explicit_allowdeny' => '',
+                    'allowed_languages' => '',
+                    'custom_options' => '',
+                    'file_permissions' => '',
+                    'workspace_perms' => 0, // Bitflag.
+                ];
+                // Add the group uid to internal arrays.
+                $this->userGroupsUID[] = (int)$groupInfo['uid'];
+                $this->userGroups[(int)$groupInfo['uid']] = $groupInfo;
+                // Mount group database-mounts
+                if ($mountOptions->shouldUserIncludePageMountsFromAssociatedGroups()) {
+                    $this->groupData['webmounts'] .= ',' . $groupInfo['db_mountpoints'];
+                }
+                // Mount group file-mounts
+                if ($mountOptions->shouldUserIncludeFileMountsFromAssociatedGroups()) {
+                    $this->groupData['filemounts'] .= ',' . $groupInfo['file_mountpoints'];
+                }
+                // Gather permission detail fields
+                $this->groupData['modules'] .= ',' . $groupInfo['groupMods'];
+                $this->groupData['available_widgets'] .= ',' . $groupInfo['availableWidgets'];
+                $this->groupData['mfa_providers'] .= ',' . $groupInfo['mfa_providers'];
+                $this->groupData['tables_select'] .= ',' . $groupInfo['tables_select'];
+                $this->groupData['tables_modify'] .= ',' . $groupInfo['tables_modify'];
+                $this->groupData['pagetypes_select'] .= ',' . $groupInfo['pagetypes_select'];
+                $this->groupData['non_exclude_fields'] .= ',' . $groupInfo['non_exclude_fields'];
+                $this->groupData['explicit_allowdeny'] .= ',' . $groupInfo['explicit_allowdeny'];
+                $this->groupData['allowed_languages'] .= ',' . $groupInfo['allowed_languages'];
+                $this->groupData['custom_options'] .= ',' . $groupInfo['custom_options'];
+                $this->groupData['file_permissions'] .= ',' . $groupInfo['file_permissions'];
+                // Setting workspace permissions:
+                $this->groupData['workspace_perms'] |= $groupInfo['workspace_perms'];
+                if (!$this->firstMainGroup) {
+                    $this->firstMainGroup = (int)$groupInfo['uid'];
+                }
             }
+
             // Populating the $this->userGroupsUID -array with the groups in the order in which they were LAST included.!!
-            $this->userGroupsUID = array_reverse(array_unique(array_reverse($this->includeGroupArray)));
             // Finally this is the list of group_uid's in the order they are parsed (including subgroups!)
             // and without duplicates (duplicates are presented with their last entrance in the list,
             // which thus reflects the order of the TypoScript in TSconfig)
-            $this->groupList = implode(',', $this->userGroupsUID);
-            $this->setCachedList($this->groupList);
+            $this->userGroupsUID = array_reverse(array_unique(array_reverse($this->userGroupsUID)));
 
             $this->prepareUserTsConfig();
 
             // Processing webmounts
             // Admin's always have the root mounted
             if ($this->isAdmin() && !($this->getTSConfig()['options.']['dontMountAdminMounts'] ?? false)) {
-                $this->dataLists['webmount_list'] = '0,' . $this->dataLists['webmount_list'];
+                $this->groupData['webmounts'] = '0,' . $this->groupData['webmounts'];
             }
             // The lists are cleaned for duplicates
-            $this->groupData['webmounts'] = GeneralUtility::uniqueList($this->dataLists['webmount_list']);
-            $this->groupData['pagetypes_select'] = GeneralUtility::uniqueList($this->dataLists['pagetypes_select']);
-            $this->groupData['tables_select'] = GeneralUtility::uniqueList($this->dataLists['tables_modify'] . ',' . $this->dataLists['tables_select']);
-            $this->groupData['tables_modify'] = GeneralUtility::uniqueList($this->dataLists['tables_modify']);
-            $this->groupData['non_exclude_fields'] = GeneralUtility::uniqueList($this->dataLists['non_exclude_fields']);
-            $this->groupData['explicit_allowdeny'] = GeneralUtility::uniqueList($this->dataLists['explicit_allowdeny']);
-            $this->groupData['allowed_languages'] = GeneralUtility::uniqueList($this->dataLists['allowed_languages']);
-            $this->groupData['custom_options'] = GeneralUtility::uniqueList($this->dataLists['custom_options']);
-            $this->groupData['modules'] = GeneralUtility::uniqueList($this->dataLists['modList']);
-            $this->groupData['available_widgets'] = GeneralUtility::uniqueList($this->dataLists['available_widgets']);
-            $this->groupData['file_permissions'] = GeneralUtility::uniqueList($this->dataLists['file_permissions']);
-            $this->groupData['workspace_perms'] = $this->dataLists['workspace_perms'];
+            $this->groupData['webmounts'] = StringUtility::uniqueList($this->groupData['webmounts'] ?? '');
+            $this->groupData['pagetypes_select'] = StringUtility::uniqueList($this->groupData['pagetypes_select'] ?? '');
+            $this->groupData['tables_select'] = StringUtility::uniqueList(($this->groupData['tables_modify'] ?? '') . ',' . ($this->groupData['tables_select'] ?? ''));
+            $this->groupData['tables_modify'] = StringUtility::uniqueList($this->groupData['tables_modify'] ?? '');
+            $this->groupData['non_exclude_fields'] = StringUtility::uniqueList($this->groupData['non_exclude_fields'] ?? '');
+            $this->groupData['explicit_allowdeny'] = StringUtility::uniqueList($this->groupData['explicit_allowdeny'] ?? '');
+            $this->groupData['allowed_languages'] = StringUtility::uniqueList($this->groupData['allowed_languages'] ?? '');
+            $this->groupData['custom_options'] = StringUtility::uniqueList($this->groupData['custom_options'] ?? '');
+            $this->groupData['modules'] = StringUtility::uniqueList($this->groupData['modules'] ?? '');
+            $this->groupData['available_widgets'] = StringUtility::uniqueList($this->groupData['available_widgets'] ?? '');
+            $this->groupData['mfa_providers'] = StringUtility::uniqueList($this->groupData['mfa_providers'] ?? '');
+            $this->groupData['file_permissions'] = StringUtility::uniqueList($this->groupData['file_permissions'] ?? '');
 
+            // Check if the user access to all web mounts set
             if (!empty(trim($this->groupData['webmounts']))) {
-                // Checking read access to web mounts if there are mounts points (not empty string, false or 0)
-                $webmounts = explode(',', $this->groupData['webmounts']);
-                // Selecting all web mounts with permission clause for reading
-                $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('pages');
-                $queryBuilder->getRestrictions()
-                    ->removeAll()
-                    ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-
-                $MProws = $queryBuilder->select('uid')
-                    ->from('pages')
-                    // @todo DOCTRINE: check how to make getPagePermsClause() portable
-                    ->where(
-                        $this->getPagePermsClause(Permission::PAGE_SHOW),
-                        $queryBuilder->expr()->in(
-                            'uid',
-                            $queryBuilder->createNamedParameter(
-                                GeneralUtility::intExplode(',', $this->groupData['webmounts']),
-                                Connection::PARAM_INT_ARRAY
-                            )
-                        )
-                    )
-                    ->execute()
-                    ->fetchAll();
-                $MProws = array_column(($MProws ?: []), 'uid', 'uid');
-                foreach ($webmounts as $idx => $mountPointUid) {
-                    // If the mount ID is NOT found among selected pages, unset it:
-                    if ($mountPointUid > 0 && !isset($MProws[$mountPointUid])) {
-                        unset($webmounts[$idx]);
-                    }
-                }
-                // Implode mounts in the end.
-                $this->groupData['webmounts'] = implode(',', $webmounts);
+                $validWebMounts = $this->filterValidWebMounts($this->groupData['webmounts']);
+                $this->groupData['webmounts'] = implode(',', $validWebMounts);
             }
             // Setting up workspace situation (after webmounts are processed!):
             $this->workspaceInit();
         }
+    }
+
+    /**
+     * Checking read access to web mounts, but keeps "0" or empty strings.
+     * In any case, checks if the list of pages is visible for the backend user but also
+     * if the page is not deleted.
+     *
+     * @param string $listOfWebMounts a comma-separated list of webmounts, could also be empty, or contain "0"
+     * @return array a list of all valid web mounts the user has access to
+     */
+    protected function filterValidWebMounts(string $listOfWebMounts): array
+    {
+        // Checking read access to web mounts if there are mounts points (not empty string, false or 0)
+        $allWebMounts = explode(',', $listOfWebMounts);
+        // Selecting all web mounts with permission clause for reading
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('pages');
+        $queryBuilder->getRestrictions()
+            ->removeAll()
+            ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
+
+        $readablePagesOfWebMounts = $queryBuilder->select('uid')
+            ->from('pages')
+            // @todo DOCTRINE: check how to make getPagePermsClause() portable
+            ->where(
+                $this->getPagePermsClause(Permission::PAGE_SHOW),
+                $queryBuilder->expr()->in(
+                    'uid',
+                    $queryBuilder->createNamedParameter(
+                        GeneralUtility::intExplode(',', $listOfWebMounts),
+                        Connection::PARAM_INT_ARRAY
+                    )
+                )
+            )
+            ->executeQuery()
+            ->fetchAllAssociative();
+        $readablePagesOfWebMounts = array_column(($readablePagesOfWebMounts ?: []), 'uid', 'uid');
+        foreach ($allWebMounts as $key => $mountPointUid) {
+            // If the mount ID is NOT found among selected pages, unset it:
+            if ($mountPointUid > 0 && !isset($readablePagesOfWebMounts[$mountPointUid])) {
+                unset($allWebMounts[$key]);
+            }
+        }
+        return $allWebMounts;
     }
 
     /**
@@ -1440,7 +1279,7 @@ class BackendUserAuthentication extends AbstractUserAuthentication
     protected function prepareUserTsConfig(): void
     {
         $collectedUserTSconfig = [
-            'default' => $GLOBALS['TYPO3_CONF_VARS']['BE']['defaultUserTSconfig']
+            'default' => $GLOBALS['TYPO3_CONF_VARS']['BE']['defaultUserTSconfig'],
         ];
         // Default TSconfig for admin-users
         if ($this->isAdmin()) {
@@ -1452,7 +1291,7 @@ TCAdefaults.sys_note.author = ' . $this->user['realName'] . '
 TCAdefaults.sys_note.email = ' . $this->user['email'];
 
         // Loop through all groups and add their 'TSconfig' fields
-        foreach ($this->includeGroupArray as $groupId) {
+        foreach ($this->userGroupsUID as $groupId) {
             $collectedUserTSconfig['group_' . $groupId] = $this->userGroups[$groupId]['TSconfig'] ?? '';
         }
 
@@ -1476,133 +1315,12 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
     }
 
     /**
-     * Fetches the group records, subgroups and fills internal arrays.
-     * Function is called recursively to fetch subgroups
-     *
-     * @param string $grList Commalist of be_groups uid numbers
-     * @param string $idList List of already processed be_groups-uids so the function will not fall into an eternal recursion.
-     * @internal
-     */
-    public function fetchGroups($grList, $idList = '')
-    {
-        // Fetching records of the groups in $grList (which are not blocked by lockedToDomain either):
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($this->usergroup_table);
-        $expressionBuilder = $queryBuilder->expr();
-        $constraints = $expressionBuilder->andX(
-            $expressionBuilder->eq(
-                'pid',
-                $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
-            ),
-            $expressionBuilder->in(
-                'uid',
-                $queryBuilder->createNamedParameter(
-                    GeneralUtility::intExplode(',', $grList),
-                    Connection::PARAM_INT_ARRAY
-                )
-            ),
-            $expressionBuilder->orX(
-                $expressionBuilder->eq('lockToDomain', $queryBuilder->quote('')),
-                $expressionBuilder->isNull('lockToDomain'),
-                $expressionBuilder->eq(
-                    'lockToDomain',
-                    $queryBuilder->createNamedParameter(GeneralUtility::getIndpEnv('HTTP_HOST'), \PDO::PARAM_STR)
-                )
-            )
-        );
-        // Hook for manipulation of the WHERE sql sentence which controls which BE-groups are included
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_userauthgroup.php']['fetchGroupQuery'] ?? [] as $className) {
-            $hookObj = GeneralUtility::makeInstance($className);
-            if (method_exists($hookObj, 'fetchGroupQuery_processQuery')) {
-                $constraints = $hookObj->fetchGroupQuery_processQuery($this, $grList, $idList, (string)$constraints);
-            }
-        }
-        $res = $queryBuilder->select('*')
-            ->from($this->usergroup_table)
-            ->where($constraints)
-            ->execute();
-        // The userGroups array is filled
-        while ($row = $res->fetch(\PDO::FETCH_ASSOC)) {
-            $this->userGroups[$row['uid']] = $row;
-        }
-        // Traversing records in the correct order
-        foreach (explode(',', $grList) as $uid) {
-            // Get row:
-            $row = $this->userGroups[$uid];
-            // Must be an array and $uid should not be in the idList, because then it is somewhere previously in the grouplist
-            if (is_array($row) && !GeneralUtility::inList($idList, $uid)) {
-                // Include sub groups
-                if (trim($row['subgroup'])) {
-                    // Make integer list
-                    $theList = implode(',', GeneralUtility::intExplode(',', $row['subgroup']));
-                    // Call recursively, pass along list of already processed groups so they are not recursed again.
-                    $this->fetchGroups($theList, $idList . ',' . $uid);
-                }
-                // Add the group uid, current list to the internal arrays.
-                $this->includeGroupArray[] = $uid;
-                // Mount group database-mounts
-                if (($this->user['options'] & Permission::PAGE_SHOW) == 1) {
-                    $this->dataLists['webmount_list'] .= ',' . $row['db_mountpoints'];
-                }
-                // Mount group file-mounts
-                if (($this->user['options'] & Permission::PAGE_EDIT) == 2) {
-                    $this->dataLists['filemount_list'] .= ',' . $row['file_mountpoints'];
-                }
-                // The lists are made: groupMods, tables_select, tables_modify, pagetypes_select, non_exclude_fields, explicit_allowdeny, allowed_languages, custom_options
-                $this->dataLists['modList'] .= ',' . $row['groupMods'];
-                $this->dataLists['available_widgets'] .= ',' . $row['availableWidgets'];
-                $this->dataLists['tables_select'] .= ',' . $row['tables_select'];
-                $this->dataLists['tables_modify'] .= ',' . $row['tables_modify'];
-                $this->dataLists['pagetypes_select'] .= ',' . $row['pagetypes_select'];
-                $this->dataLists['non_exclude_fields'] .= ',' . $row['non_exclude_fields'];
-                $this->dataLists['explicit_allowdeny'] .= ',' . $row['explicit_allowdeny'];
-                $this->dataLists['allowed_languages'] .= ',' . $row['allowed_languages'];
-                $this->dataLists['custom_options'] .= ',' . $row['custom_options'];
-                $this->dataLists['file_permissions'] .= ',' . $row['file_permissions'];
-                // Setting workspace permissions:
-                $this->dataLists['workspace_perms'] |= $row['workspace_perms'];
-                // If this function is processing the users OWN group-list (not subgroups) AND
-                // if the ->firstMainGroup is not set, then the ->firstMainGroup will be set.
-                if ($idList === '' && !$this->firstMainGroup) {
-                    $this->firstMainGroup = $uid;
-                }
-            }
-        }
-        // HOOK: fetchGroups_postProcessing
-        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_userauthgroup.php']['fetchGroups_postProcessing'] ?? [] as $_funcRef) {
-            $_params = [];
-            GeneralUtility::callUserFunction($_funcRef, $_params, $this);
-        }
-    }
-
-    /**
-     * Updates the field be_users.usergroup_cached_list if the groupList of the user
-     * has changed/is different from the current list.
-     * The field "usergroup_cached_list" contains the list of groups which the user is a member of.
-     * After authentication (where these functions are called...) one can depend on this list being
-     * a representation of the exact groups/subgroups which the BE_USER has membership with.
-     *
-     * @param string $cList The newly compiled group-list which must be compared with the current list in the user record and possibly stored if a difference is detected.
-     * @internal
-     */
-    public function setCachedList($cList)
-    {
-        if ((string)$cList != (string)$this->user['usergroup_cached_list']) {
-            GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('be_users')->update(
-                'be_users',
-                ['usergroup_cached_list' => $cList],
-                ['uid' => (int)$this->user['uid']]
-            );
-        }
-    }
-
-    /**
      * Sets up all file storages for a user.
      * Needs to be called AFTER the groups have been loaded.
      */
     protected function initializeFileStorages()
     {
         $this->fileStorages = [];
-        /** @var \TYPO3\CMS\Core\Resource\StorageRepository $storageRepository */
         $storageRepository = GeneralUtility::makeInstance(StorageRepository::class);
         // Admin users have all file storages visible, without any filters
         if ($this->isAdmin()) {
@@ -1678,7 +1396,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
         $connectionPool = GeneralUtility::makeInstance(ConnectionPool::class);
 
         // Processing file mounts (both from the user and the groups)
-        $fileMounts = array_unique(GeneralUtility::intExplode(',', $this->dataLists['filemount_list'], true));
+        $fileMounts = array_unique(GeneralUtility::intExplode(',', $this->groupData['filemounts'] ?? '', true));
 
         // Limit file mounts if set in workspace record
         if ($this->workspace > 0 && !empty($this->workspaceRec['file_mountpoints'])) {
@@ -1706,7 +1424,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                 $queryBuilder->addOrderBy(...$fieldAndDirection);
             }
 
-            $fileMountRecords = $queryBuilder->execute()->fetchAll(\PDO::FETCH_ASSOC);
+            $fileMountRecords = $queryBuilder->executeQuery()->fetchAllAssociative();
             if ($fileMountRecords !== false) {
                 foreach ($fileMountRecords as $fileMount) {
                     $fileMountRecordCache[$fileMount['base'] . $fileMount['path']] = $fileMount;
@@ -1723,11 +1441,11 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
             $defaultStorageRow = $queryBuilder->select('uid')
                 ->from('sys_file_storage')
                 ->where(
-                    $queryBuilder->expr()->eq('is_default', $queryBuilder->createNamedParameter(1, \PDO::PARAM_INT))
+                    $queryBuilder->expr()->eq('is_default', $queryBuilder->createNamedParameter(1, Connection::PARAM_INT))
                 )
                 ->setMaxResults(1)
-                ->execute()
-                ->fetch(\PDO::FETCH_ASSOC);
+                ->executeQuery()
+                ->fetchAssociative();
 
             $readOnlyMountPointArray = GeneralUtility::trimExplode(',', $readOnlyMountPoints);
             foreach ($readOnlyMountPointArray as $readOnlyMountPoint) {
@@ -1748,7 +1466,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                     'base' => $storageUid,
                     'title' => $path,
                     'path' => $path,
-                    'read_only' => true
+                    'read_only' => true,
                 ];
             }
         }
@@ -1768,7 +1486,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                         'title' => $this->user['username'],
                         'path' => $path,
                         'read_only' => false,
-                        'user_mount' => true
+                        'user_mount' => true,
                     ];
                     // Try and mount with only [uid]
                     $path = $userHomeFilter . $this->user['uid'] . $GLOBALS['TYPO3_CONF_VARS']['BE']['userUploadDir'];
@@ -1777,13 +1495,14 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                         'title' => $this->user['username'],
                         'path' => $path,
                         'read_only' => false,
-                        'user_mount' => true
+                        'user_mount' => true,
                     ];
                 }
             }
 
             // Mount group home-dirs
-            if ((is_array($this->user) && $this->user['options'] & Permission::PAGE_EDIT) == 2 && $GLOBALS['TYPO3_CONF_VARS']['BE']['groupHomePath'] != '') {
+            $mountOptions = new BackendGroupMountOption((int)($this->user['options'] ?? 0));
+            if ($GLOBALS['TYPO3_CONF_VARS']['BE']['groupHomePath'] !== '' && $mountOptions->shouldUserIncludeFileMountsFromAssociatedGroups()) {
                 // If groupHomePath is set, we attempt to mount it
                 [$groupHomeStorageUid, $groupHomeFilter] = explode(':', $GLOBALS['TYPO3_CONF_VARS']['BE']['groupHomePath'], 2);
                 $groupHomeStorageUid = (int)$groupHomeStorageUid;
@@ -1796,7 +1515,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                             'title' => $groupData['title'],
                             'path' => $path,
                             'read_only' => false,
-                            'user_mount' => true
+                            'user_mount' => true,
                         ];
                     }
                 }
@@ -1831,7 +1550,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
     public function evaluateUserSpecificFileFilterSettings()
     {
         // Add the option for also displaying the non-hidden files
-        if ($this->uc['showHiddenFilesAndFolders']) {
+        if ($this->uc['showHiddenFilesAndFolders'] ?? false) {
             FileNameFilter::setShowHiddenFilesAndFolders(true);
         }
     }
@@ -1891,7 +1610,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                 'moveFolder' => false,
                 'renameFolder' => false,
                 'deleteFolder' => false,
-                'recursivedeleteFolder' => false
+                'recursivedeleteFolder' => false,
             ];
             if ($this->isAdmin()) {
                 $filePermissions = array_map('is_bool', $filePermissions);
@@ -1899,7 +1618,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                 $userGroupRecordPermissions = GeneralUtility::trimExplode(',', $this->groupData['file_permissions'] ?? '', true);
                 array_walk(
                     $userGroupRecordPermissions,
-                    function ($permission) use (&$filePermissions) {
+                    static function ($permission) use (&$filePermissions) {
                         $filePermissions[$permission] = true;
                     }
                 );
@@ -1909,7 +1628,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                 if (!empty($permissionsTsConfig)) {
                     array_walk(
                         $permissionsTsConfig,
-                        function ($value, $permission) use (&$filePermissions) {
+                        static function ($value, $permission) use (&$filePermissions) {
                             $filePermissions[$permission] = (bool)$value;
                         }
                     );
@@ -1937,7 +1656,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
             if (!empty($storageFilePermissions)) {
                 array_walk(
                     $storageFilePermissions,
-                    function ($value, $permission) use (&$finalUserPermissions) {
+                    static function ($value, $permission) use (&$finalUserPermissions) {
                         $finalUserPermissions[$permission] = (bool)$value;
                     }
                 );
@@ -1961,7 +1680,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
      * @param int $pid PageUid
      * @param string $table Table name
      * @param string $field Field name
-     * @return \TYPO3\CMS\Core\Resource\Folder|bool The default upload folder for this user
+     * @return \TYPO3\CMS\Core\Resource\Folder|false The default upload folder for this user
      */
     public function getDefaultUploadFolder($pid = null, $table = null, $field = null)
     {
@@ -1969,7 +1688,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
         if ($uploadFolder) {
             try {
                 $uploadFolder = GeneralUtility::makeInstance(ResourceFactory::class)->getFolderObjectFromCombinedIdentifier($uploadFolder);
-            } catch (Exception\FolderDoesNotExistException $e) {
+            } catch (FolderDoesNotExistException $e) {
                 $uploadFolder = null;
             }
         }
@@ -1989,7 +1708,6 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                 }
             }
             if (!$uploadFolder instanceof Folder) {
-                /** @var ResourceStorage $storage */
                 foreach ($this->getFileStorages() as $storage) {
                     if ($storage->isWritable()) {
                         try {
@@ -2065,9 +1783,9 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
         $this->setWorkspace($this->user['workspace_id']);
         // Limiting the DB mountpoints if there any selected in the workspace record
         $this->initializeDbMountpointsInWorkspace();
-        $allowed_languages = $this->getTSConfig()['options.']['workspaces.']['allowed_languages.'][$this->workspace] ?? '';
-        if (!empty($allowed_languages)) {
-            $this->groupData['allowed_languages'] = GeneralUtility::uniqueList($allowed_languages);
+        $allowed_languages = (string)($this->getTSConfig()['options.']['workspaces.']['allowed_languages.'][$this->workspace] ?? '');
+        if ($allowed_languages !== '') {
+            $this->groupData['allowed_languages'] = StringUtility::uniqueList($allowed_languages);
         }
     }
 
@@ -2090,8 +1808,8 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
             // but make sure they match against the users' DB mounts
 
             $workspaceWebMounts = GeneralUtility::intExplode(',', $dbMountpoints);
-            $webMountsOfUser = GeneralUtility::intExplode(',', $this->dataLists['webmount_list']);
-            $webMountsOfUser = array_combine($webMountsOfUser, $webMountsOfUser);
+            $webMountsOfUser = GeneralUtility::intExplode(',', $this->groupData['webmounts']);
+            $webMountsOfUser = array_combine($webMountsOfUser, $webMountsOfUser) ?: [];
 
             $entryPointRootLineUids = [];
             foreach ($webMountsOfUser as $webMountPageId) {
@@ -2148,12 +1866,12 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                             ->from('sys_workspace')
                             ->where($queryBuilder->expr()->eq(
                                 'uid',
-                                $queryBuilder->createNamedParameter($wsRec, \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($wsRec, Connection::PARAM_INT)
                             ))
                             ->orderBy('title')
                             ->setMaxResults(1)
-                            ->execute()
-                            ->fetch(\PDO::FETCH_ASSOC);
+                            ->executeQuery()
+                            ->fetchAssociative();
                     }
             }
         }
@@ -2163,35 +1881,44 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                 return array_merge($wsRec, ['_ACCESS' => 'admin']);
             }
             switch ((string)$wsRec['uid']) {
-                    case '0':
-                        $retVal = $this->groupData['workspace_perms'] & Permission::PAGE_SHOW
-                            ? array_merge($wsRec, ['_ACCESS' => 'online'])
-                            : false;
-                        break;
-                    default:
-                        // Checking if the guy is admin:
-                        if (GeneralUtility::inList($wsRec['adminusers'], 'be_users_' . $this->user['uid'])) {
+                case '0':
+                    $retVal = $this->hasEditAccessToLiveWorkspace()
+                        ? array_merge($wsRec, ['_ACCESS' => 'online'])
+                        : false;
+                    break;
+                default:
+                    // Checking if the guy is admin:
+                    if (GeneralUtility::inList($wsRec['adminusers'], 'be_users_' . $this->user['uid'])) {
+                        return array_merge($wsRec, ['_ACCESS' => 'owner']);
+                    }
+                    // Checking if he is owner through a user group of his:
+                    foreach ($this->userGroupsUID as $groupUid) {
+                        if (GeneralUtility::inList($wsRec['adminusers'], 'be_groups_' . $groupUid)) {
                             return array_merge($wsRec, ['_ACCESS' => 'owner']);
                         }
-                        // Checking if he is owner through a user group of his:
-                        foreach ($this->userGroupsUID as $groupUid) {
-                            if (GeneralUtility::inList($wsRec['adminusers'], 'be_groups_' . $groupUid)) {
-                                return array_merge($wsRec, ['_ACCESS' => 'owner']);
-                            }
-                        }
-                        // Checking if he is member as user:
-                        if (GeneralUtility::inList($wsRec['members'], 'be_users_' . $this->user['uid'])) {
+                    }
+                    // Checking if he is member as user:
+                    if (GeneralUtility::inList($wsRec['members'], 'be_users_' . $this->user['uid'])) {
+                        return array_merge($wsRec, ['_ACCESS' => 'member']);
+                    }
+                    // Checking if he is member through a user group of his:
+                    foreach ($this->userGroupsUID as $groupUid) {
+                        if (GeneralUtility::inList($wsRec['members'], 'be_groups_' . $groupUid)) {
                             return array_merge($wsRec, ['_ACCESS' => 'member']);
                         }
-                        // Checking if he is member through a user group of his:
-                        foreach ($this->userGroupsUID as $groupUid) {
-                            if (GeneralUtility::inList($wsRec['members'], 'be_groups_' . $groupUid)) {
-                                return array_merge($wsRec, ['_ACCESS' => 'member']);
-                            }
-                        }
-                }
+                    }
+            }
         }
         return $retVal;
+    }
+
+    /**
+     * Checks if the user (or the group) has the workspace_perms set to 1 in order to allow
+     * editing records in live workspace.
+     */
+    protected function hasEditAccessToLiveWorkspace(): bool
+    {
+        return (bool)(($this->groupData['workspace_perms'] ?? 0) & 1);
     }
 
     /**
@@ -2232,7 +1959,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                 ['workspace_id' => $this->user['workspace_id']],
                 ['uid' => (int)$this->user['uid']]
             );
-            $this->writelog(SystemLogType::EXTENSION, SystemLogGenericAction::UNDEFINED, SystemLogErrorClassification::MESSAGE, 0, 'User changed workspace to "' . $this->workspace . '"', []);
+            $this->writelog(SystemLogType::EXTENSION, SystemLogGenericAction::UNDEFINED, SystemLogErrorClassification::MESSAGE, 0, 'User changed workspace to "{workspace}"', ['workspace' => $this->workspace]);
         }
     }
 
@@ -2292,8 +2019,8 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
         $result = $queryBuilder->select('*')
             ->from('sys_workspace')
             ->orderBy('title')
-            ->execute();
-        while ($workspaceRecord = $result->fetch()) {
+            ->executeQuery();
+        while ($workspaceRecord = $result->fetchAssociative()) {
             if ($this->checkWorkspace($workspaceRecord)) {
                 $defaultWorkspace = (int)$workspaceRecord['uid'];
                 break;
@@ -2326,16 +2053,21 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
             $userId = $this->user['uid'];
         }
 
-        if (!empty($this->user['ses_backuserid'])) {
+        if ($backuserid = $this->getOriginalUserIdWhenInSwitchUserMode()) {
             if (empty($data)) {
                 $data = [];
             }
-            $data['originalUser'] = $this->user['ses_backuserid'];
+            $data['originalUser'] = $backuserid;
         }
+
+        // @todo Remove this once this method is properly typed.
+        $type = (int)$type;
 
         $fields = [
             'userid' => (int)$userId,
-            'type' => (int)$type,
+            'type' => $type,
+            'channel' => Type::toChannel($type),
+            'level' => Type::toLevel($type),
             'action' => (int)$action,
             'error' => (int)$error,
             'details_nr' => (int)$details_nr,
@@ -2347,7 +2079,7 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
             'tstamp' => $GLOBALS['EXEC_TIME'] ?? time(),
             'event_pid' => (int)$event_pid,
             'NEWid' => $NEWid,
-            'workspace' => $this->workspace
+            'workspace' => $this->workspace,
         ];
 
         $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('sys_log');
@@ -2355,135 +2087,26 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
             'sys_log',
             $fields,
             [
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_INT,
-                \PDO::PARAM_STR,
-                \PDO::PARAM_STR,
+                Connection::PARAM_INT,
+                Connection::PARAM_INT,
+                Connection::PARAM_STR,
+                Connection::PARAM_STR,
+                Connection::PARAM_INT,
+                Connection::PARAM_INT,
+                Connection::PARAM_INT,
+                Connection::PARAM_STR,
+                Connection::PARAM_STR,
+                Connection::PARAM_STR,
+                Connection::PARAM_INT,
+                Connection::PARAM_STR,
+                Connection::PARAM_INT,
+                Connection::PARAM_INT,
+                Connection::PARAM_STR,
+                Connection::PARAM_STR,
             ]
         );
 
         return (int)$connection->lastInsertId('sys_log');
-    }
-
-    /**
-     * Sends a warning to $email if there has been a certain amount of failed logins during a period.
-     * If a login fails, this function is called. It will look up the sys_log to see if there
-     * have been more than $max failed logins the last $secondsBack seconds (default 3600).
-     * If so, an email with a warning is sent to $email.
-     *
-     * @param string $email Email address
-     * @param int $secondsBack Number of sections back in time to check. This is a kind of limit for how many failures an hour for instance.
-     * @param int $max Max allowed failures before a warning mail is sent
-     * @internal
-     */
-    public function checkLogFailures($email, $secondsBack = 3600, $max = 3)
-    {
-        if (!GeneralUtility::validEmail($email)) {
-            return;
-        }
-        $connectionPool = GeneralUtility::makeInstance(ConnectionPool::class);
-
-        // Get last flag set in the log for sending
-        $theTimeBack = $GLOBALS['EXEC_TIME'] - $secondsBack;
-        $queryBuilder = $connectionPool->getQueryBuilderForTable('sys_log');
-        $queryBuilder->select('tstamp')
-            ->from('sys_log')
-            ->where(
-                $queryBuilder->expr()->eq(
-                    'type',
-                    $queryBuilder->createNamedParameter(SystemLogType::LOGIN, \PDO::PARAM_INT)
-                ),
-                $queryBuilder->expr()->eq(
-                    'action',
-                    $queryBuilder->createNamedParameter(SystemLogLoginAction::SEND_FAILURE_WARNING_EMAIL, \PDO::PARAM_INT)
-                ),
-                $queryBuilder->expr()->gt(
-                    'tstamp',
-                    $queryBuilder->createNamedParameter($theTimeBack, \PDO::PARAM_INT)
-                )
-            )
-            ->orderBy('tstamp', 'DESC')
-            ->setMaxResults(1);
-        if ($testRow = $queryBuilder->execute()->fetch(\PDO::FETCH_ASSOC)) {
-            $theTimeBack = $testRow['tstamp'];
-        }
-
-        $queryBuilder = $connectionPool->getQueryBuilderForTable('sys_log');
-        $rowCount = $queryBuilder->count('uid')
-            ->from('sys_log')
-            ->where(
-                $queryBuilder->expr()->eq(
-                    'type',
-                    $queryBuilder->createNamedParameter(SystemLogType::LOGIN, \PDO::PARAM_INT)
-                ),
-                $queryBuilder->expr()->eq(
-                    'action',
-                    $queryBuilder->createNamedParameter(SystemLogLoginAction::ATTEMPT, \PDO::PARAM_INT)
-                ),
-                $queryBuilder->expr()->neq(
-                    'error',
-                    $queryBuilder->createNamedParameter(SystemLogErrorClassification::MESSAGE, \PDO::PARAM_INT)
-                ),
-                $queryBuilder->expr()->gt(
-                    'tstamp',
-                    $queryBuilder->createNamedParameter($theTimeBack, \PDO::PARAM_INT)
-                )
-            )
-            ->execute()
-            ->fetchColumn(0);
-
-        // Check for more than $max number of error failures with the last period.
-        if ($rowCount > $max) {
-            $result = $queryBuilder
-                ->select('*')
-                ->orderBy('tstamp')
-                ->execute();
-
-            // OK, so there were more than the max allowed number of login failures - so we will send an email then.
-            $this->sendLoginAttemptEmail($result, $email);
-            // Login failure attempt written to log
-            $this->writelog(SystemLogType::LOGIN, SystemLogLoginAction::SEND_FAILURE_WARNING_EMAIL, SystemLogErrorClassification::MESSAGE, 3, 'Failure warning (%s failures within %s seconds) sent by email to %s', [$rowCount, $secondsBack, $email]);
-        }
-    }
-
-    /**
-     * Sends out an email if the number of attempts have exceeded a limit.
-     *
-     * @param Statement $result
-     * @param string $emailAddress
-     */
-    protected function sendLoginAttemptEmail(Statement $result, string $emailAddress): void
-    {
-        $emailData = [];
-        while ($row = $result->fetch(\PDO::FETCH_ASSOC)) {
-            $theData = unserialize($row['log_data'], ['allowed_classes' => false]);
-            $text = @sprintf($row['details'], (string)$theData[0], (string)$theData[1], (string)$theData[2]);
-            if ((int)$row['type'] === SystemLogType::LOGIN) {
-                $text = str_replace('###IP###', $row['IP'], $text);
-            }
-            $emailData[] = [
-                'row' => $row,
-                'text' => $text
-            ];
-        }
-        $email = GeneralUtility::makeInstance(FluidEmail::class)
-            ->to($emailAddress)
-            ->setTemplate('Security/LoginAttemptFailedWarning')
-            ->assign('lines', $emailData);
-        if ($GLOBALS['TYPO3_REQUEST'] instanceof ServerRequestInterface) {
-            $email->setRequest($GLOBALS['TYPO3_REQUEST']);
-        }
-        GeneralUtility::makeInstance(Mailer::class)->send($email);
     }
 
     /**
@@ -2502,71 +2125,60 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
     }
 
     /**
-     * If TYPO3_CONF_VARS['BE']['enabledBeUserIPLock'] is enabled and
-     * an IP-list is found in the User TSconfig objString "options.lockToIP",
-     * then make an IP comparison with REMOTE_ADDR and check if the IP address matches
-     *
-     * @return bool TRUE, if IP address validates OK (or no check is done at all because no restriction is set)
-     * @internal should only be used from within TYPO3 Core
-     */
-    public function checkLockToIP()
-    {
-        $isValid = true;
-        if ($GLOBALS['TYPO3_CONF_VARS']['BE']['enabledBeUserIPLock']) {
-            $IPList = trim($this->getTSConfig()['options.']['lockToIP'] ?? '');
-            if (!empty($IPList)) {
-                $isValid = GeneralUtility::cmpIP(GeneralUtility::getIndpEnv('REMOTE_ADDR'), $IPList);
-            }
-        }
-        return $isValid;
-    }
-
-    /**
      * Check if user is logged in and if so, call ->fetchGroupData() to load group information and
      * access lists of all kind, further check IP, set the ->uc array.
      * If no user is logged in the default behaviour is to exit with an error message.
      * This function is called right after ->start() in fx. the TYPO3 Bootstrap.
      *
-     * @param bool $proceedIfNoUserIsLoggedIn if this option is set, then there won't be a redirect to the login screen of the Backend - used for areas in the backend which do not need user rights like the login page.
+     * @param bool|null $proceedIfNoUserIsLoggedIn if this option is set, then there won't be a redirect to the login screen of the Backend - used for areas in the backend which do not need user rights like the login page.
      * @throws \RuntimeException
+     * @todo deprecate
      */
-    public function backendCheckLogin($proceedIfNoUserIsLoggedIn = false)
+    public function backendCheckLogin($proceedIfNoUserIsLoggedIn = null)
     {
         if (empty($this->user['uid'])) {
-            if ($proceedIfNoUserIsLoggedIn === false) {
-                $url = GeneralUtility::getIndpEnv('TYPO3_SITE_URL') . TYPO3_mainDir;
-                HttpUtility::redirect($url);
-            }
-        } else {
-            // ...and if that's the case, call these functions
-            $this->fetchGroupData();
-            // The groups are fetched and ready for permission checking in this initialization.
-            // Tables.php must be read before this because stuff like the modules has impact in this
-            if ($this->checkLockToIP()) {
-                if ($this->isUserAllowedToLogin()) {
-                    // Setting the UC array. It's needed with fetchGroupData first, due to default/overriding of values.
-                    $this->backendSetUC();
-                    if ($this->loginSessionStarted) {
-                        // Also, if there is a recovery link set, unset it now
-                        // this will be moved into its own Event at a later stage.
-                        // If a token was set previously, this is now unset, as it was now possible to log-in
-                        if ($this->user['password_reset_token'] ?? '') {
-                            GeneralUtility::makeInstance(ConnectionPool::class)
-                                ->getConnectionForTable($this->user_table)
-                                ->update($this->user_table, ['password_reset_token' => ''], ['uid' => $this->user['uid']]);
-                        }
-                        // Process hooks
-                        $hooks = $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_userauthgroup.php']['backendUserLogin'];
-                        foreach ($hooks ?? [] as $_funcRef) {
-                            $_params = ['user' => $this->user];
-                            GeneralUtility::callUserFunction($_funcRef, $_params, $this);
-                        }
-                    }
-                } else {
-                    throw new \RuntimeException('Login Error: TYPO3 is in maintenance mode at the moment. Only administrators are allowed access.', 1294585860);
-                }
+            if ($proceedIfNoUserIsLoggedIn === null) {
+                $proceedIfNoUserIsLoggedIn = false;
             } else {
-                throw new \RuntimeException('Login Error: IP locking prevented you from being authorized. Can\'t proceed, sorry.', 1294585861);
+                trigger_error('Calling $BE_USER->backendCheckLogin() with a first input argument will not work anymore in TYPO3 v12.0.', E_USER_DEPRECATED);
+            }
+            // @todo: throw a proper AccessDeniedException in TYPO3 v12.0. and handle this functionality in the calling code
+            if ($proceedIfNoUserIsLoggedIn === false) {
+                $url = $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getSiteUrl() . TYPO3_mainDir;
+                throw new ImmediateResponseException(new RedirectResponse($url, 303), 1607271747);
+            }
+        } elseif ($this->isUserAllowedToLogin()) {
+            $this->initializeBackendLogin();
+        } else {
+            // @todo: throw a proper AccessDeniedException in TYPO3 v12.0.
+            throw new \RuntimeException('Login Error: TYPO3 is in maintenance mode at the moment. Only administrators are allowed access.', 1294585860);
+        }
+    }
+
+    /**
+     * @internal
+     */
+    public function initializeBackendLogin(): void
+    {
+        // The groups are fetched and ready for permission checking in this initialization.
+        // Tables.php must be read before this because stuff like the modules has impact in this
+        $this->fetchGroupData();
+        // Setting the UC array. It's needed with fetchGroupData first, due to default/overriding of values.
+        $this->backendSetUC();
+        if ($this->loginSessionStarted) {
+            // Also, if there is a recovery link set, unset it now
+            // this will be moved into its own Event at a later stage.
+            // If a token was set previously, this is now unset, as it was now possible to log-in
+            if ($this->user['password_reset_token'] ?? '') {
+                GeneralUtility::makeInstance(ConnectionPool::class)
+                    ->getConnectionForTable($this->user_table)
+                    ->update($this->user_table, ['password_reset_token' => ''], ['uid' => $this->user['uid']]);
+            }
+            // Process hooks
+            $hooks = $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_userauthgroup.php']['backendUserLogin'];
+            foreach ($hooks ?? [] as $_funcRef) {
+                $_params = ['user' => $this->user];
+                GeneralUtility::callUserFunction($_funcRef, $_params, $this);
             }
         }
     }
@@ -2584,17 +2196,11 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
         $this->unpack_uc();
         // Setting defaults if uc is empty
         $updated = false;
-        $originalUc = [];
-        if (is_array($this->uc) && isset($this->uc['ucSetByInstallTool'])) {
-            $originalUc = $this->uc;
-            unset($originalUc['ucSetByInstallTool'], $this->uc);
-        }
         if (!is_array($this->uc)) {
             $this->uc = array_merge(
                 $this->uc_default,
                 (array)$GLOBALS['TYPO3_CONF_VARS']['BE']['defaultUC'],
-                GeneralUtility::removeDotsFromTS((array)($this->getTSConfig()['setup.']['default.'] ?? [])),
-                $originalUc
+                GeneralUtility::removeDotsFromTS((array)($this->getTSConfig()['setup.']['default.'] ?? []))
             );
             $this->overrideUC();
             $updated = true;
@@ -2604,8 +2210,9 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
             $this->overrideUC();
             $updated = true;
         }
-        // Setting default lang from be_user record.
-        if (!isset($this->uc['lang'])) {
+        // Setting default lang from be_user record, also update for backwards-compatibility
+        // @deprecated This will be removed in TYPO3 v12
+        if (!isset($this->uc['lang']) || $this->uc['lang'] !== $this->user['lang']) {
             $this->uc['lang'] = $this->user['lang'];
             $updated = true;
         }
@@ -2653,28 +2260,28 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
      * + backend user is being controlled by an admin user
      *
      * @return bool Whether a backend user is allowed to access the backend
+     * @internal
      */
-    protected function isUserAllowedToLogin()
+    public function isUserAllowedToLogin()
     {
         $isUserAllowedToLogin = false;
         $adminOnlyMode = (int)$GLOBALS['TYPO3_CONF_VARS']['BE']['adminOnly'];
         // Backend user is allowed if adminOnly is not set or user is an admin:
         if (!$adminOnlyMode || $this->isAdmin()) {
             $isUserAllowedToLogin = true;
-        } elseif ($this->user['ses_backuserid']) {
-            $backendUserId = (int)$this->user['ses_backuserid'];
+        } elseif ($backUserId = $this->getOriginalUserIdWhenInSwitchUserMode()) {
             $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('be_users');
             $isUserAllowedToLogin = (bool)$queryBuilder->count('uid')
                 ->from('be_users')
                 ->where(
                     $queryBuilder->expr()->eq(
                         'uid',
-                        $queryBuilder->createNamedParameter($backendUserId, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($backUserId, Connection::PARAM_INT)
                     ),
-                    $queryBuilder->expr()->eq('admin', $queryBuilder->createNamedParameter(1, \PDO::PARAM_INT))
+                    $queryBuilder->expr()->eq('admin', $queryBuilder->createNamedParameter(1, Connection::PARAM_INT))
                 )
-                ->execute()
-                ->fetchColumn(0);
+                ->executeQuery()
+                ->fetchOne();
         }
         return $isUserAllowedToLogin;
     }
@@ -2715,5 +2322,94 @@ TCAdefaults.sys_note.email = ' . $this->user['email'];
                     ['userid' => $userId]
                 );
         }
+    }
+
+    /**
+     * Returns the uid of the backend user to return to.
+     * This is set when the current session is a "switch-user" session.
+     *
+     * @return int|null The user id
+     * @internal should only be used from within TYPO3 Core
+     */
+    public function getOriginalUserIdWhenInSwitchUserMode(): ?int
+    {
+        $originalUserId = $this->getSessionData('backuserid');
+        return $originalUserId ? (int)$originalUserId : null;
+    }
+
+    /**
+     * @internal
+     */
+    protected function evaluateMfaRequirements(): void
+    {
+        // In case the current session is a "switch-user" session, MFA is not required
+        if ($this->getOriginalUserIdWhenInSwitchUserMode() !== null) {
+            $this->logger->debug('MFA is skipped in switch user mode', [
+                $this->userid_column => $this->user[$this->userid_column],
+                $this->username_column => $this->user[$this->username_column],
+            ]);
+            return;
+        }
+        parent::evaluateMfaRequirements();
+    }
+
+    /**
+     * Evaluate whether the user is required to set up MFA, based on user TSconfig and global configuration
+     *
+     * @return bool
+     * @internal
+     */
+    public function isMfaSetupRequired(): bool
+    {
+        $authConfig = $this->getTSConfig()['auth.']['mfa.'] ?? [];
+
+        if (isset($authConfig['required'])) {
+            // user TSconfig overrules global configuration
+            return (bool)$authConfig['required'];
+        }
+
+        $globalConfig = (int)($GLOBALS['TYPO3_CONF_VARS']['BE']['requireMfa'] ?? 0);
+        if ($globalConfig <= 1) {
+            // 0 and 1 can directly be used by type-casting to boolean
+            return (bool)$globalConfig;
+        }
+
+        // check the system maintainer / admin / non-admin options
+        $isAdmin = $this->isAdmin();
+        return ($globalConfig === 2 && !$isAdmin)
+            || ($globalConfig === 3 && $isAdmin)
+            || ($globalConfig === 4 && $this->isSystemMaintainer());
+    }
+
+    /**
+     * Returns if import functionality is available for current user
+     *
+     * @internal
+     */
+    public function isImportEnabled(): bool
+    {
+        return $this->isAdmin()
+            || ($this->getTSConfig()['options.']['impexp.']['enableImportForNonAdminUser'] ?? false);
+    }
+
+    /**
+     * Returns if export functionality is available for current user
+     *
+     * @internal
+     */
+    public function isExportEnabled(): bool
+    {
+        return $this->isAdmin()
+            || ($this->getTSConfig()['options.']['impexp.']['enableExportForNonAdminUser'] ?? false);
+    }
+
+    /**
+     * Returns whether debug information shall be displayed to the user
+     *
+     * @internal
+     */
+    public function shallDisplayDebugInformation(): bool
+    {
+        return ($GLOBALS['TYPO3_CONF_VARS']['BE']['debug'] ?? false) && $this->isAdmin();
     }
 }

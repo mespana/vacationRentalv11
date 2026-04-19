@@ -18,7 +18,7 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Backend\Form\FieldControl;
 
 use TYPO3\CMS\Backend\Form\AbstractNode;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\StringUtility;
 
 /**
@@ -35,9 +35,12 @@ class ResetSelection extends AbstractNode
     public function render()
     {
         $parameterArray = $this->data['parameterArray'];
-        $itemName = $parameterArray['itemFormElName'];
-
         $selectItems = $parameterArray['fieldConf']['config']['items'];
+        if (($parameterArray['fieldConf']['config']['readOnly'] ?? false) || empty($selectItems)) {
+            // Early return if the field is readOnly or no items exist
+            return [];
+        }
+        $itemName = $parameterArray['itemFormElName'];
         $itemArray = array_flip($parameterArray['itemFormElValue']);
         $initiallySelectedIndices = [];
         foreach ($selectItems as $i => $item) {
@@ -59,7 +62,7 @@ class ResetSelection extends AbstractNode
                 'data-selected-indices' => json_encode($initiallySelectedIndices),
             ],
             'requireJsModules' => [
-                ['TYPO3/CMS/Backend/FormEngine/FieldControl/ResetSelection' => 'function(FieldControl) {new FieldControl(' . GeneralUtility::quoteJSvalue('#' . $id) . ');}'],
+                JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/FormEngine/FieldControl/ResetSelection')->instance('#' . $id),
             ],
         ];
     }

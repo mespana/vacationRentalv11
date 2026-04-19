@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\NodeInterface;
@@ -12,33 +13,37 @@ use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 
 /**
- * Interface ViewHelperInterface
+ * An interface all view helpers must implement.
  *
- * Implemented by all ViewHelpers
+ * @internal You may type hint this interface, but you should always
+ *           extend AbstractViewHelper or some other abstract that
+ *           extends AbstractViewHelper with own view helper
+ *           implementations.
+ *           This interface ships a couple of methods for internal use
+ *           which may change. Those methods are "correctly" implemented
+ *           in the AbstractViewHelper and maintained.
+ *           We'll try to resolve this restriction midterm, but you should
+ *           not fully implement ViewHelperInterface yourself for now.
  */
 interface ViewHelperInterface
 {
-
     /**
      * @return ArgumentDefinition[]
      */
     public function prepareArguments();
 
     /**
-     * @param array $arguments
-     * @return void
+     * @param array<string, mixed> $arguments
      */
     public function setArguments(array $arguments);
 
     /**
      * @param NodeInterface[] $nodes
-     * @return void
      */
     public function setChildNodes(array $nodes);
 
     /**
      * @param RenderingContextInterface $renderingContext
-     * @return void
      */
     public function setRenderingContext(RenderingContextInterface $renderingContext);
 
@@ -53,8 +58,6 @@ interface ViewHelperInterface
      * Initializes the view helper before invoking the render method.
      *
      * Override this method to solve tasks before the view helper content is rendered.
-     *
-     * @return void
      */
     public function initialize();
 
@@ -69,7 +72,6 @@ interface ViewHelperInterface
     /**
      * Validate arguments, and throw exception if arguments do not validate.
      *
-     * @return void
      * @throws \InvalidArgumentException
      */
     public function validateArguments();
@@ -77,8 +79,6 @@ interface ViewHelperInterface
     /**
      * Initialize all arguments. You need to override this method and call
      * $this->registerArgument(...) inside this method, to register all your arguments.
-     *
-     * @return void
      */
     public function initializeArguments();
 
@@ -87,8 +87,7 @@ interface ViewHelperInterface
      * the ability to allow additional, undeclared, dynamic etc. arguments for the
      * node in the template. Do not implement this unless you need it!
      *
-     * @param array $arguments
-     * @return void
+     * @param array<string, mixed> $arguments
      */
     public function handleAdditionalArguments(array $arguments);
 
@@ -97,8 +96,7 @@ interface ViewHelperInterface
      * the ability to allow additional, undeclared, dynamic etc. arguments for the
      * node in the template. Do not implement this unless you need it!
      *
-     * @param array $arguments
-     * @return void
+     * @param array<string, mixed> $arguments
      */
     public function validateAdditionalArguments(array $arguments);
 
@@ -116,7 +114,7 @@ interface ViewHelperInterface
      * $renderingContext contains references to the VariableProvider and the
      * ViewHelperVariableContainer.
      *
-     * @param array $arguments
+     * @param array<string, mixed> $arguments
      * @param \Closure $renderChildrenClosure
      * @param RenderingContextInterface $renderingContext
      * @return string the resulting string which is directly shown
@@ -159,7 +157,31 @@ interface ViewHelperInterface
      * Called when being inside a cached template.
      *
      * @param \Closure $renderChildrenClosure
-     * @return void
      */
     public function setRenderChildrenClosure(\Closure $renderChildrenClosure);
+
+    /**
+     * Main method called at compile time to turn this ViewHelper
+     * into a PHP representation written to compiled templates cache.
+     *
+     * This method is a layer above / earlier than compile() and returns
+     * an array with identical structure as NodeInterface::convert().
+     *
+     * This method is considered Fluid internal, own view helpers should
+     * refrain from overriding this. Overriding this method is typically
+     * only needed when the compiled template code needs to be optimized
+     * in a way compile() does not allow.
+     *
+     * There are some caveats when overriding this method: First, this
+     * is not supported territory. Second, this may give additional
+     * headaches when a VH with this method "overrides" an existing
+     * VH via namespace declaration, since this adds a runtime dependency
+     * to compile time. Don't do it.
+     *
+     * @internal Do not override except you know exactly what you are doing.
+     *           Be prepared to maintain this in the future, it may break any time.
+     *           Also, both method signature and return array structure may change any time.
+     * @return array{initialization: string, execution: string}
+     */
+    public function convert(TemplateCompiler $templateCompiler): array;
 }

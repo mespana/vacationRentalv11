@@ -246,6 +246,15 @@
 			<trans-unit id="system_records" resname="system_records">
 				<source>System Records</source>
 			</trans-unit>
+			<trans-unit id="recordgroup.content" resname="recordgroup.content">
+				<source>Content</source>
+			</trans-unit>
+			<trans-unit id="recordgroup.backendaccess" resname="recordgroup.backendaccess">
+				<source>Backend Access</source>
+			</trans-unit>
+			<trans-unit id="recordgroup.frontendaccess" resname="recordgroup.frontendaccess">
+				<source>Frontend Access</source>
+			</trans-unit>
 			<trans-unit id="1_selectType" resname="1_selectType">
 				<source>First select the type of the new content element</source>
 			</trans-unit>
@@ -348,6 +357,12 @@
 			<trans-unit id="pagetree_networkErrorDesc" resname="pagetree_networkErrorDesc">
 				<source>Got unexpected response from the server. Please check logs for details.</source>
 			</trans-unit>
+			<trans-unit id="tree_networkError" resname="tree_networkError">
+				<source>Navigation loading error</source>
+			</trans-unit>
+			<trans-unit id="tree_networkErrorDescription" resname="tree_networkErrorDescription">
+				<source>Got unexpected response from the server. Please check logs for details.</source>
+			</trans-unit>
 			<trans-unit id="fileUpload_errorQueueLimitExceeded" resname="fileUpload_errorQueueLimitExceeded">
 				<source>Too many files selected</source>
 			</trans-unit>
@@ -405,6 +420,9 @@
 			<trans-unit id="fileUpload_allError2038" resname="fileUpload_allError2038">
 				<source>An input/output error occurred (Error #2038). This i.e. happens with servers using a self-signed SSL certificate, which is a limitation of your browser's Flash plugin.</source>
 			</trans-unit>
+			<trans-unit id="synchronizeFolderRelations.afterFolderRenamed" resname="synchronizeRelations.afterFolderRenamed">
+				<source>%d %s records referencing the renamed directory were updated.</source>
+			</trans-unit>
 			<trans-unit id="liveSearch_title" resname="liveSearch_title">
 				<source>Short result list</source>
 			</trans-unit>
@@ -440,6 +458,12 @@
 			</trans-unit>
 			<trans-unit id="viewPort_tooltipDebugPanelSplitDrag" resname="viewPort_tooltipDebugPanelSplitDrag">
 				<source>Drag to resize or click to collapse the Debug Panel.</source>
+			</trans-unit>
+			<trans-unit id="viewport_navigation_show" resname="viewport_navigation_show">
+				<source>Show Navigation</source>
+			</trans-unit>
+			<trans-unit id="viewport_navigation_hide" resname="viewport_navigation_hide">
+				<source>Hide Navigation</source>
 			</trans-unit>
 		</body>
 	</file>

@@ -16,12 +16,12 @@
 namespace TYPO3\CMS\Core\Resource;
 
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Context\Context;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\FrontendRestrictionContainer;
 use TYPO3\CMS\Core\Database\RelationHandler;
 use TYPO3\CMS\Core\Resource\Exception\ResourceDoesNotExistException;
-use TYPO3\CMS\Core\Resource\Index\FileIndexRepository;
-use TYPO3\CMS\Core\Resource\Search\FileSearchDemand;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 
@@ -65,10 +65,11 @@ class FileRepository extends AbstractRepository
      * @param string $tableName Table name of the related record
      * @param string $fieldName Field name of the related record
      * @param int $uid The UID of the related record (needs to be the localized uid, as translated IRRE elements relate to them)
+     * @param int|null $workspaceId
      * @return array An array of objects, empty if no objects found
      * @throws \InvalidArgumentException
      */
-    public function findByRelation($tableName, $fieldName, $uid)
+    public function findByRelation($tableName, $fieldName, $uid, ?int $workspaceId = null)
     {
         $itemList = [];
         if (!MathUtility::canBeInterpretedAsInteger($uid)) {
@@ -89,26 +90,27 @@ class FileRepository extends AbstractRepository
                 ->where(
                     $queryBuilder->expr()->eq(
                         'uid_foreign',
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->eq(
                         'tablenames',
-                        $queryBuilder->createNamedParameter($tableName, \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter($tableName, Connection::PARAM_STR)
                     ),
                     $queryBuilder->expr()->eq(
                         'fieldname',
-                        $queryBuilder->createNamedParameter($fieldName, \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter($fieldName, Connection::PARAM_STR)
                     )
                 )
                 ->orderBy('sorting_foreign')
-                ->execute();
+                ->executeQuery();
 
-            while ($row = $res->fetch()) {
+            while ($row = $res->fetchAssociative()) {
                 $referenceUids[] = $row['uid'];
             }
         } else {
-            /** @var RelationHandler $relationHandler */
+            $workspaceId ??= GeneralUtility::makeInstance(Context::class)->getPropertyFromAspect('workspace', 'id', 0);
             $relationHandler = GeneralUtility::makeInstance(RelationHandler::class);
+            $relationHandler->setWorkspaceId($workspaceId);
             $relationHandler->start(
                 '',
                 'sys_file_reference',
@@ -118,6 +120,7 @@ class FileRepository extends AbstractRepository
                 BackendUtility::getTcaFieldConfiguration($tableName, $fieldName)
             );
             if (!empty($relationHandler->tableArray['sys_file_reference'])) {
+                $relationHandler->processDeletePlaceholder();
                 $referenceUids = $relationHandler->tableArray['sys_file_reference'];
             }
         }
@@ -166,7 +169,7 @@ class FileRepository extends AbstractRepository
     {
         uasort(
             $itemList,
-            function (FileReference $a, FileReference $b) {
+            static function (FileReference $a, FileReference $b) {
                 $sortA = (int)$a->getReferenceProperty('sorting_foreign');
                 $sortB = (int)$b->getReferenceProperty('sorting_foreign');
 
@@ -178,33 +181,5 @@ class FileRepository extends AbstractRepository
             }
         );
         return $itemList;
-    }
-
-    /**
-     * Search for files by name in a given folder
-     *
-     * @param Folder $folder
-     * @param string $fileName
-     * @return File[]
-     * @internal
-     * @deprecated Use ResourceStorage::searchFiles instead
-     */
-    public function searchByName(Folder $folder, $fileName)
-    {
-        trigger_error(__METHOD__ . ' is deprecated. Use ResourceStorage::searchFiles instead', \E_USER_DEPRECATED);
-        $searchDemand = FileSearchDemand::createForSearchTerm($fileName)
-            ->addSearchField('sys_file', 'name');
-
-        return iterator_to_array($folder->searchFiles($searchDemand));
-    }
-
-    /**
-     * Return a file index repository
-     *
-     * @return FileIndexRepository
-     */
-    protected function getFileIndexRepository()
-    {
-        return FileIndexRepository::getInstance();
     }
 }

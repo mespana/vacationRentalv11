@@ -19,10 +19,10 @@ namespace TYPO3\CMS\Install\CoreVersion;
 
 class MajorRelease
 {
-    protected $version;
-    protected $lts;
-    protected $title;
-    protected $maintenanceWindow;
+    protected string $version;
+    protected ?string $lts = null;
+    protected string $title;
+    protected MaintenanceWindow $maintenanceWindow;
 
     public function __construct(string $version, ?string $lts, string $title, MaintenanceWindow $maintenanceWindow)
     {

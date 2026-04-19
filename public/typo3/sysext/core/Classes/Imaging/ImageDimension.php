@@ -17,6 +17,7 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Imaging;
 
+use TYPO3\CMS\Core\Imaging\Exception\ZeroImageDimensionException;
 use TYPO3\CMS\Core\Imaging\ImageManipulation\Area;
 use TYPO3\CMS\Core\Resource\ProcessedFile;
 use TYPO3\CMS\Core\Resource\Processing\LocalPreviewHelper;
@@ -72,17 +73,17 @@ class ImageDimension
                 (int)$processedFile->getOriginalFile()->getProperty('height')
             );
         }
-        if ($imageDimension->width <=0 || $imageDimension->height <=0) {
-            throw new \BadMethodCallException('Width and height of the image must be greater than zero', 1597310560);
+        if ($imageDimension->width <= 0 || $imageDimension->height <= 0) {
+            throw new ZeroImageDimensionException('Width and height of the image must be greater than zero.', 1597310560);
         }
         $result = GeneralUtility::makeInstance(GraphicalFunctions::class)->getImageScale(
             [
                 $imageDimension->width,
                 $imageDimension->height,
-                $processedFile->getExtension()
+                $processedFile->getExtension(),
             ],
-            $config['width'] ?? null,
-            $config['height'] ?? null,
+            (string)($config['width'] ?? ''),
+            (string)($config['height'] ?? ''),
             $config
         );
         $imageWidth = $geometryWidth = (int)$result[0];
@@ -145,7 +146,7 @@ class ImageDimension
                 // check if it is a json object
                 $cropData = json_decode($configuration['crop']);
                 if ($cropData) {
-                    $options['crop'] = new Area($cropData->x, $cropData->y, $cropData->width, $cropData->height);
+                    $options['crop'] = new Area((float)$cropData->x, (float)$cropData->y, (float)$cropData->width, (float)$cropData->height);
                 } else {
                     [$offsetLeft, $offsetTop, $newWidth, $newHeight] = explode(',', $configuration['crop'], 4);
                     $options['crop'] = new Area((float)$offsetLeft, (float)$offsetTop, (float)$newWidth, (float)$newHeight);

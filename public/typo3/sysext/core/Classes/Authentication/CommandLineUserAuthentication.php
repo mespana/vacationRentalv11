@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Core\Authentication;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Crypto\PasswordHashing\PasswordHashFactory;
 use TYPO3\CMS\Core\Crypto\Random;
@@ -28,7 +29,6 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class CommandLineUserAuthentication extends BackendUserAuthentication
 {
-
     /**
      * The username of the CLI user (there is only one)
      * @var string
@@ -57,8 +57,10 @@ class CommandLineUserAuthentication extends BackendUserAuthentication
      *
      * We do not need support for sessions, cookies, $_GET-modes, the postUserLookup hook or
      * a database connection during CLI Bootstrap
+     *
+     * @param ServerRequestInterface|null $request
      */
-    public function start()
+    public function start(?ServerRequestInterface $request = null)
     {
         // do nothing
     }
@@ -68,9 +70,17 @@ class CommandLineUserAuthentication extends BackendUserAuthentication
      *
      * Not required in CLI mode, therefore empty.
      */
-    public function checkAuthentication()
+    public function checkAuthentication(?ServerRequestInterface $request = null)
     {
         // do nothing
+    }
+
+    /**
+     * On CLI there is no session and no switched user
+     */
+    public function getOriginalUserIdWhenInSwitchUserMode(): ?int
+    {
+        return null;
     }
 
     /**
@@ -82,7 +92,7 @@ class CommandLineUserAuthentication extends BackendUserAuthentication
     {
         // check if a _CLI_ user exists, if not, create one
         $this->setBeUserByName($this->username);
-        if (!$this->user['uid']) {
+        if (empty($this->user['uid'])) {
             // create a new BE user in the database
             if (!$this->checkIfCliUserExists()) {
                 $this->createCliUser();
@@ -91,22 +101,20 @@ class CommandLineUserAuthentication extends BackendUserAuthentication
             }
             $this->setBeUserByName($this->username);
         }
-        if (!$this->user['uid']) {
+        if (empty($this->user['uid'])) {
             throw new \RuntimeException('No backend user named "_cli_" could be created.', 1476107195);
         }
         // The groups are fetched and ready for permission checking in this initialization.
         $this->fetchGroupData();
         $this->backendSetUC();
-        // activate this functionality for DataHandler
-        $this->uc['recursiveDelete'] = true;
     }
 
     /**
      * Logs in the TYPO3 Backend user "_cli_"
      *
-     * @param bool $proceedIfNoUserIsLoggedIn if this option is set, then there won't be a redirect to the login screen of the Backend - used for areas in the backend which do not need user rights like the login page.
+     * @param bool|null $proceedIfNoUserIsLoggedIn if this option is set, then there won't be a redirect to the login screen of the Backend - used for areas in the backend which do not need user rights like the login page.
      */
-    public function backendCheckLogin($proceedIfNoUserIsLoggedIn = false)
+    public function backendCheckLogin($proceedIfNoUserIsLoggedIn = null)
     {
         $this->authenticate();
     }
@@ -116,8 +124,9 @@ class CommandLineUserAuthentication extends BackendUserAuthentication
      * Only when adminOnly is off (=0), and only allowed for admins and CLI users (=2)
      *
      * @return bool Whether the CLI user is allowed to access TYPO3
+     * @internal
      */
-    protected function isUserAllowedToLogin()
+    public function isUserAllowedToLogin()
     {
         return in_array((int)$GLOBALS['TYPO3_CONF_VARS']['BE']['adminOnly'], [0, 2], true);
     }
@@ -138,8 +147,8 @@ class CommandLineUserAuthentication extends BackendUserAuthentication
             ->count('*')
             ->from('be_users')
             ->where($queryBuilder->expr()->eq('username', $queryBuilder->createNamedParameter('_cli_')))
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
         return (bool)$count;
     }
 
@@ -152,8 +161,8 @@ class CommandLineUserAuthentication extends BackendUserAuthentication
             'username' => $this->username,
             'password' => $this->generateHashedPassword(),
             'admin'    => 1,
-            'tstamp'   => $GLOBALS['EXEC_TIME'],
-            'crdate'   => $GLOBALS['EXEC_TIME']
+            'tstamp'   => $GLOBALS['EXEC_TIME'] ?? time(),
+            'crdate'   => $GLOBALS['EXEC_TIME'] ?? time(),
         ];
 
         $databaseConnection = GeneralUtility::makeInstance(ConnectionPool::class)

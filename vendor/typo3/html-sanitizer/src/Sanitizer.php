@@ -18,6 +18,8 @@ use DOMDocumentFragment;
 use DOMNode;
 use DOMNodeList;
 use Masterminds\HTML5;
+use TYPO3\HtmlSanitizer\Serializer\Rules;
+use TYPO3\HtmlSanitizer\Serializer\RulesInterface;
 use TYPO3\HtmlSanitizer\Visitor\VisitorInterface;
 
 /**
@@ -36,10 +38,24 @@ use TYPO3\HtmlSanitizer\Visitor\VisitorInterface;
  */
 class Sanitizer
 {
+    protected const mastermindsDefaultOptions = [
+        // Whether the serializer should aggressively encode all characters as entities.
+        'encode_entities' => false,
+        'encode_attributes' => true,
+        // Prevents the parser from automatically assigning the HTML5 namespace to the DOM document.
+        // (adjusted due to https://github.com/Masterminds/html5-php/issues/181#issuecomment-643767471)
+        'disable_html_ns' => true,
+    ];
+
     /**
      * @var VisitorInterface[]
      */
     protected $visitors = [];
+
+    /**
+     * @var ?Behavior
+     */
+    protected $behavior = null;
 
     /**
      * @var HTML5
@@ -48,6 +64,7 @@ class Sanitizer
 
     /**
      * @var DOMDocumentFragment
+     * @deprecated since v2.1.0, not required anymore
      */
     protected $root;
 
@@ -56,20 +73,35 @@ class Sanitizer
      */
     protected $context;
 
-    public function __construct(VisitorInterface ...$visitors)
+    /**
+     * @param Behavior|VisitorInterface ...$items
+     *
+     * @todo use `__construct(Behavior $behavior, VisitorInterface ...$visitors)`
+     * (which would have been a breaking change with a PHP fatal error)
+     */
+    public function __construct(...$items)
     {
-        $this->visitors = $visitors;
+        $this->visitors = [];
+        foreach ($items as $item) {
+            if ($item instanceof VisitorInterface) {
+                $this->visitors[] = $item;
+            } elseif ($item instanceof Behavior && $this->behavior === null) {
+                $this->behavior = $item;
+            }
+        }
         $this->parser = $this->createParser();
     }
 
-    public function sanitize(string $html, InitiatorInterface $initiator = null): string
+    public function sanitize(string $html, ?InitiatorInterface $initiator = null): string
     {
-        $this->root = $this->parse($html);
-        $this->context = new Context($this->parser, $initiator);
-        $this->beforeTraverse();
-        $this->traverseNodeList($this->root->childNodes);
-        $this->afterTraverse();
-        return $this->serialize($this->root);
+        $root = $this->parse($html);
+        // @todo drop deprecated property
+        $this->root = $root;
+        $this->handle($root, $initiator);
+        $rules = $this->createRules($initiator);
+        $serialized = $this->serialize($root, $rules);
+        $this->closeRulesStream($rules);
+        return $serialized;
     }
 
     protected function parse(string $html): DOMDocumentFragment
@@ -77,9 +109,22 @@ class Sanitizer
         return $this->parser->parseFragment($html);
     }
 
-    protected function serialize(DOMNode $document): string
+    protected function handle(DOMNode $domNode, ?InitiatorInterface $initiator = null): DOMNode
     {
-        return $this->parser->saveHTML($document);
+        $this->context = new Context($this->parser, $initiator);
+        $this->beforeTraverse();
+        $this->traverseNodeList($domNode->childNodes);
+        $this->afterTraverse();
+        return $domNode;
+    }
+
+    /**
+     * Custom implementation of `\Masterminds\HTML5::save` and `\Masterminds\HTML5::saveHTML`.
+     */
+    protected function serialize(DOMNode $domNode, RulesInterface $rules): string
+    {
+        $rules->traverse($domNode);
+        return stream_get_contents($rules->getStream(), -1, 0);
     }
 
     protected function beforeTraverse(): void
@@ -89,24 +134,24 @@ class Sanitizer
         }
     }
 
-    protected function traverse(DOMNode $node): void
+    protected function traverse(DOMNode $domNode): void
     {
         foreach ($this->visitors as $visitor) {
-            $result = $visitor->enterNode($node);
-            $node = $this->replaceNode($node, $result);
-            if ($node === null) {
+            $result = $visitor->enterNode($domNode);
+            $domNode = $this->replaceNode($domNode, $result);
+            if ($domNode === null) {
                 return;
             }
         }
 
-        if ($node->hasChildNodes()) {
-            $this->traverseNodeList($node->childNodes);
+        if ($domNode->hasChildNodes()) {
+            $this->traverseNodeList($domNode->childNodes);
         }
 
         foreach ($this->visitors as $visitor) {
-            $result = $visitor->leaveNode($node);
-            $node = $this->replaceNode($node, $result);
-            if ($node === null) {
+            $result = $visitor->leaveNode($domNode);
+            $domNode = $this->replaceNode($domNode, $result);
+            if ($domNode === null) {
                 return;
             }
         }
@@ -116,13 +161,13 @@ class Sanitizer
      * Traverses node-list (child-nodes) in reverse(!) order to allow
      * directly removing child nodes, keeping node-list indexes.
      *
-     * @param DOMNodeList $nodeList
+     * @param DOMNodeList $domNodeList
      */
-    protected function traverseNodeList(DOMNodeList $nodeList): void
+    protected function traverseNodeList(DOMNodeList $domNodeList): void
     {
-        for ($i = $nodeList->length - 1; $i >= 0; $i--) {
+        for ($i = $domNodeList->length - 1; $i >= 0; $i--) {
             /** @var DOMNode $item */
-            $item = $nodeList->item($i);
+            $item = $domNodeList->item($i);
             $this->traverse($item);
         }
     }
@@ -139,20 +184,32 @@ class Sanitizer
         if ($target === null) {
             $source->parentNode->removeChild($source);
         } elseif ($source !== $target) {
-            if ($source->ownerDocument !== $target->ownerDocument) {
-                $source->ownerDocument->importNode($target);
+            if ($source->ownerDocument !== $target->ownerDocument
+                && $source->ownerDocument !== null
+                && $target->ownerDocument !== null
+            ) {
+                $target = $source->ownerDocument->importNode($target, true);
             }
             $source->parentNode->replaceChild($target, $source);
         }
         return $target;
     }
 
+    protected function createRules(?InitiatorInterface $initiator = null): Rules
+    {
+        $stream = fopen('php://temp', 'wb');
+        return (new Rules($stream, self::mastermindsDefaultOptions))
+            ->withBehavior($this->behavior ?? new Behavior())
+            ->withInitiator($initiator);
+    }
+
+    protected function closeRulesStream(RulesInterface $rules): bool
+    {
+        return fclose($rules->getStream());
+    }
+
     protected function createParser(): HTML5
     {
-        // set parser & applies work-around
-        // https://github.com/Masterminds/html5-php/issues/181#issuecomment-643767471
-        return new HTML5([
-            'disable_html_ns' => true,
-        ]);
+        return new HTML5(self::mastermindsDefaultOptions);
     }
 }

@@ -162,6 +162,9 @@
 			<trans-unit id="header.ALT.html_formlabel" resname="header.ALT.html_formlabel">
 				<source>Name (not visible in frontend)</source>
 			</trans-unit>
+			<trans-unit id="header.description.ALT" resname="header.description.ALT">
+				<source>The name won't be displayed as header above the element, but will be used as reference in menus.</source>
+			</trans-unit>
 			<trans-unit id="header_position" resname="header_position">
 				<source>Align</source>
 			</trans-unit>
@@ -260,9 +263,6 @@
 			</trans-unit>
 			<trans-unit id="imageorient.I.7" resname="imageorient.I.7">
 				<source>In text, left</source>
-			</trans-unit>
-			<trans-unit id="imageorient.I.8" resname="imageorient.I.8">
-				<source>__No wrap:__</source>
 			</trans-unit>
 			<trans-unit id="imageorient.I.9" resname="imageorient.I.9">
 				<source>Beside Text, Right</source>
@@ -587,18 +587,6 @@
 			</trans-unit>
 			<trans-unit id="ALT.imgDimensions" resname="ALT.imgDimensions">
 				<source>Image Dimensions</source>
-			</trans-unit>
-			<trans-unit id="select_key_formlabel" resname="select_key_formlabel">
-				<source>Plugin Mode</source>
-			</trans-unit>
-			<trans-unit id="select_key.ALT.uploads" resname="select_key.ALT.uploads">
-				<source>Read from Path</source>
-			</trans-unit>
-			<trans-unit id="select_key.ALT.uploads_formlabel" resname="select_key.ALT.uploads_formlabel">
-				<source>Path</source>
-			</trans-unit>
-			<trans-unit id="select_key.ALT.script_formlabel" resname="select_key.ALT.script_formlabel">
-				<source>PHP Code</source>
 			</trans-unit>
 			<trans-unit id="imagecaption.ALT.uploads" resname="imagecaption.ALT.uploads">
 				<source>Descriptions</source>

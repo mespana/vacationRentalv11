@@ -20,11 +20,11 @@
 	},
 	"require": {
 		"phpdocumentor/reflection-docblock": "^5.2",
-		"phpdocumentor/type-resolver": "^1.3",
-		"symfony/dependency-injection": "^4.4 || ^5.0",
-		"symfony/property-access": "^4.4 || ^5.0",
-		"symfony/property-info": "^4.4 || ^5.0",
-		"typo3/cms-core": "10.4.23"
+		"phpdocumentor/type-resolver": "^1.4",
+		"symfony/dependency-injection": "^5.4",
+		"symfony/property-access": "^5.4",
+		"symfony/property-info": "^5.4",
+		"typo3/cms-core": "11.5.41"
 	},
 	"suggest": {
 		"typo3/cms-scheduler": "Additional scheduler tasks"
@@ -34,7 +34,7 @@
 	},
 	"extra": {
 		"branch-alias": {
-			"dev-master": "10.4.x-dev"
+			"dev-master": "11.5.x-dev"
 		},
 		"typo3/cms": {
 			"Package": {
@@ -50,17 +50,5 @@
 		"psr-4": {
 			"TYPO3\\CMS\\Extbase\\": "Classes/"
 		}
-	},
-	"autoload-dev": {
-		"psr-4": {
-			"TYPO3\\CMS\\Extbase\\Tests\\": "Tests/"
-		},
-		"classmap": [
-			"Tests/Unit/Object/Container/Fixtures/",
-			"Tests/Functional/Fixtures/"
-		],
-		"files": [
-			"Tests/Fixture/TxClassWithGettersAndSetters.php"
-		]
 	}
 }

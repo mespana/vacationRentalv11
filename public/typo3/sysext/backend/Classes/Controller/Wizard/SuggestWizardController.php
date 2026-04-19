@@ -19,8 +19,10 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Form\Wizard\SuggestWizardDefaultReceiver;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Configuration\Features;
 use TYPO3\CMS\Core\Configuration\FlexForm\FlexFormTools;
 use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Database\Query\QueryHelper;
 use TYPO3\CMS\Core\Http\JsonResponse;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -47,14 +49,12 @@ class SuggestWizardController
         $fieldName = $parsedBody['fieldName'] ?? null;
         $uid = $parsedBody['uid'] ?? null;
         $pid = isset($parsedBody['pid']) ? (int)$parsedBody['pid'] : 0;
-        $dataStructureIdentifier = '' ?? null;
-        if (!empty($parsedBody['dataStructureIdentifier'])) {
-            $dataStructureIdentifier = $parsedBody['dataStructureIdentifier'];
-        }
+        $dataStructureIdentifier = $parsedBody['dataStructureIdentifier'] ?? '';
         $flexFormSheetName = $parsedBody['flexFormSheetName'] ?? null;
         $flexFormFieldName = $parsedBody['flexFormFieldName'] ?? null;
         $flexFormContainerName = $parsedBody['flexFormContainerName'] ?? null;
         $flexFormContainerFieldName = $parsedBody['flexFormContainerFieldName'] ?? null;
+        $recordType = (string)($parsedBody['recordTypeValue'] ?? '');
 
         // Determine TCA config of field
         if (empty($dataStructureIdentifier)) {
@@ -63,8 +63,13 @@ class SuggestWizardController
             $fieldNameInPageTsConfig = $fieldName;
 
             // With possible columnsOverrides
-            $row = BackendUtility::getRecord($tableName, $uid) ?? [];
-            $recordType = BackendUtility::getTCAtypeValue($tableName, $row);
+            // @todo Validate if we can move this fallback recordType determination, should be do-able in v13?!
+            if ($recordType === '') {
+                $recordType = BackendUtility::getTCAtypeValue(
+                    $tableName,
+                    BackendUtility::getRecord($tableName, $uid) ?? []
+                );
+            }
             $columnsOverridesConfigOfField = $GLOBALS['TCA'][$tableName]['types'][$recordType]['columnsOverrides'][$fieldName]['config'] ?? null;
             if ($columnsOverridesConfigOfField) {
                 ArrayUtility::mergeRecursiveWithOverrule($fieldConfig, $columnsOverridesConfigOfField);
@@ -129,9 +134,10 @@ class SuggestWizardController
                 $config['addWhere'] = $whereClause;
             }
             if (isset($config['addWhere'])) {
+                $connectionPool = GeneralUtility::makeInstance(ConnectionPool::class);
                 $replacement = [
                     '###THIS_UID###' => (int)$uid,
-                    '###CURRENT_PID###' => (int)$pid
+                    '###CURRENT_PID###' => (int)$pid,
                 ];
                 if (isset($pageTsConfig['TCEFORM.'][$tableName . '.'][$fieldNameInPageTsConfig . '.'])) {
                     $fieldTSconfig = $pageTsConfig['TCEFORM.'][$tableName . '.'][$fieldNameInPageTsConfig . '.'];
@@ -142,17 +148,21 @@ class SuggestWizardController
                         $replacement['###PAGE_TSCONFIG_IDLIST###'] = implode(',', GeneralUtility::intExplode(',', $fieldTSconfig['PAGE_TSCONFIG_IDLIST']));
                     }
                     if (isset($fieldTSconfig['PAGE_TSCONFIG_STR'])) {
-                        $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($fieldConfig['foreign_table']);
+                        $connection = $connectionPool->getConnectionForTable($fieldConfig['foreign_table']);
                         // nasty hack, but it's currently not possible to just quote anything "inside" the value but not escaping
                         // the whole field as it is not known where it is used in the WHERE clause
                         $replacement['###PAGE_TSCONFIG_STR###'] = trim($connection->quote($fieldTSconfig['PAGE_TSCONFIG_STR']), '\'');
                     }
                 }
-                $config['addWhere'] = strtr(' ' . $config['addWhere'], $replacement);
+                if (GeneralUtility::makeInstance(Features::class)->isFeatureEnabled('runtimeDbQuotingOfTcaConfiguration')) {
+                    $config['addWhere'] = QueryHelper::quoteDatabaseIdentifiers($connectionPool->getConnectionForTable($queryTable), strtr(' ' . $config['addWhere'], $replacement));
+                } else {
+                    $config['addWhere'] = strtr(' ' . $config['addWhere'], $replacement);
+                }
             }
 
             // instantiate the class that should fetch the records for this $queryTable
-            $receiverClassName = $config['receiverClass'];
+            $receiverClassName = $config['receiverClass'] ?? '';
             if (!class_exists($receiverClassName)) {
                 $receiverClassName = SuggestWizardDefaultReceiver::class;
             }
@@ -174,7 +184,7 @@ class SuggestWizardController
         $maxItems = min(count($resultRows), $maxItems);
 
         array_splice($resultRows, $maxItems);
-        return (new JsonResponse())->setPayload(array_values($resultRows));
+        return new JsonResponse(array_values($resultRows));
     }
 
     /**
@@ -185,7 +195,7 @@ class SuggestWizardController
      */
     protected function isTableHidden(array $tableConfig)
     {
-        return (bool)$tableConfig['ctrl']['hideTable'];
+        return (bool)($tableConfig['ctrl']['hideTable'] ?? false);
     }
 
     /**
@@ -223,31 +233,31 @@ class SuggestWizardController
      */
     protected function getConfigurationForTable($queryTable, array $wizardConfig, array $TSconfig, $table, $field)
     {
-        $config = (array)$wizardConfig['default'];
+        $config = (array)($wizardConfig['default'] ?? []);
 
-        if (is_array($wizardConfig[$queryTable])) {
+        if (is_array($wizardConfig[$queryTable] ?? null)) {
             ArrayUtility::mergeRecursiveWithOverrule($config, $wizardConfig[$queryTable]);
         }
-        $globalSuggestTsConfig = $TSconfig['TCEFORM.']['suggest.'];
-        $currentFieldSuggestTsConfig = $TSconfig['TCEFORM.'][$table . '.'][$field . '.']['suggest.'];
+        $globalSuggestTsConfig = $TSconfig['TCEFORM.']['suggest.'] ?? [];
+        $currentFieldSuggestTsConfig = $TSconfig['TCEFORM.'][$table . '.'][$field . '.']['suggest.'] ?? [];
 
         // merge the configurations of different "levels" to get the working configuration for this table and
         // field (i.e., go from the most general to the most special configuration)
-        if (is_array($globalSuggestTsConfig['default.'])) {
+        if (is_array($globalSuggestTsConfig['default.'] ?? null)) {
             ArrayUtility::mergeRecursiveWithOverrule($config, $globalSuggestTsConfig['default.']);
         }
 
-        if (is_array($globalSuggestTsConfig[$queryTable . '.'])) {
+        if (is_array($globalSuggestTsConfig[$queryTable . '.'] ?? null)) {
             ArrayUtility::mergeRecursiveWithOverrule($config, $globalSuggestTsConfig[$queryTable . '.']);
         }
 
         // use $table instead of $queryTable here because we overlay a config
         // for the input-field here, not for the queried table
-        if (is_array($currentFieldSuggestTsConfig['default.'])) {
+        if (is_array($currentFieldSuggestTsConfig['default.'] ?? null)) {
             ArrayUtility::mergeRecursiveWithOverrule($config, $currentFieldSuggestTsConfig['default.']);
         }
 
-        if (is_array($currentFieldSuggestTsConfig[$queryTable . '.'])) {
+        if (is_array($currentFieldSuggestTsConfig[$queryTable . '.'] ?? null)) {
             ArrayUtility::mergeRecursiveWithOverrule($config, $currentFieldSuggestTsConfig[$queryTable . '.']);
         }
 
@@ -296,7 +306,7 @@ class SuggestWizardController
      */
     protected function getWhereClause(array $fieldConfig)
     {
-        if (!isset($fieldConfig['foreign_table'])) {
+        if (!isset($fieldConfig['foreign_table'], $fieldConfig['foreign_table_where'])) {
             return '';
         }
 

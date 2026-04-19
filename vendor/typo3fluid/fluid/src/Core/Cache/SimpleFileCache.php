@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Cache;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Cache;
 
 /**
  * Class SimpleFileCache
@@ -16,12 +17,11 @@ namespace TYPO3Fluid\Fluid\Core\Cache;
  */
 class SimpleFileCache implements FluidCacheInterface
 {
-
     /**
      * Default cache directory is in "cache/"
      * relative to the point of script execution.
      */
-    const DIRECTORY_DEFAULT = 'cache';
+    public const DIRECTORY_DEFAULT = 'cache';
 
     /**
      * @var string
@@ -50,13 +50,13 @@ class SimpleFileCache implements FluidCacheInterface
     }
 
     /**
-     * Gets an entry from the cache or NULL if the
-     * entry does not exist. Returns TRUE if the cached
-     * class file was included, FALSE if it does not
+     * Gets an entry from the cache or null if the
+     * entry does not exist. Returns true if the cached
+     * class file was included, false if it does not
      * exist in the cache directory.
      *
      * @param string $name
-     * @return boolean
+     * @return bool
      */
     public function get($name)
     {
@@ -64,7 +64,7 @@ class SimpleFileCache implements FluidCacheInterface
             return true;
         }
         $file = $this->getCachedFilePathAndFilename($name);
-        if (file_exists($file) && !class_exists($name)) {
+        if (file_exists($file)) {
             include_once $file;
             return true;
         }
@@ -77,7 +77,6 @@ class SimpleFileCache implements FluidCacheInterface
      *
      * @param string $name
      * @param mixed $value
-     * @return void
      * @throws \RuntimeException
      */
     public function set($name, $value)
@@ -92,8 +91,7 @@ class SimpleFileCache implements FluidCacheInterface
      * Flushes the cache either by entry or flushes
      * the entire cache if no entry is provided.
      *
-     * @param string|NULL $name
-     * @return void
+     * @param string|null $name
      */
     public function flush($name = null)
     {
@@ -108,7 +106,6 @@ class SimpleFileCache implements FluidCacheInterface
     }
 
     /**
-     * @codeCoverageIgnore
      * @return array
      */
     protected function getCachedFilenames()
@@ -118,7 +115,6 @@ class SimpleFileCache implements FluidCacheInterface
 
     /**
      * @param string $name
-     * @return void
      */
     protected function flushByName($name)
     {
@@ -127,7 +123,6 @@ class SimpleFileCache implements FluidCacheInterface
 
     /**
      * @param string $filename
-     * @return void
      */
     protected function flushByFilename($filename)
     {

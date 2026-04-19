@@ -28,11 +28,11 @@ class Context
     public $parser;
 
     /**
-     * @var InitiatorInterface
+     * @var ?InitiatorInterface
      */
     public $initiator;
 
-    public function __construct(HTML5 $parser, InitiatorInterface $initiator = null)
+    public function __construct(HTML5 $parser, ?InitiatorInterface $initiator = null)
     {
         $this->parser = $parser;
         $this->initiator = $initiator;

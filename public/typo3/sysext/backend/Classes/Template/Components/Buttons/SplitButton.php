@@ -159,9 +159,8 @@ class SplitButton extends AbstractButton
                 ' . $items['primary']->getIcon()->render('inline') . '
                 ' . htmlspecialchars($items['primary']->getTitle()) . '
             </button>
-            <button type="button" class="btn btn-sm btn-default dropdown-toggle" data-toggle="dropdown" aria-expanded="false">
-                <span class="caret"></span>
-                <span class="sr-only">Toggle Dropdown</span>
+            <button type="button" class="btn btn-sm btn-default dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
+                <span class="visually-hidden">Toggle Dropdown</span>
             </button>
             <ul class="dropdown-menu">';
 
@@ -173,15 +172,16 @@ class SplitButton extends AbstractButton
                     'href' => '#',
                     'data-name' => $option->getName(),
                     'data-value' => $option->getValue(),
-                    'data-form' => $option->getForm()
+                    'data-form' => $option->getForm(),
                 ];
 
                 if (!empty($option->getClasses())) {
                     $optionAttributes['class'] = $option->getClasses();
                 }
-                if (!empty($option->getOnClick())) {
+                if ($option->hasOnClick()) {
                     $optionAttributes['onclick'] = $option->getOnClick();
                 }
+                $optionAttributes['class'] = implode(' ', [$optionAttributes['class'] ?? '', 'dropdown-item']);
                 $optionAttributesString = '';
                 foreach ($optionAttributes as $key => $value) {
                     $optionAttributesString .= ' ' . htmlspecialchars($key) . '="' . htmlspecialchars($value) . '"';

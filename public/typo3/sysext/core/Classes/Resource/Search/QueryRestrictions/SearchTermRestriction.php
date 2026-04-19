@@ -17,6 +17,7 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Resource\Search\QueryRestrictions;
 
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\Query\Expression\CompositeExpression;
 use TYPO3\CMS\Core\Database\Query\Expression\ExpressionBuilder;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
@@ -71,7 +72,7 @@ class SearchTermRestriction implements QueryRestrictionInterface
         $searchTerm = (string)$this->searchDemand->getSearchTerm();
         $constraints = [];
 
-        $searchTermParts = str_getcsv($searchTerm, ' ');
+        $searchTermParts = str_getcsv($searchTerm, ' ', '"', '\\');
         foreach ($searchTermParts as $searchTermPart) {
             $searchTermPart = trim($searchTermPart);
             if ($searchTermPart === '') {
@@ -88,21 +89,21 @@ class SearchTermRestriction implements QueryRestrictionInterface
                 $evalRules = $fieldConfig['eval'] ?? '';
 
                 // Check whether search should be case-sensitive or not
-                if (is_array($fieldConfig['search']) && in_array('case', $fieldConfig['search'], true)) {
+                if (in_array('case', (array)($fieldConfig['search'] ?? []), true)) {
                     // case sensitive
                     $searchConstraint = $this->queryBuilder->expr()->andX(
                         $this->queryBuilder->expr()->like(
                             $tableAlias . '.' . $fieldName,
-                            $this->queryBuilder->createNamedParameter($like, \PDO::PARAM_STR)
+                            $this->queryBuilder->createNamedParameter($like, Connection::PARAM_STR)
                         )
                     );
                 } else {
                     $searchConstraint = $this->queryBuilder->expr()->andX(
-                    // case insensitive
+                        // case insensitive
                         $this->queryBuilder->expr()->comparison(
                             'LOWER(' . $this->queryBuilder->quoteIdentifier($tableAlias . '.' . $fieldName) . ')',
                             'LIKE',
-                            $this->queryBuilder->createNamedParameter(mb_strtolower($like), \PDO::PARAM_STR)
+                            $this->queryBuilder->createNamedParameter(mb_strtolower($like), Connection::PARAM_STR)
                         )
                     );
                 }

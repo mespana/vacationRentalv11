@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Core\FormProtection;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
@@ -55,9 +56,7 @@ class FormProtectionFactory
     /**
      * Private constructor to prevent instantiation.
      */
-    private function __construct()
-    {
-    }
+    private function __construct() {}
 
     /**
      * Gets a form protection instance for the requested type or class.
@@ -97,14 +96,21 @@ class FormProtectionFactory
     {
         if (self::isInstallToolSession() && ($type === 'default' || $type === 'installtool')) {
             $classNameAndConstructorArguments = [
-                InstallToolFormProtection::class
+                InstallToolFormProtection::class,
             ];
         } elseif (self::isFrontendSession() && ($type === 'default' || $type === 'frontend')) {
             $classNameAndConstructorArguments = [
                 FrontendFormProtection::class,
-                $GLOBALS['TSFE']->fe_user
+                $GLOBALS['TSFE']->fe_user,
             ];
         } elseif (self::isBackendSession() && ($type === 'default' || $type === 'backend')) {
+            $isAjaxCall = false;
+            $request = $GLOBALS['TYPO3_REQUEST'] ?? null;
+            if ($request instanceof ServerRequestInterface
+                && (bool)((int)$request->getAttribute('applicationType') & TYPO3_REQUESTTYPE_AJAX)
+            ) {
+                $isAjaxCall = true;
+            }
             $classNameAndConstructorArguments = [
                 BackendFormProtection::class,
                 $GLOBALS['BE_USER'],
@@ -112,13 +118,13 @@ class FormProtectionFactory
                 self::getMessageClosure(
                     $GLOBALS['LANG'],
                     GeneralUtility::makeInstance(FlashMessageService::class)->getMessageQueueByIdentifier(),
-                    (bool)(TYPO3_REQUESTTYPE & TYPO3_REQUESTTYPE_AJAX)
-                )
+                    $isAjaxCall
+                ),
             ];
         } else {
             // failed to use preferred type, disable form protection
             $classNameAndConstructorArguments = [
-                DisabledFormProtection::class
+                DisabledFormProtection::class,
             ];
         }
         return $classNameAndConstructorArguments;
@@ -131,7 +137,14 @@ class FormProtectionFactory
      */
     protected static function isInstallToolSession()
     {
-        return TYPO3_REQUESTTYPE & TYPO3_REQUESTTYPE_INSTALL;
+        $isInstallTool = false;
+        $request = $GLOBALS['TYPO3_REQUEST'] ?? null;
+        if ($request instanceof ServerRequestInterface
+            && (bool)((int)$request->getAttribute('applicationType') & TYPO3_REQUESTTYPE_INSTALL)
+        ) {
+            $isInstallTool = true;
+        }
+        return $isInstallTool;
     }
 
     /**
@@ -163,8 +176,7 @@ class FormProtectionFactory
      */
     public static function getMessageClosure(LanguageService $languageService, FlashMessageQueue $messageQueue, $isAjaxCall)
     {
-        return function () use ($languageService, $messageQueue, $isAjaxCall) {
-            /** @var FlashMessage $flashMessage */
+        return static function () use ($languageService, $messageQueue, $isAjaxCall) {
             $flashMessage = GeneralUtility::makeInstance(
                 FlashMessage::class,
                 $languageService->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:error.formProtection.tokenInvalid'),

@@ -1,12 +1,14 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
 
+namespace TYPO3Fluid\Fluid\Core\ViewHelper;
+
 use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
+use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\NodeInterface;
 use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 
@@ -17,8 +19,8 @@ use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
  *
  * To create a custom Condition ViewHelper, you need to subclass this class, and
  * implement your own render() method. Inside there, you should call $this->renderThenChild()
- * if the condition evaluated to TRUE, and $this->renderElseChild() if the condition evaluated
- * to FALSE.
+ * if the condition evaluated to true, and $this->renderElseChild() if the condition evaluated
+ * to false.
  *
  * Every Condition ViewHelper has a "then" and "else" argument, so it can be used like:
  * <[aConditionViewHelperName] .... then="condition true" else="condition false" />,
@@ -31,9 +33,8 @@ use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
  */
 abstract class AbstractConditionViewHelper extends AbstractViewHelper
 {
-
     /**
-     * @var boolean
+     * @var bool
      */
     protected $escapeOutput = false;
 
@@ -63,25 +64,43 @@ abstract class AbstractConditionViewHelper extends AbstractViewHelper
     }
 
     /**
-     * @param array $arguments
+     * @param array<string, mixed> $arguments
      * @param \Closure $renderChildrenClosure
      * @param RenderingContextInterface $renderingContext
      * @return mixed
      */
     public static function renderStatic(array $arguments, \Closure $renderChildrenClosure, RenderingContextInterface $renderingContext)
     {
-        if (static::verdict($arguments, $renderingContext)) {
+        $mainConditionVerdict = static::verdict($arguments, $renderingContext);
+        if ($mainConditionVerdict) {
+            // The condition argument evaluated to true. Return the "then" argument as string,
+            // execute f:then child or general body closure, or return empty string.
             if (isset($arguments['then'])) {
                 return $arguments['then'];
             }
-            if (isset($arguments['__thenClosure'])) {
-                return $arguments['__thenClosure']();
+            if (isset($arguments['__then'])) {
+                return $arguments['__then']();
             }
-        } elseif (!empty($arguments['__elseClosures'])) {
-            $elseIfClosures = isset($arguments['__elseifClosures']) ? $arguments['__elseifClosures'] : [];
-            return static::evaluateElseClosures($arguments['__elseClosures'], $elseIfClosures, $renderingContext);
-        } elseif (array_key_exists('else', $arguments)) {
+            return '';
+        }
+        if (!empty($arguments['__elseIf'])) {
+            // The condition argument evaluated to false. For each "f:else if",
+            // evaluate its condition and return its executed body closure if verdict is true.
+            foreach ($arguments['__elseIf'] as $elseIf) {
+                if ($elseIf['condition']()) {
+                    return $elseIf['body']();
+                }
+            }
+        }
+        if (isset($arguments['else'])) {
+            // The condition argument evaluated to false. If there
+            // is an else argument, return as string.
             return $arguments['else'];
+        }
+        if (!empty($arguments['__else'])) {
+            // The condition argument evaluated to false. If there is
+            // an f:else body closure, return its executed body.
+            return $arguments['__else']();
         }
         return '';
     }
@@ -91,7 +110,7 @@ abstract class AbstractConditionViewHelper extends AbstractViewHelper
      * requires a different (or faster) decision then this method is the one
      * to override and implement.
      *
-     * @param array $arguments
+     * @param array<string, mixed> $arguments
      * @param RenderingContextInterface $renderingContext
      * @return bool
      */
@@ -113,34 +132,14 @@ abstract class AbstractConditionViewHelper extends AbstractViewHelper
      * subclasses that will be using this base class in the future. Let this
      * be a warning if someone considers changing this method signature!
      *
-     * @deprecated Deprecated in favor of ClassName::verdict($arguments, renderingContext), will no longer be called in 3.0
-     * @param array|NULL $arguments
-     * @return boolean
+     * @deprecated Will be removed in v4 and no longer be called. Use verdict() instead.
+     * @param array<string, mixed> $arguments
+     * @return bool
      * @api
      */
     protected static function evaluateCondition($arguments = null)
     {
         return isset($arguments['condition']) && (bool)($arguments['condition']);
-    }
-
-    /**
-     * @param array $closures
-     * @param array $conditionClosures
-     * @param RenderingContextInterface $renderingContext
-     * @return string
-     */
-    private static function evaluateElseClosures(array $closures, array $conditionClosures, RenderingContextInterface $renderingContext)
-    {
-        foreach ($closures as $elseNodeIndex => $elseNodeClosure) {
-            if (!isset($conditionClosures[$elseNodeIndex])) {
-                return $elseNodeClosure();
-            } else {
-                if ($conditionClosures[$elseNodeIndex]()) {
-                    return $elseNodeClosure();
-                }
-            }
-        }
-        return '';
     }
 
     /**
@@ -172,9 +171,8 @@ abstract class AbstractConditionViewHelper extends AbstractViewHelper
 
         if ($elseViewHelperEncountered) {
             return '';
-        } else {
-            return $this->renderChildren();
         }
+        return $this->renderChildren();
     }
 
     /**
@@ -187,12 +185,11 @@ abstract class AbstractConditionViewHelper extends AbstractViewHelper
      */
     protected function renderElseChild()
     {
-
         if ($this->hasArgument('else')) {
             return $this->arguments['else'];
         }
 
-        /** @var ViewHelperNode|NULL $elseNode */
+        /** @var ViewHelperNode|null $elseNode */
         $elseNode = null;
         foreach ($this->viewHelperNode->getChildNodes() as $childNode) {
             if ($childNode instanceof ViewHelperNode
@@ -212,43 +209,120 @@ abstract class AbstractConditionViewHelper extends AbstractViewHelper
     }
 
     /**
-     * The compiled ViewHelper adds two new ViewHelper arguments: __thenClosure and __elseClosure.
-     * These contain closures which are be executed to render the then(), respectively else() case.
-     *
-     * @param string $argumentsName
-     * @param string $closureName
-     * @param string $initializationPhpCode
-     * @param ViewHelperNode $node
-     * @param TemplateCompiler $compiler
-     * @return string
+     * Optimized version combining default convert() / compile() into one
+     * method: The condition VHs dissect children and looks for then, else
+     * and elseif nodes, separates them and puts them into special "__"
+     * prefixed arguments. The default renderChildrenClosure is not needed
+     * and skipped.
      */
-    public function compile($argumentsName, $closureName, &$initializationPhpCode, ViewHelperNode $node, TemplateCompiler $compiler)
+    final public function convert(TemplateCompiler $templateCompiler): array
     {
-        $thenViewHelperEncountered = $elseViewHelperEncountered = false;
+        $node = $this->viewHelperNode;
+
+        $argumentsVariableName = $templateCompiler->variableName('arguments');
+        $argumentInitializationCode = sprintf('%s = [' . chr(10), $argumentsVariableName);
+
+        $accumulatedArgumentInitializationCode = '';
+        $arguments = $node->getArguments();
+        $argumentDefinitions = $node->getArgumentDefinitions();
+        foreach ($argumentDefinitions as $argumentName => $argumentDefinition) {
+            if (!array_key_exists($argumentName, $arguments)) {
+                // Argument *not* given to VH, use default value
+                $defaultValue = $argumentDefinition->getDefaultValue();
+                $argumentInitializationCode .= sprintf(
+                    '\'%s\' => %s,' . chr(10),
+                    $argumentName,
+                    is_array($defaultValue) && empty($defaultValue) ? '[]' : var_export($defaultValue, true),
+                );
+            } elseif ($arguments[$argumentName] instanceof NodeInterface) {
+                // Argument *is* given to VH and is a node, resolve
+                $converted = $arguments[$argumentName]->convert($templateCompiler);
+                $accumulatedArgumentInitializationCode .= $converted['initialization'];
+                $argumentInitializationCode .= sprintf(
+                    '\'%s\' => %s,' . chr(10),
+                    $argumentName,
+                    $converted['execution'],
+                );
+            } else {
+                // Argument *is* given to VH and is a simple type.
+                // @todo: Why is this not a node object as well? See f:if inline syntax tests.
+                $argumentInitializationCode .= sprintf(
+                    '\'%s\' => %s,' . chr(10),
+                    $argumentName,
+                    $arguments[$argumentName],
+                );
+            }
+        }
+
+        $thenChildEncountered = false;
+        $elseChildEncountered = false;
+        $elseIfCounter = 0;
+        $elseIfCode = '\'__elseIf\' => [' . chr(10);
         foreach ($node->getChildNodes() as $childNode) {
             if ($childNode instanceof ViewHelperNode) {
                 $viewHelperClassName = $childNode->getViewHelperClassName();
-                if (substr($viewHelperClassName, -14) === 'ThenViewHelper') {
-                    $thenViewHelperEncountered = true;
-                    $childNodesAsClosure = $compiler->wrapChildNodesInClosure($childNode);
-                    $initializationPhpCode .= sprintf('%s[\'__thenClosure\'] = %s;', $argumentsName, $childNodesAsClosure) . chr(10);
-                } elseif (substr($viewHelperClassName, -14) === 'ElseViewHelper') {
-                    $elseViewHelperEncountered = true;
-                    $childNodesAsClosure = $compiler->wrapChildNodesInClosure($childNode);
-                    $initializationPhpCode .= sprintf('%s[\'__elseClosures\'][] = %s;', $argumentsName, $childNodesAsClosure) . chr(10);
-                    $arguments = $childNode->getArguments();
-                    if (isset($arguments['if'])) {
-                        // The "else" has an argument, indicating it has a secondary (elseif) condition.
+                if (!$thenChildEncountered && str_ends_with($viewHelperClassName, 'ThenViewHelper')) {
+                    // If there are multiple f:then children, we pick the first one only.
+                    // This is in line with the non-compiled behavior.
+                    $thenChildEncountered = true;
+                    $argumentInitializationCode .= sprintf(
+                        '\'__then\' => %s,' . chr(10),
+                        $templateCompiler->wrapChildNodesInClosure($childNode),
+                    );
+                    continue;
+                }
+                if (str_ends_with($viewHelperClassName, 'ElseViewHelper')) {
+                    if (isset($childNode->getArguments()['if'])) {
+                        // This "f:else" has the "if" argument, indicating this is a secondary (elseif) condition.
                         // Compile a closure which will evaluate the condition.
-                        $elseIfConditionAsClosure = $compiler->wrapViewHelperNodeArgumentEvaluationInClosure($childNode, 'if');
-                        $initializationPhpCode .= sprintf('%s[\'__elseifClosures\'][] = %s;', $argumentsName, $elseIfConditionAsClosure) . chr(10);
+                        $elseIfCode .= sprintf(
+                            '    %s => [' . chr(10) .
+                            '        \'condition\' => %s,' . chr(10) .
+                            '        \'body\' => %s' . chr(10) .
+                            '    ],' . chr(10),
+                            $elseIfCounter,
+                            $templateCompiler->wrapViewHelperNodeArgumentEvaluationInClosure($childNode, 'if'),
+                            $templateCompiler->wrapChildNodesInClosure($childNode),
+                        );
+                        $elseIfCounter++;
+                        continue;
+                    }
+                    if (!$elseChildEncountered) {
+                        // If there are multiple f:else children, we pick the first one only.
+                        // This is in line with the non-compiled behavior.
+                        $elseChildEncountered = true;
+                        $argumentInitializationCode .= sprintf(
+                            '\'__else\' => %s,' . chr(10),
+                            $templateCompiler->wrapChildNodesInClosure($childNode),
+                        );
                     }
                 }
             }
         }
-        if (!$thenViewHelperEncountered && !$elseViewHelperEncountered && !isset($node->getArguments()['then'])) {
-            $initializationPhpCode .= sprintf('%s[\'__thenClosure\'] = %s;', $argumentsName, $closureName) . chr(10);
+        if (!$thenChildEncountered && $elseIfCounter === 0 && !$elseChildEncountered && !isset($node->getArguments()['then'])) {
+            // If there is no then argument, and there are neither "f:then", "f:else" nor "f:else if" children,
+            // then the entire body is considered the "then" child.
+            $argumentInitializationCode .= sprintf(
+                '\'__then\' => %s,' . chr(10),
+                $templateCompiler->wrapChildNodesInClosure($node),
+            );
         }
-        return parent::compile($argumentsName, $closureName, $initializationPhpCode, $node, $compiler);
+
+        if ($elseIfCounter > 0) {
+            $elseIfCode .= '],' . chr(10);
+            $argumentInitializationCode .= $elseIfCode;
+        }
+        $argumentInitializationCode .= '];' . chr(10);
+
+        return [
+            'initialization' => '// Rendering ViewHelper ' . $node->getViewHelperClassName() . chr(10) .
+                $accumulatedArgumentInitializationCode . chr(10) .
+                $argumentInitializationCode,
+            'execution' => sprintf(
+                '%s::renderStatic(%s, static fn() => \'\', $renderingContext)' . chr(10),
+                get_class($this),
+                $argumentsVariableName,
+            ),
+        ];
     }
 }

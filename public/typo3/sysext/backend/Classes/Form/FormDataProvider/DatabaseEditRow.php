@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Backend\Form\FormDataProvider;
 
+use TYPO3\CMS\Backend\Form\Exception\DatabaseRecordException;
 use TYPO3\CMS\Backend\Form\Exception\DatabaseRecordWorkspaceDeletePlaceholderException;
 use TYPO3\CMS\Backend\Form\FormDataProviderInterface;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
@@ -32,6 +33,7 @@ class DatabaseEditRow extends AbstractDatabaseRecordProvider implements FormData
      * @return array
      * @throws \UnexpectedValueException
      * @throws DatabaseRecordWorkspaceDeletePlaceholderException
+     * @throws DatabaseRecordException
      */
     public function addData(array $result)
     {
@@ -61,9 +63,6 @@ class DatabaseEditRow extends AbstractDatabaseRecordProvider implements FormData
             );
         }
 
-        // Warning: By reference! In case the record is in a workspace, the -1 in pid will be
-        // changed to the real pid of the life record here.
-        BackendUtility::fixVersioningPid($result['tableName'], $databaseRow);
         $result['databaseRow'] = $databaseRow;
 
         return $result;

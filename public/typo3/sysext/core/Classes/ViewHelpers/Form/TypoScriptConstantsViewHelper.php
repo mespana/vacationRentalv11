@@ -48,7 +48,7 @@ class TypoScriptConstantsViewHelper extends AbstractTagBasedViewHelper
         'small' => 'renderSmallTextField',
         'string' => 'renderTextField',
         'input' => 'renderTextField', // only for backwards compatibility, many extensions depend on that
-        'default' => 'renderTextField' // only for backwards compatibility, many extensions depend on that
+        'default' => 'renderTextField', // only for backwards compatibility, many extensions depend on that
     ];
 
     /**
@@ -125,9 +125,6 @@ class TypoScriptConstantsViewHelper extends AbstractTagBasedViewHelper
             <div class="form-wizards-element">
                 <input class="form-control t3js-color-input formengine-colorpickerelement t3js-color-picker" type="text"
                   name="' . htmlspecialchars($elementName) . '" value="' . $this->tag->getAttribute('value') . '"/>
-                <script>
-                    require([\'TYPO3/CMS/Backend/ColorPicker\'], function(ColorPicker){ColorPicker.initialize()});
-                </script>
             </div>';
 
         return $output;
@@ -182,7 +179,7 @@ class TypoScriptConstantsViewHelper extends AbstractTagBasedViewHelper
         $this->tag->setTagName('select');
         $this->addIdAttribute($configuration);
         $this->tag->addAttribute('name', $this->getFieldName($configuration));
-        $this->tag->addAttribute('class', 'form-control');
+        $this->tag->addAttribute('class', 'form-select');
         $optionValueArray = $configuration['generic'];
         $output = '';
         $languageService = $this->getLanguageService();
@@ -275,6 +272,7 @@ class TypoScriptConstantsViewHelper extends AbstractTagBasedViewHelper
     public function renderCheckbox(array $configuration): string
     {
         $this->tag->addAttribute('type', 'checkbox');
+        $this->tag->addAttribute('class', 'form-check-input');
         $this->tag->addAttribute('name', $this->getFieldName($configuration));
         $this->tag->addAttribute('value', 1);
         $this->addIdAttribute($configuration);
@@ -282,7 +280,7 @@ class TypoScriptConstantsViewHelper extends AbstractTagBasedViewHelper
             $this->tag->addAttribute('checked', 'checked');
         }
         $hiddenField = $this->renderHiddenFieldForEmptyValue($configuration);
-        return '<div class="checkbox">' . $hiddenField . '<label>' . $this->tag->render() . '</label></div>';
+        return '<div class="form-check">' . $hiddenField . $this->tag->render() . '</div>';
     }
 
     /**
@@ -297,7 +295,7 @@ class TypoScriptConstantsViewHelper extends AbstractTagBasedViewHelper
         $userFunctionParams = [
             'fieldName' => $this->getFieldName($configuration),
             'fieldValue' => $configuration['value'],
-            'propertyName' => $configuration['name']
+            'propertyName' => $configuration['name'],
         ];
         return (string)GeneralUtility::callUserFunction($userFunction, $userFunctionParams, $this);
     }

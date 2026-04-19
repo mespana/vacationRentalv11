@@ -16,10 +16,8 @@
 namespace TYPO3\CMS\Recordlist\LinkHandler;
 
 use Psr\Http\Message\ServerRequestInterface;
-use TYPO3\CMS\Backend\Tree\View\ElementBrowserFolderTreeView;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\LinkHandling\LinkService;
-use TYPO3\CMS\Core\Page\PageRenderer;
 use TYPO3\CMS\Core\Resource\File;
 use TYPO3\CMS\Core\Resource\FileInterface;
 use TYPO3\CMS\Core\Resource\Filter\FileExtensionFilter;
@@ -98,29 +96,46 @@ class FileLinkHandler extends AbstractLinkHandler implements LinkHandlerInterfac
      */
     public function render(ServerRequestInterface $request)
     {
-        GeneralUtility::makeInstance(PageRenderer::class)->loadRequireJsModule('TYPO3/CMS/Recordlist/FileLinkHandler');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Recordlist/FileLinkHandler');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Viewport/ResizableNavigation');
+        $this->pageRenderer->loadRequireJsModule('TYPO3/CMS/Backend/Tree/FileStorageBrowser');
 
-        /** @var ElementBrowserFolderTreeView $folderTree */
-        $folderTree = GeneralUtility::makeInstance(ElementBrowserFolderTreeView::class);
-        $folderTree->setLinkParameterProvider($this);
-        $this->view->assign('tree', $folderTree->getBrowsableTree());
+        $this->view->assign('initialNavigationWidth', $this->getBackendUser()->uc['selector']['navigation']['width'] ?? 250);
+        $this->view->assign('contentOnly', (bool)($request->getQueryParams()['contentOnly'] ?? false));
+        $this->view->assign('treeActions', ($this->mode === 'folder') ? ['link'] : []);
 
         $this->expandFolder = $request->getQueryParams()['expandFolder'] ?? null;
-        if (!empty($this->linkParts) && !isset($this->expandFolder)) {
-            $this->expandFolder = $this->linkParts['url'][$this->mode];
-            if ($this->expandFolder instanceof File) {
-                $this->expandFolder = $this->expandFolder->getParentFolder();
-            }
-            if ($this->expandFolder instanceof Folder) {
-                $this->expandFolder = $this->expandFolder->getCombinedIdentifier();
+        if (!isset($this->expandFolder)) {
+            if (!empty($this->linkParts)) {
+                $fileOrFolder = $this->linkParts['url'][$this->mode];
+                if ($fileOrFolder instanceof File) {
+                    $fileOrFolder = $fileOrFolder->getParentFolder();
+                }
+                if ($fileOrFolder instanceof Folder) {
+                    $this->expandFolder = $fileOrFolder->getCombinedIdentifier();
+                }
+            } else {
+                // Look up in the user's session which folder was opened the last time
+                $moduleSessionData = $this->getBackendUser()->getModuleData('browse_links.php', 'ses');
+                $this->expandFolder = $moduleSessionData['expandFolder'] ?? null;
             }
         }
 
         // Create upload/create folder forms, if a path is given
         $selectedFolder = $this->getSelectedFolder($this->expandFolder);
+        if ($selectedFolder && $selectedFolder->getStorage()->isFallbackStorage()) {
+            $selectedFolder = false;
+        }
 
         // Build the file upload and folder creation form
         if ($selectedFolder) {
+            // If a folder is found, store it in the session to continue where the editor left off the last time
+            if ($selectedFolder->checkActionPermission('read')) {
+                $moduleSessionData = $this->getBackendUser()->getModuleData('browse_links.php', 'ses') ?: [];
+                $moduleSessionData['expandFolder'] = $selectedFolder->getCombinedIdentifier();
+                $this->getBackendUser()->pushModuleData('browse_links.php', $moduleSessionData);
+            }
+
             $folderUtilityRenderer = GeneralUtility::makeInstance(FolderUtilityRenderer::class, $this);
             $uploadForm = $this->mode === 'file' ? $folderUtilityRenderer->uploadForm($selectedFolder, []) : '';
             $createFolder = $folderUtilityRenderer->createFolder($selectedFolder);
@@ -137,7 +152,8 @@ class FileLinkHandler extends AbstractLinkHandler implements LinkHandlerInterfac
             }
         }
 
-        return $this->view->render(ucfirst($this->mode));
+        $this->view->setTemplate(ucfirst($this->mode));
+        return '';
     }
 
     /**
@@ -179,7 +195,6 @@ class FileLinkHandler extends AbstractLinkHandler implements LinkHandlerInterfac
     protected function getFolderContent(Folder $folder, $extensionList)
     {
         if ($extensionList !== '') {
-            /** @var FileExtensionFilter $filter */
             $filter = GeneralUtility::makeInstance(FileExtensionFilter::class);
             $filter->setAllowedFileExtensions($extensionList);
             $folder->setFileAndFolderNameFilters([[$filter, 'filterFileList']]);
@@ -212,7 +227,7 @@ class FileLinkHandler extends AbstractLinkHandler implements LinkHandlerInterfac
             'size' => $size,
             'name' => $fileOrFolderObject->getName(),
             'url'  => GeneralUtility::makeInstance(LinkService::class)->asString(['type' => LinkService::TYPE_FILE, 'file' => $fileOrFolderObject]),
-            'title' => GeneralUtility::fixed_lgd_cs($fileOrFolderObject->getName(), (int)$this->getBackendUser()->uc['titleLen'])
+            'title' => GeneralUtility::fixed_lgd_cs($fileOrFolderObject->getName(), (int)$this->getBackendUser()->uc['titleLen']),
         ];
     }
 
@@ -221,9 +236,12 @@ class FileLinkHandler extends AbstractLinkHandler implements LinkHandlerInterfac
      */
     public function getBodyTagAttributes()
     {
-        return [
-            'data-current-link' => GeneralUtility::makeInstance(LinkService::class)->asString(['type' => LinkService::TYPE_FILE, 'file' => $this->linkParts['url']['file']])
-        ];
+        if (isset($this->linkParts['url']['file'])) {
+            return [
+                'data-current-link' => GeneralUtility::makeInstance(LinkService::class)->asString(['type' => LinkService::TYPE_FILE, 'file' => $this->linkParts['url']['file']]),
+            ];
+        }
+        return [];
     }
 
     /**
@@ -234,7 +252,7 @@ class FileLinkHandler extends AbstractLinkHandler implements LinkHandlerInterfac
     public function getUrlParameters(array $values)
     {
         $parameters = [
-            'expandFolder' => $values['identifier'] ?? $this->expandFolder
+            'expandFolder' => $values['identifier'] ?? $this->expandFolder,
         ];
         return array_merge($this->linkBrowser->getUrlParameters($values), $parameters);
     }
@@ -263,7 +281,7 @@ class FileLinkHandler extends AbstractLinkHandler implements LinkHandlerInterfac
      * Returns the currently selected folder, or th default upload folder
      *
      * @param string $folderIdentifier
-     * @return mixed the folder object or false if nothing was found
+     * @return Folder|false the folder object or false if nothing was found
      */
     protected function getSelectedFolder($folderIdentifier = '')
     {

@@ -35,7 +35,10 @@ class ModuleLoader
     /**
      * After the init() function this array will contain the structure of available modules for the backend user.
      *
-     * @var array
+     * @var array<string, array|bool|string>
+     * @todo Restrict property visibility to `protected` in TYPO3 v12.0
+     * @internal
+     * @private
      */
     public $modules = [];
 
@@ -81,14 +84,22 @@ class ModuleLoader
     protected $moduleLabels = [];
 
     /**
+     * @return array<string, array|bool|string>
+     */
+    public function getModules(): array
+    {
+        return $this->modules;
+    }
+
+    /**
      * Init.
      * The outcome of the load() function will be a $this->modules array populated with the backend module structure available to the BE_USER
      * Further the global var $LANG will have labels and images for the modules loaded in an internal array.
      *
      * @param array $modulesArray Should be the global var $TBE_MODULES, $BE_USER can optionally be set to an alternative Backend user object than the global var $BE_USER (which is the currently logged in user)
-     * @param BackendUserAuthentication $beUser Optional backend user object to use. If not set, the global BE_USER object is used.
+     * @param BackendUserAuthentication $beUser|null Optional backend user object to use. If not set, the global BE_USER object is used.
      */
-    public function load($modulesArray, BackendUserAuthentication $beUser = null)
+    public function load($modulesArray, ?BackendUserAuthentication $beUser = null)
     {
         // Setting the backend user for use internally
         $this->BE_USER = $beUser ?: $GLOBALS['BE_USER'];
@@ -156,7 +167,6 @@ class ModuleLoader
         $finalModuleConfiguration['name'] = $name;
         // Language processing. This will add module labels and image reference to the internal ->moduleLabels array of the LANG object.
         $this->addLabelsForModule($name, $finalModuleConfiguration['labels'] ?? $setupInformation['labels']);
-        /** @var \TYPO3\CMS\Backend\Routing\UriBuilder $uriBuilder */
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         if (isset($setupInformation['configuration']['routeTarget'])) {
             $finalModuleConfiguration['script'] = (string)$uriBuilder->buildUriFromRoute($name);
@@ -164,6 +174,13 @@ class ModuleLoader
             $finalModuleConfiguration['script'] = (string)$uriBuilder->buildUriFromRoute('dummy');
         }
 
+        if (isset($setupInformation['configuration']['component'])) {
+            $finalModuleConfiguration['component'] = $setupInformation['configuration']['component'];
+        } else {
+            $finalModuleConfiguration['component'] = 'TYPO3/CMS/Backend/Module/Iframe';
+        }
+
+        // @deprecated since TYPO3 v11, will be removed in TYPO3 v12.0
         if (!empty($setupInformation['configuration']['navigationFrameModule'])) {
             $finalModuleConfiguration['navFrameScript'] = (string)$uriBuilder->buildUriFromRoute(
                 $setupInformation['configuration']['navigationFrameModule'],
@@ -175,8 +192,8 @@ class ModuleLoader
 
         // Check if this is a submodule
         $mainModule = '';
-        if (strpos($name, '_') !== false) {
-            [$mainModule, ] = explode('_', $name, 2);
+        if (str_contains($name, '_')) {
+            [$mainModule] = explode('_', $name, 2);
         }
 
         // check if there is a navigation component (like the pagetree)
@@ -184,8 +201,7 @@ class ModuleLoader
             $finalModuleConfiguration['navigationComponentId'] = $this->navigationComponents[$name]['componentId'];
         } elseif ($mainModule
             && is_array($this->navigationComponents[$mainModule] ?? false)
-            && $setupInformation['configuration']['inheritNavigationComponentFromMainModule'] !== false) {
-
+            && ($setupInformation['configuration']['inheritNavigationComponentFromMainModule'] ?? null) !== false) {
             // navigation component can be overridden by the main module component
             $finalModuleConfiguration['navigationComponentId'] = $this->navigationComponents[$mainModule]['componentId'];
         }
@@ -203,7 +219,7 @@ class ModuleLoader
     {
         $moduleSetupInformation = [
             'configuration' => [],
-            'labels' => []
+            'labels' => [],
         ];
 
         $moduleConfiguration = !empty($GLOBALS['TBE_MODULES']['_configuration'][$moduleName])
@@ -247,19 +263,19 @@ class ModuleLoader
         }
         $access = strtolower($MCONF['access']);
         // Check if this module is only allowed by system maintainers (= admins who are in the list of system maintainers)
-        if (strpos($MCONF['access'], BackendUserAuthentication::ROLE_SYSTEMMAINTAINER) !== false) {
+        if (str_contains($MCONF['access'], BackendUserAuthentication::ROLE_SYSTEMMAINTAINER)) {
             return $this->BE_USER->isSystemMaintainer();
         }
         // Checking if admin-access is required
         // If admin-permissions is required then return TRUE if user is admin
-        if (strpos($access, 'admin') !== false && $this->BE_USER->isAdmin()) {
+        if (str_contains($access, 'admin') && $this->BE_USER->isAdmin()) {
             return true;
         }
         // This will add modules to the select-lists of user and groups
-        if (strpos($access, 'user') !== false) {
+        if (str_contains($access, 'user')) {
             $this->modListUser[] = $name;
         }
-        if (strpos($access, 'group') !== false) {
+        if (str_contains($access, 'group')) {
             $this->modListGroup[] = $name;
         }
         // This checks if a user is permitted to access the module
@@ -284,9 +300,8 @@ class ModuleLoader
         }
         $status = true;
         if (!empty($MCONF['workspaces'])) {
-            $status = $this->BE_USER->workspace === 0 && GeneralUtility::inList($MCONF['workspaces'], 'online')
-                || $this->BE_USER->workspace === -1 && GeneralUtility::inList($MCONF['workspaces'], 'offline')
-                || $this->BE_USER->workspace > 0 && GeneralUtility::inList($MCONF['workspaces'], 'custom');
+            $status = ($this->BE_USER->workspace === 0 && GeneralUtility::inList($MCONF['workspaces'], 'online'))
+                || ($this->BE_USER->workspace > 0 && GeneralUtility::inList($MCONF['workspaces'], 'custom'));
         } elseif ($this->BE_USER->workspace === -99) {
             $status = false;
         }
@@ -298,7 +313,7 @@ class ModuleLoader
      * Returns an array where the keys are names of the module and the values may be TRUE (only module) or an array (of submodules)
      *
      * @param array $arr ModuleArray ($TBE_MODULES)
-     * @return array Output structure with available modules
+     * @return array<string, int|string> Output structure with available modules
      */
     public function parseModulesArray($arr)
     {
@@ -380,9 +395,9 @@ class ModuleLoader
                 $this->addLabelsForModule($moduleName, $labels['default']['ll_ref']);
             } else {
                 $this->moduleLabels[$moduleName] = [
-                    'shortdescription' => $labels[$language]['labels']['tablabel'] ?? $labels['default']['labels']['tablabel'],
-                    'description' => $labels[$language]['labels']['tabdescr'] ?? $labels['default']['labels']['tabdescr'],
-                    'title' => $labels[$language]['tabs']['tab'] ?? $labels['default']['tabs']['tab'],
+                    'shortdescription' => $labels[$language]['labels']['tablabel'] ?? $labels['default']['labels']['tablabel'] ?? '',
+                    'description' => $labels[$language]['labels']['tabdescr'] ?? $labels['default']['labels']['tabdescr'] ?? '',
+                    'title' => $labels[$language]['tabs']['tab'] ?? $labels['default']['tabs']['tab'] ?? '',
                 ];
             }
         }

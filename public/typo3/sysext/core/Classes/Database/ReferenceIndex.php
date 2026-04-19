@@ -15,34 +15,28 @@
 
 namespace TYPO3\CMS\Core\Database;
 
-use Doctrine\DBAL\DBALException;
+use Doctrine\DBAL\Exception as DBALException;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
 use Psr\Log\LogLevel;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Backend\View\ProgressListenerInterface;
-use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Configuration\FlexForm\FlexFormTools;
 use TYPO3\CMS\Core\Database\Platform\PlatformInformation;
+use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\DataHandling\DataHandler;
 use TYPO3\CMS\Core\DataHandling\Event\IsTableExcludedFromReferenceIndexEvent;
+use TYPO3\CMS\Core\DataHandling\SoftReference\SoftReferenceParserFactory;
 use TYPO3\CMS\Core\Registry;
+use TYPO3\CMS\Core\Utility\ArrayUtility;
+use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Versioning\VersionState;
 
 /**
  * Reference index processing and relation extraction
  *
- * NOTICE: When the reference index is updated for an offline version the results may not be correct.
- * First, lets assumed that the reference update happens in LIVE workspace (ALWAYS update from Live workspace if you analyze whole database!)
- * Secondly, lets assume that in a Draft workspace you have changed the data structure of a parent page record - this is (in TemplaVoila) inherited by subpages.
- * When in the LIVE workspace the data structure for the records/pages in the offline workspace will not be evaluated to the right one simply because the data
- * structure is taken from a rootline traversal and in the Live workspace that will NOT include the changed DataStructure! Thus the evaluation will be based
- * on the Data Structure set in the Live workspace!
- * Somehow this scenario is rarely going to happen. Yet, it is an inconsistency and I see now practical way to handle it - other than simply ignoring
- * maintaining the index for workspace records. Or we can say that the index is precise for all Live elements while glitches might happen in an offline workspace?
- * Anyway, I just wanted to document this finding - I don't think we can find a solution for it. And its very TemplaVoila specific.
+ * @internal Extensions shouldn't fiddle with the reference index themselves, it's task of DataHandler to do this.
  */
 class ReferenceIndex implements LoggerAwareInterface
 {
@@ -61,9 +55,9 @@ class ReferenceIndex implements LoggerAwareInterface
      * @see updateRefIndexTable()
      * @see shouldExcludeTableFromReferenceIndex()
      */
-    protected static $excludedTables = [
+    protected array $excludedTables = [
         'sys_log' => true,
-        'tx_extensionmanager_domain_model_extension' => true
+        'tx_extensionmanager_domain_model_extension' => true,
     ];
 
     /**
@@ -76,23 +70,15 @@ class ReferenceIndex implements LoggerAwareInterface
      * @see fetchTableRelationFields()
      * @see shouldExcludeTableColumnFromReferenceIndex()
      */
-    protected static $excludedColumns = [
+    protected array $excludedColumns = [
         'uid' => true,
         'perms_userid' => true,
         'perms_groupid' => true,
         'perms_user' => true,
         'perms_group' => true,
         'perms_everybody' => true,
-        'pid' => true
+        'pid' => true,
     ];
-
-    /**
-     * Fields of tables that could contain relations are cached per table. This is the prefix for the cache entries since
-     * the runtimeCache has a global scope.
-     *
-     * @var string
-     */
-    protected static $cachePrefixTableRelationFields = 'core-refidx-tblRelFields-';
 
     /**
      * This array holds the FlexForm references of a record
@@ -102,24 +88,14 @@ class ReferenceIndex implements LoggerAwareInterface
      * @see FlexFormTools::traverseFlexFormXMLData()
      * @see getRelations_flexFormCallBack()
      */
-    public $temp_flexRelations = [];
+    protected $temp_flexRelations = [];
 
     /**
-     * An index of all found references of a single record created in createEntryData() and accumulated in generateRefIndexData()
+     * An index of all found references of a single record
      *
      * @var array
-     * @see createEntryData()
-     * @see generateRefIndexData()
      */
-    public $relations = [];
-
-    /**
-     * A cache to avoid that identical rows are refetched from the database
-     *
-     * @var array
-     * @see getRecordRawCached()
-     */
-    protected $recordCache = [];
+    protected $relations = [];
 
     /**
      * Number which we can increase if a change in the code means we will have to force a re-generation of the index.
@@ -127,40 +103,27 @@ class ReferenceIndex implements LoggerAwareInterface
      * @var int
      * @see updateRefIndexTable()
      */
-    public $hashVersion = 1;
+    protected $hashVersion = 1;
 
     /**
      * Current workspace id
-     *
-     * @var int
      */
-    protected $workspaceId = 0;
+    protected int $workspaceId = 0;
 
     /**
-     * Runtime Cache to store and retrieve data computed for a single request
-     *
-     * @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface
+     * A list of fields that may contain relations per TCA table.
+     * This is either ['*'] or an array of single field names. The list
+     * depends on TCA and is built when a first table row is handled.
      */
-    protected $runtimeCache;
+    protected array $tableRelationFieldCache = [];
 
-    /**
-     * Enables $runtimeCache and $recordCache
-     * @var bool
-     */
-    protected $useRuntimeCache = false;
+    protected EventDispatcherInterface $eventDispatcher;
+    protected SoftReferenceParserFactory $softReferenceParserFactory;
 
-    /**
-     * @var EventDispatcherInterface
-     */
-    protected $eventDispatcher;
-
-    /**
-     * @param EventDispatcherInterface $eventDispatcher
-     */
-    public function __construct(EventDispatcherInterface $eventDispatcher = null)
+    public function __construct(?EventDispatcherInterface $eventDispatcher = null, ?SoftReferenceParserFactory $softReferenceParserFactory = null)
     {
-        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::getContainer()->get(EventDispatcherInterface::class);
-        $this->runtimeCache = GeneralUtility::makeInstance(CacheManager::class)->getCache('runtime');
+        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::makeInstance(EventDispatcherInterface::class);
+        $this->softReferenceParserFactory = $softReferenceParserFactory ?? GeneralUtility::makeInstance(SoftReferenceParserFactory::class);
     }
 
     /**
@@ -179,9 +142,8 @@ class ReferenceIndex implements LoggerAwareInterface
      *
      * @return int
      * @see updateRefIndexTable()
-     * @see createEntryData()
      */
-    public function getWorkspaceId()
+    protected function getWorkspaceId()
     {
         return $this->workspaceId;
     }
@@ -203,7 +165,7 @@ class ReferenceIndex implements LoggerAwareInterface
         $result = [
             'keptNodes' => 0,
             'deletedNodes' => 0,
-            'addedNodes' => 0
+            'addedNodes' => 0,
         ];
 
         $uid = $uid ? (int)$uid : 0;
@@ -216,15 +178,7 @@ class ReferenceIndex implements LoggerAwareInterface
             return $result;
         }
 
-        // Fetch tableRelationFields and save them in cache if not there yet
-        $cacheId = static::$cachePrefixTableRelationFields . $tableName;
-        $tableRelationFields = $this->useRuntimeCache ? $this->runtimeCache->get($cacheId) : false;
-        if ($tableRelationFields === false) {
-            $tableRelationFields = $this->fetchTableRelationFields($tableName);
-            if ($this->useRuntimeCache) {
-                $this->runtimeCache->set($cacheId, $tableRelationFields);
-            }
-        }
+        $tableRelationFields = $this->fetchTableRelationFields($tableName);
 
         $connectionPool = GeneralUtility::makeInstance(ConnectionPool::class);
         $connection = $connectionPool->getConnectionForTable('sys_refindex');
@@ -234,21 +188,21 @@ class ReferenceIndex implements LoggerAwareInterface
         $queryBuilder = $connection->createQueryBuilder();
         $queryBuilder->getRestrictions()->removeAll();
         $queryResult = $queryBuilder->select('hash')->from('sys_refindex')->where(
-            $queryBuilder->expr()->eq('tablename', $queryBuilder->createNamedParameter($tableName, \PDO::PARAM_STR)),
-            $queryBuilder->expr()->eq('recuid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)),
+            $queryBuilder->expr()->eq('tablename', $queryBuilder->createNamedParameter($tableName, Connection::PARAM_STR)),
+            $queryBuilder->expr()->eq('recuid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)),
             $queryBuilder->expr()->eq(
                 'workspace',
-                $queryBuilder->createNamedParameter($this->getWorkspaceId(), \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter($this->getWorkspaceId(), Connection::PARAM_INT)
             )
-        )->execute();
+        )->executeQuery();
         $currentRelationHashes = [];
-        while ($relation = $queryResult->fetch()) {
+        while ($relation = $queryResult->fetchAssociative()) {
             $currentRelationHashes[$relation['hash']] = true;
         }
 
-        // If the table has fields which could contain relations and the record does exist (including deleted-flagged)
-        if ($tableRelationFields !== '') {
-            $existingRecord = $this->getRecordRawCached($tableName, $uid);
+        // If the table has fields which could contain relations and the record does exist
+        if ($tableRelationFields !== []) {
+            $existingRecord = $this->getRecord($tableName, $uid);
             if ($existingRecord) {
                 // Table has relation fields and record exists - get relations
                 $this->relations = [];
@@ -305,43 +259,13 @@ class ReferenceIndex implements LoggerAwareInterface
                                     $queryBuilder->createNamedParameter($chunk, Connection::PARAM_STR_ARRAY)
                                 )
                             )
-                            ->execute();
+                            ->executeStatement();
                     }
                 }
             }
         }
 
         return $result;
-    }
-
-    /**
-     * Returns array of arrays with an index of all references found in record from table/uid
-     * If the result is used to update the sys_refindex table then no workspaces must be applied (no workspace overlay anywhere!)
-     *
-     * @param string $tableName Table name from $GLOBALS['TCA']
-     * @param int $uid Record UID
-     * @return array|null Index Rows
-     */
-    public function generateRefIndexData($tableName, $uid)
-    {
-        if (!isset($GLOBALS['TCA'][$tableName])) {
-            return null;
-        }
-
-        $this->relations = [];
-
-        $record = null;
-        $uid = $uid ? (int)$uid : 0;
-        if ($uid) {
-            // Get raw record from DB
-            $record = $this->getRecordRawCached($tableName, $uid);
-        }
-
-        if (!is_array($record)) {
-            return null;
-        }
-
-        return $this->generateDataUsingRecord($tableName, $record);
     }
 
     /**
@@ -359,17 +283,13 @@ class ReferenceIndex implements LoggerAwareInterface
             ->where(
                 $queryBuilder->expr()->eq(
                     'ref_table',
-                    $queryBuilder->createNamedParameter($tableName, \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($tableName, Connection::PARAM_STR)
                 ),
                 $queryBuilder->expr()->eq(
                     'ref_uid',
-                    $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
-                ),
-                $queryBuilder->expr()->eq(
-                    'deleted',
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                 )
-            )->execute()->fetchColumn(0);
+            )->executeQuery()->fetchOne();
     }
 
     /**
@@ -382,89 +302,38 @@ class ReferenceIndex implements LoggerAwareInterface
     protected function generateDataUsingRecord(string $tableName, array $record): array
     {
         $this->relations = [];
-
-        if (BackendUtility::isTableWorkspaceEnabled($tableName)) {
-            // Never write relations for t3ver_state = 1 and t3ver_state = 3 placeholder records
-            $versionState = VersionState::cast($record['t3ver_state']);
-            if ($versionState->equals(VersionState::NEW_PLACEHOLDER) || $versionState->equals(VersionState::MOVE_PLACEHOLDER)) {
-                return [];
-            }
-        }
-
-        // Is the record deleted?
-        $deleteField = $GLOBALS['TCA'][$tableName]['ctrl']['delete'];
-        $deleted = $deleteField && $record[$deleteField] ? 1 : 0;
-
         // Get all relations from record:
         $recordRelations = $this->getRelations($tableName, $record);
         // Traverse those relations, compile records to insert in table:
         foreach ($recordRelations as $fieldName => $fieldRelations) {
             // Based on type
-            switch ((string)$fieldRelations['type']) {
+            switch ($fieldRelations['type'] ?? '') {
                 case 'db':
-                    $this->createEntryDataForDatabaseRelationsUsingRecord($tableName, $record, $fieldName, '', $deleted, $fieldRelations['itemArray']);
+                    $this->createEntryDataForDatabaseRelationsUsingRecord($tableName, $record, $fieldName, '', $fieldRelations['itemArray']);
                     break;
                 case 'flex':
                     // DB references in FlexForms
                     if (is_array($fieldRelations['flexFormRels']['db'])) {
                         foreach ($fieldRelations['flexFormRels']['db'] as $flexPointer => $subList) {
-                            $this->createEntryDataForDatabaseRelationsUsingRecord($tableName, $record, $fieldName, $flexPointer, $deleted, $subList);
+                            $this->createEntryDataForDatabaseRelationsUsingRecord($tableName, $record, $fieldName, $flexPointer, $subList);
                         }
                     }
                     // Soft references in FlexForms
                     // @todo #65464 Test correct handling of soft references in FlexForms
                     if (is_array($fieldRelations['flexFormRels']['softrefs'])) {
                         foreach ($fieldRelations['flexFormRels']['softrefs'] as $flexPointer => $subList) {
-                            $this->createEntryDataForSoftReferencesUsingRecord($tableName, $record, $fieldName, $flexPointer, $deleted, $subList['keys']);
+                            $this->createEntryDataForSoftReferencesUsingRecord($tableName, $record, $fieldName, $flexPointer, $subList['keys']);
                         }
                     }
                     break;
             }
             // Soft references in the field
-            if (is_array($fieldRelations['softrefs'])) {
-                $this->createEntryDataForSoftReferencesUsingRecord($tableName, $record, $fieldName, '', $deleted, $fieldRelations['softrefs']['keys']);
+            if (is_array($fieldRelations['softrefs']['keys'] ?? false)) {
+                $this->createEntryDataForSoftReferencesUsingRecord($tableName, $record, $fieldName, '', $fieldRelations['softrefs']['keys']);
             }
         }
 
         return array_filter($this->relations);
-    }
-
-    /**
-     * Create array with field/value pairs ready to insert in database.
-     * The "hash" field is a fingerprint value across this table.
-     *
-     * @param string $table Tablename of source record (where reference is located)
-     * @param int $uid UID of source record (where reference is located)
-     * @param string $field Fieldname of source record (where reference is located)
-     * @param string $flexPointer Pointer to location inside FlexForm structure where reference is located in [field]
-     * @param int $deleted Whether record is deleted-flagged or not
-     * @param string $ref_table For database references; the tablename the reference points to. Special keyword "_STRING" indicates some special usage (typ. softreference) where "ref_string" is used for the value.
-     * @param int $ref_uid For database references; The UID of the record (zero "ref_table" is "_STRING")
-     * @param string $ref_string For "_STRING" references: The string.
-     * @param int $sort The sorting order of references if many (the "group" or "select" TCA types). -1 if no sorting order is specified.
-     * @param string $softref_key If the reference is a soft reference, this is the soft reference parser key. Otherwise empty.
-     * @param string $softref_id Soft reference ID for key. Might be useful for replace operations.
-     * @return array|null Array record to insert into table.
-     */
-    public function createEntryData($table, $uid, $field, $flexPointer, $deleted, $ref_table, $ref_uid, $ref_string = '', $sort = -1, $softref_key = '', $softref_id = '')
-    {
-        $uid = $uid ? (int)$uid : 0;
-        if (!$uid) {
-            return null;
-        }
-        return $this->createEntryDataUsingRecord(
-            (string)$table,
-            $this->getRecordRawCached($table, $uid) ?: [],
-            (string)$field,
-            (string)$flexPointer,
-            $deleted ? (int)$deleted : 0,
-            (string)$ref_table,
-            $ref_uid ? (int)$ref_uid : 0,
-            (string)$ref_string,
-            $sort ? (int)$sort : 0,
-            (string)$softref_key,
-            (string)$softref_id
-        );
     }
 
     /**
@@ -474,7 +343,6 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param array $record Record from $table
      * @param string $fieldName Fieldname of source record (where reference is located)
      * @param string $flexPointer Pointer to location inside FlexForm structure where reference is located in [$field]
-     * @param int $deleted Whether record is deleted-flagged or not
      * @param string $referencedTable In database references the tablename the reference points to. Keyword "_STRING" indicates special usage (typ. SoftReference) in $referenceString
      * @param int $referencedUid In database references the UID of the record (zero $referencedTable is "_STRING")
      * @param string $referenceString For "_STRING" references: The string.
@@ -483,13 +351,15 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param string $softReferenceId Soft reference ID for key. Might be useful for replace operations.
      * @return array|bool Array to insert in DB or false if record should not be processed
      */
-    protected function createEntryDataUsingRecord(string $tableName, array $record, string $fieldName, string $flexPointer, int $deleted, string $referencedTable, int $referencedUid, string $referenceString = '', int $sort = -1, string $softReferenceKey = '', string $softReferenceId = '')
+    protected function createEntryDataUsingRecord(string $tableName, array $record, string $fieldName, string $flexPointer, string $referencedTable, int $referencedUid, string $referenceString = '', int $sort = -1, string $softReferenceKey = '', string $softReferenceId = '')
     {
-        $workspaceId = 0;
+        $currentWorkspace = $this->getWorkspaceId();
         if (BackendUtility::isTableWorkspaceEnabled($tableName)) {
-            $workspaceId = $this->getWorkspaceId();
-            if (isset($record['t3ver_wsid']) && (int)$record['t3ver_wsid'] !== $workspaceId) {
-                // The given record is workspace-enabled but doesn't live in the selected workspace => don't add index as it's not actually there
+            $fieldConfig = $GLOBALS['TCA'][$tableName]['columns'][$fieldName]['config'];
+            if (isset($record['t3ver_wsid']) && (int)$record['t3ver_wsid'] !== $currentWorkspace && empty($fieldConfig['MM'])) {
+                // The given record is workspace-enabled but doesn't live in the selected workspace. Don't add index, it's not actually there.
+                // We still add those rows if the record is a local side live record of an MM relation and can be a target of a workspace record.
+                // See workspaces ManyToMany Modify addCategoryRelation for details on this case.
                 return false;
             }
         }
@@ -501,38 +371,11 @@ class ReferenceIndex implements LoggerAwareInterface
             'softref_key' => $softReferenceKey,
             'softref_id' => $softReferenceId,
             'sorting' => $sort,
-            'deleted' => (int)$deleted,
-            'workspace' => $workspaceId,
+            'workspace' => $currentWorkspace,
             'ref_table' => $referencedTable,
             'ref_uid' => $referencedUid,
-            'ref_string' => mb_substr($referenceString, 0, 1024)
+            'ref_string' => mb_substr($referenceString, 0, 1024),
         ];
-    }
-
-    /**
-     * Enter database references to ->relations array
-     *
-     * @param string $table Tablename of source record (where reference is located)
-     * @param int $uid UID of source record (where reference is located)
-     * @param string $fieldName Fieldname of source record (where reference is located)
-     * @param string $flexPointer Pointer to location inside FlexForm structure where reference is located in [field]
-     * @param int $deleted Whether record is deleted-flagged or not
-     * @param array $items Data array with database relations (table/id)
-     */
-    public function createEntryData_dbRels($table, $uid, $fieldName, $flexPointer, $deleted, $items)
-    {
-        $uid = $uid ? (int)$uid : 0;
-        if (!$uid) {
-            return;
-        }
-        $this->createEntryDataForDatabaseRelationsUsingRecord(
-            (string)$table,
-            $this->getRecordRawCached($table, $uid) ?: [],
-            (string)$fieldName,
-            (string)$flexPointer,
-            $deleted ? (int)$deleted : 0,
-            (array)$items
-        );
     }
 
     /**
@@ -542,40 +385,13 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param array $record Record from $tableName
      * @param string $fieldName Fieldname of source record (where reference is located)
      * @param string $flexPointer Pointer to location inside FlexForm structure where reference is located in $fieldName
-     * @param int $deleted Whether record is deleted-flagged or not
      * @param array $items Data array with database relations (table/id)
      */
-    protected function createEntryDataForDatabaseRelationsUsingRecord(string $tableName, array $record, string $fieldName, string $flexPointer, int $deleted, array $items)
+    protected function createEntryDataForDatabaseRelationsUsingRecord(string $tableName, array $record, string $fieldName, string $flexPointer, array $items)
     {
         foreach ($items as $sort => $i) {
-            $this->relations[] = $this->createEntryDataUsingRecord($tableName, $record, $fieldName, $flexPointer, $deleted, $i['table'], (int)$i['id'], '', $sort);
+            $this->relations[] = $this->createEntryDataUsingRecord($tableName, $record, $fieldName, $flexPointer, $i['table'], (int)$i['id'], '', $sort);
         }
-    }
-
-    /**
-     * Enter softref references to ->relations array
-     *
-     * @param string $table Tablename of source record (where reference is located)
-     * @param int $uid UID of source record (where reference is located)
-     * @param string $fieldName Fieldname of source record (where reference is located)
-     * @param string $flexPointer Pointer to location inside FlexForm structure
-     * @param int $deleted
-     * @param array $keys Data array with soft reference keys
-     */
-    public function createEntryData_softreferences($table, $uid, $fieldName, $flexPointer, $deleted, $keys)
-    {
-        $uid = $uid ? (int)$uid : 0;
-        if (!$uid || !is_array($keys)) {
-            return;
-        }
-        $this->createEntryDataForSoftReferencesUsingRecord(
-            (string)$table,
-            $this->getRecordRawCached($table, $uid) ?: [],
-            (string)$fieldName,
-            (string)$flexPointer,
-            $deleted ? (int)$deleted : 0,
-            (array)$keys
-        );
     }
 
     /**
@@ -585,22 +401,21 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param array $record Record from $tableName
      * @param string $fieldName Fieldname of source record (where reference is located)
      * @param string $flexPointer Pointer to location inside FlexForm structure where reference is located in $fieldName
-     * @param int $deleted Whether record is deleted-flagged or not
      * @param array $keys Data array with soft reference keys
      */
-    protected function createEntryDataForSoftReferencesUsingRecord(string $tableName, array $record, string $fieldName, string $flexPointer, int $deleted, array $keys)
+    protected function createEntryDataForSoftReferencesUsingRecord(string $tableName, array $record, string $fieldName, string $flexPointer, array $keys)
     {
         foreach ($keys as $spKey => $elements) {
             if (is_array($elements)) {
                 foreach ($elements as $subKey => $el) {
-                    if (is_array($el['subst'])) {
+                    if (is_array($el['subst'] ?? false)) {
                         switch ((string)$el['subst']['type']) {
                             case 'db':
                                 [$referencedTable, $referencedUid] = explode(':', $el['subst']['recordRef']);
-                                $this->relations[] = $this->createEntryDataUsingRecord($tableName, $record, $fieldName, $flexPointer, $deleted, $referencedTable, (int)$referencedUid, '', -1, $spKey, $subKey);
+                                $this->relations[] = $this->createEntryDataUsingRecord($tableName, $record, $fieldName, $flexPointer, $referencedTable, (int)$referencedUid, '', -1, $spKey, $subKey);
                                 break;
                             case 'string':
-                                $this->relations[] = $this->createEntryDataUsingRecord($tableName, $record, $fieldName, $flexPointer, $deleted, '_STRING', 0, $el['subst']['tokenValue'], -1, $spKey, $subKey);
+                                $this->relations[] = $this->createEntryDataUsingRecord($tableName, $record, $fieldName, $flexPointer, '_STRING', 0, $el['subst']['tokenValue'], -1, $spKey, $subKey);
                                 break;
                         }
                     }
@@ -635,20 +450,20 @@ class ReferenceIndex implements LoggerAwareInterface
             if ($this->shouldExcludeTableColumnFromReferenceIndex($table, $field, $onlyField) === false) {
                 $conf = $GLOBALS['TCA'][$table]['columns'][$field]['config'];
                 // Add a softref definition for link fields if the TCA does not specify one already
-                if ($conf['type'] === 'input' && $conf['renderType'] === 'inputLink' && empty($conf['softref'])) {
+                if ($conf['type'] === 'input' && isset($conf['renderType']) && $conf['renderType'] === 'inputLink' && empty($conf['softref'])) {
                     $conf['softref'] = 'typolink';
                 }
                 // Add DB:
-                $resultsFromDatabase = $this->getRelations_procDB($value, $conf, $uid, $table);
+                $resultsFromDatabase = $this->getRelations_procDB($value, $conf, $uid, $table, $row);
                 if (!empty($resultsFromDatabase)) {
                     // Create an entry for the field with all DB relations:
                     $outRow[$field] = [
                         'type' => 'db',
-                        'itemArray' => $resultsFromDatabase
+                        'itemArray' => $resultsFromDatabase,
                     ];
                 }
                 // For "flex" fieldtypes we need to traverse the structure looking for db references of course!
-                if ($conf['type'] === 'flex') {
+                if ($conf['type'] === 'flex' && is_string($value) && $value !== '') {
                     // Get current value array:
                     // NOTICE: failure to resolve Data Structures can lead to integrity problems with the reference index. Please look up
                     // the note in the JavaDoc documentation for the function FlexFormTools->getDataStructureIdentifier()
@@ -657,7 +472,7 @@ class ReferenceIndex implements LoggerAwareInterface
                     if (is_array($currentValueArray)) {
                         $this->temp_flexRelations = [
                             'db' => [],
-                            'softrefs' => []
+                            'softrefs' => [],
                         ];
                         // Create and call iterator object:
                         $flexFormTools = GeneralUtility::makeInstance(FlexFormTools::class);
@@ -665,7 +480,7 @@ class ReferenceIndex implements LoggerAwareInterface
                         // Create an entry for the field:
                         $outRow[$field] = [
                             'type' => 'flex',
-                            'flexFormRels' => $this->temp_flexRelations
+                            'flexFormRels' => $this->temp_flexRelations,
                         ];
                     }
                 }
@@ -673,21 +488,17 @@ class ReferenceIndex implements LoggerAwareInterface
                 if ((string)$value !== '') {
                     $softRefValue = $value;
                     if (!empty($conf['softref'])) {
-                        $softRefs = BackendUtility::explodeSoftRefParserList($conf['softref']);
-                        foreach ($softRefs as $spKey => $spParams) {
-                            $softRefObj = BackendUtility::softRefParserObj($spKey);
-                            if (is_object($softRefObj)) {
-                                $resultArray = $softRefObj->findRef($table, $field, $uid, $softRefValue, $spKey, $spParams);
-                                if (is_array($resultArray)) {
-                                    $outRow[$field]['softrefs']['keys'][$spKey] = $resultArray['elements'];
-                                    if ((string)$resultArray['content'] !== '') {
-                                        $softRefValue = $resultArray['content'];
-                                    }
+                        foreach ($this->softReferenceParserFactory->getParsersBySoftRefParserList($conf['softref']) as $softReferenceParser) {
+                            $parserResult = $softReferenceParser->parse($table, $field, $uid, $softRefValue);
+                            if ($parserResult->hasMatched()) {
+                                $outRow[$field]['softrefs']['keys'][$softReferenceParser->getParserKey()] = $parserResult->getMatchedElements();
+                                if ($parserResult->hasContent()) {
+                                    $softRefValue = $parserResult->getContent();
                                 }
                             }
                         }
                     }
-                    if (!empty($outRow[$field]['softrefs']) && (string)$value !== (string)$softRefValue && strpos($softRefValue, '{softref:') !== false) {
+                    if (!empty($outRow[$field]['softrefs']) && (string)$value !== (string)$softRefValue && str_contains($softRefValue, '{softref:')) {
                         $outRow[$field]['softrefs']['tokenizedContent'] = $softRefValue;
                     }
                 }
@@ -715,10 +526,10 @@ class ReferenceIndex implements LoggerAwareInterface
         [$table, $uid, $field] = [
             $PA['table'],
             $PA['uid'],
-            $PA['field']
+            $PA['field'],
         ];
         // Add a softref definition for link fields if the TCA does not specify one already
-        if ($dsConf['type'] === 'input' && $dsConf['renderType'] === 'inputLink' && empty($dsConf['softref'])) {
+        if (($dsConf['type'] ?? '') === 'input' && ($dsConf['renderType'] ?? '') === 'inputLink' && empty($dsConf['softref'])) {
             $dsConf['softref'] = 'typolink';
         }
         // Add DB:
@@ -730,18 +541,12 @@ class ReferenceIndex implements LoggerAwareInterface
         // Soft References:
         if (is_array($dataValue) || (string)$dataValue !== '') {
             $softRefValue = $dataValue;
-            $softRefs = BackendUtility::explodeSoftRefParserList($dsConf['softref']);
-            if ($softRefs !== false) {
-                foreach ($softRefs as $spKey => $spParams) {
-                    $softRefObj = BackendUtility::softRefParserObj($spKey);
-                    if (is_object($softRefObj)) {
-                        $resultArray = $softRefObj->findRef($table, $field, $uid, $softRefValue, $spKey, $spParams, $structurePath);
-                        if (is_array($resultArray) && is_array($resultArray['elements'])) {
-                            $this->temp_flexRelations['softrefs'][$structurePath]['keys'][$spKey] = $resultArray['elements'];
-                            if ((string)$resultArray['content'] !== '') {
-                                $softRefValue = $resultArray['content'];
-                            }
-                        }
+            foreach ($this->softReferenceParserFactory->getParsersBySoftRefParserList($dsConf['softref'] ?? '') as $softReferenceParser) {
+                $parserResult = $softReferenceParser->parse($table, $field, $uid, $softRefValue, $structurePath);
+                if ($parserResult->hasMatched()) {
+                    $this->temp_flexRelations['softrefs'][$structurePath]['keys'][$softReferenceParser->getParserKey()] = $parserResult->getMatchedElements();
+                    if ($parserResult->hasContent()) {
+                        $softRefValue = $parserResult->getContent();
                     }
                 }
             }
@@ -758,9 +563,10 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param array $conf Field configuration array of type "TCA/columns
      * @param int $uid Field uid
      * @param string $table Table name
+     * @param array $row
      * @return array|bool If field type is OK it will return an array with the database relations. Else FALSE
      */
-    public function getRelations_procDB($value, $conf, $uid, $table = '')
+    protected function getRelations_procDB($value, $conf, $uid, $table = '', array $row = [])
     {
         // Get IRRE relations
         if (empty($conf)) {
@@ -776,12 +582,37 @@ class ReferenceIndex implements LoggerAwareInterface
         }
         if ($this->isDbReferenceField($conf)) {
             $allowedTables = $conf['type'] === 'group' ? $conf['allowed'] : $conf['foreign_table'];
-            if ($conf['MM_opposite_field']) {
+            if ($conf['MM_opposite_field'] ?? false) {
+                // Never handle sys_refindex when looking at MM from foreign side
                 return [];
             }
+
             $dbAnalysis = GeneralUtility::makeInstance(RelationHandler::class);
-            $dbAnalysis->start($value, $allowedTables, $conf['MM'], $uid, $table, $conf);
-            return $dbAnalysis->itemArray;
+            $dbAnalysis->setWorkspaceId($this->getWorkspaceId());
+            $dbAnalysis->start($value, $allowedTables, $conf['MM'] ?? '', $uid, $table, $conf);
+            $itemArray = $dbAnalysis->itemArray;
+
+            if (ExtensionManagementUtility::isLoaded('workspaces')
+                && $this->getWorkspaceId() > 0
+                && !empty($conf['MM'] ?? '')
+                && !empty($conf['allowed'] ?? '')
+                && empty($conf['MM_opposite_field'] ?? '')
+                && (int)($row['t3ver_wsid'] ?? 0) === 0
+            ) {
+                // When dealing with local side mm relations in workspace 0, there may be workspace records on the foreign
+                // side, for instance when those got an additional category. See ManyToMany Modify addCategoryRelations test.
+                // In those cases, the full set of relations must be written to sys_refindex as workspace rows.
+                // But, if the relations in this workspace and live are identical, no sys_refindex workspace rows
+                // have to be added.
+                $dbAnalysis = GeneralUtility::makeInstance(RelationHandler::class);
+                $dbAnalysis->setWorkspaceId(0);
+                $dbAnalysis->start($value, $allowedTables, $conf['MM'], $uid, $table, $conf);
+                $itemArrayLive = $dbAnalysis->itemArray;
+                if ($itemArrayLive === $itemArray) {
+                    $itemArray = false;
+                }
+            }
+            return $itemArray;
         }
         return false;
     }
@@ -823,11 +654,11 @@ class ReferenceIndex implements LoggerAwareInterface
                 ->select('*')
                 ->from('sys_refindex')
                 ->where(
-                    $queryBuilder->expr()->eq('hash', $queryBuilder->createNamedParameter($hash, \PDO::PARAM_STR))
+                    $queryBuilder->expr()->eq('hash', $queryBuilder->createNamedParameter($hash, Connection::PARAM_STR))
                 )
                 ->setMaxResults(1)
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
             // Check if reference existed.
             if (!is_array($referenceRecord)) {
@@ -848,12 +679,12 @@ class ReferenceIndex implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'uid',
-                        $queryBuilder->createNamedParameter($referenceRecord['recuid'], \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($referenceRecord['recuid'], Connection::PARAM_INT)
                     )
                 )
                 ->setMaxResults(1)
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
             if (is_array($record)) {
                 // Get relation for single field from record
@@ -901,7 +732,7 @@ class ReferenceIndex implements LoggerAwareInterface
                     $dataHandler = GeneralUtility::makeInstance(DataHandler::class);
                     $dataHandler->dontProcessTransformations = true;
                     $dataHandler->bypassWorkspaceRestrictions = true;
-                    // Otherwise this cannot update things in deleted records...
+                    // Otherwise this may lead to permission issues if user is not admin
                     $dataHandler->bypassAccessCheckForRecords = true;
                     // Check has been done previously that there is a backend user which is Admin and also in live workspace
                     $dataHandler->start($dataArray, []);
@@ -924,12 +755,12 @@ class ReferenceIndex implements LoggerAwareInterface
      *
      * @param array $refRec sys_refindex record
      * @param array $itemArray Array of references from that field
-     * @param string $newValue Value to substitute current value with (or NULL to unset it)
+     * @param string|null $newValue Value to substitute current value with (or NULL to unset it)
      * @param array $dataArray Data array in which the new value is set (passed by reference)
      * @param string $flexPointer Flexform pointer, if in a flex form field.
      * @return string Error message if any, otherwise FALSE = OK
      */
-    public function setReferenceValue_dbRels($refRec, $itemArray, $newValue, &$dataArray, $flexPointer = '')
+    protected function setReferenceValue_dbRels($refRec, $itemArray, $newValue, &$dataArray, $flexPointer = '')
     {
         if ((int)$itemArray[$refRec['sorting']]['id'] === (int)$refRec['ref_uid'] && (string)$itemArray[$refRec['sorting']]['table'] === (string)$refRec['ref_table']) {
             // Setting or removing value:
@@ -946,9 +777,11 @@ class ReferenceIndex implements LoggerAwareInterface
             }
             // Set in data array:
             if ($flexPointer) {
-                $flexFormTools = GeneralUtility::makeInstance(FlexFormTools::class);
-                $dataArray[$refRec['tablename']][$refRec['recuid']][$refRec['field']]['data'] = [];
-                $flexFormTools->setArrayValueByPath(substr($flexPointer, 0, -1), $dataArray[$refRec['tablename']][$refRec['recuid']][$refRec['field']]['data'], implode(',', $saveValue));
+                $dataArray[$refRec['tablename']][$refRec['recuid']][$refRec['field']]['data'] = ArrayUtility::setValueByPath(
+                    [],
+                    substr($flexPointer, 0, -1),
+                    implode(',', $saveValue)
+                );
             } else {
                 $dataArray[$refRec['tablename']][$refRec['recuid']][$refRec['field']] = implode(',', $saveValue);
             }
@@ -969,7 +802,7 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param string $flexPointer Flexform pointer, if in a flex form field.
      * @return string Error message if any, otherwise FALSE = OK
      */
-    public function setReferenceValue_softreferences($refRec, $softref, $newValue, &$dataArray, $flexPointer = '')
+    protected function setReferenceValue_softreferences($refRec, $softref, $newValue, &$dataArray, $flexPointer = '')
     {
         if (!is_array($softref['keys'][$refRec['softref_key']][$refRec['softref_id']])) {
             return 'ERROR: Soft reference parser key "' . $refRec['softref_key'] . '" or the index "' . $refRec['softref_id'] . '" was not found.';
@@ -984,11 +817,13 @@ class ReferenceIndex implements LoggerAwareInterface
             }
         }
         // Set in data array:
-        if (strpos($softref['tokenizedContent'], '{softref:') === false) {
+        if (!str_contains($softref['tokenizedContent'], '{softref:')) {
             if ($flexPointer) {
-                $flexFormTools = GeneralUtility::makeInstance(FlexFormTools::class);
-                $dataArray[$refRec['tablename']][$refRec['recuid']][$refRec['field']]['data'] = [];
-                $flexFormTools->setArrayValueByPath(substr($flexPointer, 0, -1), $dataArray[$refRec['tablename']][$refRec['recuid']][$refRec['field']]['data'], $softref['tokenizedContent']);
+                $dataArray[$refRec['tablename']][$refRec['recuid']][$refRec['field']]['data'] = ArrayUtility::setValueByPath(
+                    [],
+                    substr($flexPointer, 0, -1),
+                    $softref['tokenizedContent']
+                );
             } else {
                 $dataArray[$refRec['tablename']][$refRec['recuid']][$refRec['field']] = $softref['tokenizedContent'];
             }
@@ -1011,15 +846,14 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param array $configuration Config array for TCA/columns field
      * @return bool TRUE if DB reference field (group/db or select with foreign-table)
      */
-    protected function isDbReferenceField(array $configuration)
+    protected function isDbReferenceField(array $configuration): bool
     {
         return
-            ($configuration['type'] === 'group' && $configuration['internal_type'] === 'db')
+            ($configuration['type'] === 'group' && ($configuration['internal_type'] ?? '') !== 'folder')
             || (
-                ($configuration['type'] === 'select' || $configuration['type'] === 'inline')
+                in_array($configuration['type'], ['select', 'category', 'inline'], true)
                 && !empty($configuration['foreign_table'])
-            )
-            ;
+            );
     }
 
     /**
@@ -1028,40 +862,39 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param array $configuration Config array for TCA/columns field
      * @return bool TRUE if reference field
      */
-    public function isReferenceField(array $configuration)
+    protected function isReferenceField(array $configuration): bool
     {
         return
             $this->isDbReferenceField($configuration)
-            ||
-            ($configuration['type'] === 'input' && $configuration['renderType'] === 'inputLink') // getRelations_procDB
-            ||
-            $configuration['type'] === 'flex'
-            ||
-            isset($configuration['softref'])
-            ;
+            || ($configuration['type'] === 'input' && isset($configuration['renderType']) && $configuration['renderType'] === 'inputLink')
+            || $configuration['type'] === 'flex'
+            || isset($configuration['softref'])
+        ;
     }
 
     /**
      * Returns all fields of a table which could contain a relation
      *
      * @param string $tableName Name of the table
-     * @return string Fields which could contain a relation
+     * @return array Fields which may contain relations
      */
-    protected function fetchTableRelationFields($tableName)
+    protected function fetchTableRelationFields(string $tableName): array
     {
-        if (!isset($GLOBALS['TCA'][$tableName]['columns'])) {
-            return '';
+        if (!empty($this->tableRelationFieldCache[$tableName])) {
+            return $this->tableRelationFieldCache[$tableName];
         }
-
+        if (!isset($GLOBALS['TCA'][$tableName]['columns'])) {
+            return [];
+        }
         $fields = [];
-
         foreach ($GLOBALS['TCA'][$tableName]['columns'] as $field => $fieldDefinition) {
             if (is_array($fieldDefinition['config'])) {
                 // Check for flex field
                 if (isset($fieldDefinition['config']['type']) && $fieldDefinition['config']['type'] === 'flex') {
                     // Fetch all fields if the is a field of type flex in the table definition because the complete row is passed to
                     // FlexFormTools->getDataStructureIdentifier() in the end and might be needed in ds_pointerField or a hook
-                    return '*';
+                    $this->tableRelationFieldCache[$tableName] = ['*'];
+                    return ['*'];
                 }
                 // Only fetch this field if it can contain a reference
                 if ($this->isReferenceField($fieldDefinition['config'])) {
@@ -1069,43 +902,44 @@ class ReferenceIndex implements LoggerAwareInterface
                 }
             }
         }
-
-        return implode(',', $fields);
+        $this->tableRelationFieldCache[$tableName] = $fields;
+        return $fields;
     }
 
     /**
      * Updating Index (External API)
      *
      * @param bool $testOnly If set, only a test
-     * @param bool|ProgressListenerInterface|null $cli_echo If set, output CLI status - but can now be of type ProgressListenerInterface, which should be used instead.
+     * @param ProgressListenerInterface|null $progressListener If set, the current progress is added to the listener
      * @return array Header and body status content
+     * @todo: Consider moving this together with the helper methods to a dedicated class.
      */
-    public function updateIndex($testOnly, $cli_echo = null)
+    public function updateIndex($testOnly, ?ProgressListenerInterface $progressListener = null)
     {
-        $progressListener = null;
-        if ($cli_echo instanceof ProgressListenerInterface) {
-            $progressListener = $cli_echo;
-            $cli_echo = null;
-        }
-        if ($cli_echo !== null) {
-            trigger_error('The second argument of ReferenceIndex->updateIndex() will not work in TYPO3 v11 anymore. Use the ProgressListener to show detailed results', E_USER_DEPRECATED);
-        } else {
-            // default value for now
-            $cli_echo = false;
-        }
         $errors = [];
         $tableNames = [];
         $recCount = 0;
-        $headerContent = $testOnly ? 'Reference Index being TESTED (nothing written, remove the "--check" argument)' : 'Reference Index being Updated';
-        if ($cli_echo) {
-            echo '*******************************************' . LF . $headerContent . LF . '*******************************************' . LF;
-        }
-        // Traverse all tables:
+        $isWorkspacesLoaded = ExtensionManagementUtility::isLoaded('workspaces');
         $connectionPool = GeneralUtility::makeInstance(ConnectionPool::class);
         $refIndexConnectionName = empty($GLOBALS['TYPO3_CONF_VARS']['DB']['TableMapping']['sys_refindex'])
                 ? ConnectionPool::DEFAULT_CONNECTION_NAME
                 : $GLOBALS['TYPO3_CONF_VARS']['DB']['TableMapping']['sys_refindex'];
 
+        // Drop sys_refindex rows from deleted workspaces
+        $listOfActiveWorkspaces = $this->getListOfActiveWorkspaces();
+        $unusedWorkspaceRows = $this->getAmountOfUnusedWorkspaceRowsInReferenceIndex($listOfActiveWorkspaces);
+        if ($unusedWorkspaceRows > 0) {
+            $error = 'Index table hosted ' . $unusedWorkspaceRows . ' indexes for non-existing or deleted workspaces, now removed.';
+            $errors[] = $error;
+            if ($progressListener) {
+                $progressListener->log($error, LogLevel::WARNING);
+            }
+            if (!$testOnly) {
+                $this->removeUnusedWorkspaceRowsFromReferenceIndex($listOfActiveWorkspaces);
+            }
+        }
+
+        // Main loop traverses all records of all TCA tables
         foreach ($GLOBALS['TCA'] as $tableName => $cfg) {
             if ($this->shouldExcludeTableFromReferenceIndex($tableName)) {
                 continue;
@@ -1113,6 +947,18 @@ class ReferenceIndex implements LoggerAwareInterface
             $tableConnectionName = empty($GLOBALS['TYPO3_CONF_VARS']['DB']['TableMapping'][$tableName])
                 ? ConnectionPool::DEFAULT_CONNECTION_NAME
                 : $GLOBALS['TYPO3_CONF_VARS']['DB']['TableMapping'][$tableName];
+
+            // Some additional magic is needed if the table has a field that is the local side of
+            // a mm relation. See the variable usage below for details.
+            $tableHasLocalSideMmRelation = false;
+            foreach (($cfg['columns'] ?? []) as $fieldConfig) {
+                if (!empty($fieldConfig['config']['MM'] ?? '')
+                    && !empty($fieldConfig['config']['allowed'] ?? '')
+                    && empty($fieldConfig['config']['MM_opposite_field'] ?? '')
+                ) {
+                    $tableHasLocalSideMmRelation = true;
+                }
+            }
 
             $fields = ['uid'];
             if (BackendUtility::isTableWorkspaceEnabled($tableName)) {
@@ -1126,13 +972,13 @@ class ReferenceIndex implements LoggerAwareInterface
                     ->select(...$fields)
                     ->from($tableName)
                     ->orderBy('uid')
-                    ->execute();
+                    ->executeQuery();
             } catch (DBALException $e) {
                 // Table exists in TCA but does not exist in the database
-                $msg = 'Table "' .
-                        $tableName .
-                        '" exists in TCA but does not exist in the database. You should run the Database Analyzer in the Install Tool to fix this.';
-                $this->logger->error($msg, ['exception' => $e]);
+                $this->logger->error('Table {table_name} exists in TCA but does not exist in the database. You should run the Database Analyzer in the Install Tool to fix this.', [
+                    'table_name' => $tableName,
+                    'exception' => $e,
+                ]);
                 continue;
             }
 
@@ -1140,24 +986,42 @@ class ReferenceIndex implements LoggerAwareInterface
                 $progressListener->start($queryResult->rowCount(), $tableName);
             }
             $tableNames[] = $tableName;
-            while ($record = $queryResult->fetch()) {
+            while ($record = $queryResult->fetchAssociative()) {
                 if ($progressListener) {
                     $progressListener->advance();
                 }
-                $refIndexObj = GeneralUtility::makeInstance(self::class);
-                if (isset($record['t3ver_wsid'])) {
-                    $refIndexObj->setWorkspaceId($record['t3ver_wsid']);
-                }
-                $result = $refIndexObj->updateRefIndexTable($tableName, $record['uid'], $testOnly);
-                $recCount++;
-                if ($result['addedNodes'] || $result['deletedNodes']) {
-                    $error = 'Record ' . $tableName . ':' . $record['uid'] . ' had ' . $result['addedNodes'] . ' added indexes and ' . $result['deletedNodes'] . ' deleted indexes';
-                    $errors[] = $error;
-                    if ($progressListener) {
-                        $progressListener->log($error, LogLevel::WARNING);
+
+                if ($isWorkspacesLoaded && $tableHasLocalSideMmRelation && (int)($record['t3ver_wsid'] ?? 0) === 0) {
+                    // If we have record that can be the local side of a workspace relation, workspace records
+                    // may point to it, even though the record has no workspace overlay. See workspace ManyToMany
+                    // Modify addCategoryRelation as example. In those cases, we need to iterate all active workspaces
+                    // and update refindex for all foreign workspace records that point to it.
+                    foreach ($listOfActiveWorkspaces as $workspaceId) {
+                        $refIndexObj = GeneralUtility::makeInstance(self::class);
+                        $refIndexObj->setWorkspaceId($workspaceId);
+                        $result = $refIndexObj->updateRefIndexTable($tableName, $record['uid'], $testOnly);
+                        $recCount++;
+                        if ($result['addedNodes'] || $result['deletedNodes']) {
+                            $error = 'Record ' . $tableName . ':' . $record['uid'] . ' had ' . $result['addedNodes'] . ' added indexes and ' . $result['deletedNodes'] . ' deleted indexes';
+                            $errors[] = $error;
+                            if ($progressListener) {
+                                $progressListener->log($error, LogLevel::WARNING);
+                            }
+                        }
                     }
-                    if ($cli_echo) {
-                        echo $error . LF;
+                } else {
+                    $refIndexObj = GeneralUtility::makeInstance(self::class);
+                    if (isset($record['t3ver_wsid'])) {
+                        $refIndexObj->setWorkspaceId($record['t3ver_wsid']);
+                    }
+                    $result = $refIndexObj->updateRefIndexTable($tableName, $record['uid'], $testOnly);
+                    $recCount++;
+                    if ($result['addedNodes'] || $result['deletedNodes']) {
+                        $error = 'Record ' . $tableName . ':' . $record['uid'] . ' had ' . $result['addedNodes'] . ' added indexes and ' . $result['deletedNodes'] . ' deleted indexes';
+                        $errors[] = $error;
+                        if ($progressListener) {
+                            $progressListener->log($error, LogLevel::WARNING);
+                        }
                     }
                 }
             }
@@ -1166,8 +1030,15 @@ class ReferenceIndex implements LoggerAwareInterface
             }
 
             // Subselect based queries only work on the same connection
+            // @todo: Consider dropping this in v12 and always use sub select: The base set of tables should
+            //        be in exactly one DB and only tables like caches should be "extractable" to a different DB?!
+            //        Even though sys_refindex is a "cache-like" table since it only holds secondary information that
+            //        can always be re-created by analyzing the entire data set, it shouldn't be possible to run it
+            //        on a different database since that prevents quick joins between sys_refindex and target relations.
+            //        We should probably have some report and/or install tool check to make sure all main tables
+            //        are on the same connection in v12.
             if ($refIndexConnectionName !== $tableConnectionName) {
-                $this->logger->error('Not checking table "' . $tableName . '" for lost indexes, "sys_refindex" table uses a different connection');
+                $this->logger->error('Not checking table {table_name} for lost indexes, "sys_refindex" table uses a different connection', ['table_name' => $tableName]);
                 continue;
             }
 
@@ -1194,12 +1065,12 @@ class ReferenceIndex implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'tablename',
-                        $queryBuilder->createNamedParameter($tableName, \PDO::PARAM_STR)
+                        $queryBuilder->createNamedParameter($tableName, Connection::PARAM_STR)
                     ),
                     'NOT EXISTS (' . $subQueryBuilder->getSQL() . ')'
                 )
-                ->execute()
-                ->fetchColumn(0);
+                ->executeQuery()
+                ->fetchOne();
 
             if ($lostIndexes > 0) {
                 $error = 'Table ' . $tableName . ' has ' . $lostIndexes . ' lost indexes which are now deleted';
@@ -1207,25 +1078,24 @@ class ReferenceIndex implements LoggerAwareInterface
                 if ($progressListener) {
                     $progressListener->log($error, LogLevel::WARNING);
                 }
-                if ($cli_echo) {
-                    echo $error . LF;
-                }
                 if (!$testOnly) {
                     $queryBuilder = $connectionPool->getQueryBuilderForTable('sys_refindex');
                     $queryBuilder->delete('sys_refindex')
                         ->where(
                             $queryBuilder->expr()->eq(
                                 'tablename',
-                                $queryBuilder->createNamedParameter($tableName, \PDO::PARAM_STR)
+                                $queryBuilder->createNamedParameter($tableName, Connection::PARAM_STR)
                             ),
                             'NOT EXISTS (' . $subQueryBuilder->getSQL() . ')'
                         )
-                        ->execute();
+                        ->executeStatement();
                 }
             }
         }
 
         // Searching lost indexes for non-existing tables
+        // @todo: Consider moving this *before* the main re-index logic to have a smaller
+        //        dataset when starting with heavy lifting.
         $lostTables = $this->getAmountOfUnusedTablesInReferenceIndex($tableNames);
         if ($lostTables > 0) {
             $error = 'Index table hosted ' . $lostTables . ' indexes for non-existing tables, now removed';
@@ -1233,30 +1103,87 @@ class ReferenceIndex implements LoggerAwareInterface
             if ($progressListener) {
                 $progressListener->log($error, LogLevel::WARNING);
             }
-            if ($cli_echo) {
-                echo $error . LF;
-            }
             if (!$testOnly) {
                 $this->removeReferenceIndexDataFromUnusedDatabaseTables($tableNames);
             }
         }
         $errorCount = count($errors);
-        $recordsCheckedString = $recCount . ' records from ' . count($tableNames) . ' tables were checked/updated.' . LF;
+        $recordsCheckedString = $recCount . ' records from ' . count($tableNames) . ' tables were checked/updated.';
         if ($progressListener) {
             if ($errorCount) {
-                $progressListener->log($recordsCheckedString . 'Updates: ' . $errorCount, LogLevel::WARNING);
+                $progressListener->log($recordsCheckedString . ' Updates: ' . $errorCount, LogLevel::WARNING);
             } else {
-                $progressListener->log($recordsCheckedString . 'Index Integrity was perfect!', LogLevel::INFO);
+                $progressListener->log($recordsCheckedString . ' Index Integrity was perfect!', LogLevel::INFO);
             }
-        }
-        if ($cli_echo) {
-            echo $recordsCheckedString . ($errorCount ? 'Updates: ' . $errorCount : 'Index Integrity was perfect!') . LF;
         }
         if (!$testOnly) {
             $registry = GeneralUtility::makeInstance(Registry::class);
             $registry->set('core', 'sys_refindex_lastUpdate', $GLOBALS['EXEC_TIME']);
         }
-        return [$headerContent, trim($recordsCheckedString), $errorCount, $errors];
+        return ['resultText' => trim($recordsCheckedString), 'errors' => $errors];
+    }
+
+    /**
+     * Helper method of updateIndex().
+     * Create list of non-deleted "active" workspace uid's. This contains at least 0 "live workspace".
+     *
+     * @return int[]
+     */
+    private function getListOfActiveWorkspaces(): array
+    {
+        if (!ExtensionManagementUtility::isLoaded('workspaces')) {
+            // If ext:workspaces is not loaded, "0" is the only valid one.
+            return [0];
+        }
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('sys_workspace');
+        // There are no "hidden" workspaces, which wouldn't make much sense anyways.
+        $queryBuilder->getRestrictions()->removeAll()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
+        $result = $queryBuilder->select('uid')->from('sys_workspace')->orderBy('uid')->executeQuery();
+        // "0", plus non-deleted workspaces are active
+        $activeWorkspaces = [0];
+        while ($row = $result->fetchFirstColumn()) {
+            $activeWorkspaces[] = (int)$row[0];
+        }
+        return $activeWorkspaces;
+    }
+
+    /**
+     * Helper method of updateIndex() to find number of rows in sys_refindex that
+     * relate to a non-existing or deleted workspace record, even if workspaces is
+     * not loaded at all, but has been loaded somewhere in the past and sys_refindex
+     * rows have been created.
+     */
+    private function getAmountOfUnusedWorkspaceRowsInReferenceIndex(array $activeWorkspaces): int
+    {
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('sys_refindex');
+        $numberOfInvalidWorkspaceRecords = $queryBuilder->count('hash')
+            ->from('sys_refindex')
+            ->where(
+                $queryBuilder->expr()->notIn(
+                    'workspace',
+                    $queryBuilder->createNamedParameter($activeWorkspaces, Connection::PARAM_INT_ARRAY)
+                )
+            )
+            ->executeQuery()
+            ->fetchOne();
+        return (int)$numberOfInvalidWorkspaceRecords;
+    }
+
+    /**
+     * Pair method of getAmountOfUnusedWorkspaceRowsInReferenceIndex() to actually delete
+     * sys_refindex rows of deleted workspace records, or all if ext:workspace is not loaded.
+     */
+    private function removeUnusedWorkspaceRowsFromReferenceIndex(array $activeWorkspaces): void
+    {
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('sys_refindex');
+        $queryBuilder->delete('sys_refindex')
+            ->where(
+                $queryBuilder->expr()->notIn(
+                    'workspace',
+                    $queryBuilder->createNamedParameter($activeWorkspaces, Connection::PARAM_INT_ARRAY)
+                )
+            )
+            ->executeStatement();
     }
 
     protected function getAmountOfUnusedTablesInReferenceIndex(array $tableNames): int
@@ -1272,8 +1199,8 @@ class ReferenceIndex implements LoggerAwareInterface
                     'tablename',
                     $queryBuilder->createNamedParameter($tableNames, Connection::PARAM_STR_ARRAY)
                 )
-            )->execute()
-            ->fetchColumn(0);
+            )->executeQuery()
+            ->fetchOne();
         return (int)$lostTables;
     }
 
@@ -1287,82 +1214,56 @@ class ReferenceIndex implements LoggerAwareInterface
                     'tablename',
                     $queryBuilder->createNamedParameter($tableNames, Connection::PARAM_STR_ARRAY)
                 )
-            )->execute();
+            )->executeStatement();
     }
 
     /**
-     * Gets one record from database and stores it in an internal cache (which expires along with object lifecycle) for faster retrieval
-     *
-     * Assumption:
-     *
-     * - This method is only used from within delegate methods and so only caches queries generated based on the record being indexed; the query
-     *   to select origin side record is uncached
-     * - Origin side records do not change in database while updating the reference index
-     * - Origin record does not get removed while updating index
-     * - Relations may change during indexing, which is why only the origin record is cached and all relations are re-process even when repeating
-     *   indexing of the same origin record
-     *
-     * Please note that the cache is disabled by default but can be enabled using $this->enableRuntimeCaches()
-     * due to possible side-effects while handling references that were changed during one single
-     * request.
+     * Get one record from database.
      *
      * @param string $tableName
      * @param int $uid
      * @return array|false
      */
-    protected function getRecordRawCached(string $tableName, int $uid)
+    protected function getRecord(string $tableName, int $uid)
     {
-        $recordCacheId = $tableName . ':' . $uid;
-        if (!$this->useRuntimeCache || !isset($this->recordCache[$recordCacheId])) {
+        // Fetch fields of the table which might contain relations
+        $tableRelationFields = $this->fetchTableRelationFields($tableName);
 
-            // Fetch fields of the table which might contain relations
-            $cacheId = static::$cachePrefixTableRelationFields . $tableName;
-            $tableRelationFields = $this->useRuntimeCache ? $this->runtimeCache->get($cacheId) : false;
-            if ($tableRelationFields === false) {
-                $tableRelationFields = $this->fetchTableRelationFields($tableName);
-                if ($this->useRuntimeCache) {
-                    $this->runtimeCache->set($cacheId, $tableRelationFields);
-                }
-            }
-
+        if ($tableRelationFields === []) {
             // Return if there are no fields which could contain relations
-            if ($tableRelationFields === '') {
-                return $this->relations;
-            }
-
-            if ($tableRelationFields === '*') {
-                // If one field of a record is of type flex, all fields have to be fetched to be passed to FlexFormTools->getDataStructureIdentifier()
-                $selectFields = '*';
-            } else {
-                // otherwise only fields that might contain relations are fetched
-                $selectFields = 'uid,' . $tableRelationFields;
-                $deleteField = $GLOBALS['TCA'][$tableName]['ctrl']['delete'];
-                if ($deleteField) {
-                    $selectFields .= ',' . $deleteField;
-                }
-                if (BackendUtility::isTableWorkspaceEnabled($tableName)) {
-                    $selectFields .= ',t3ver_wsid,t3ver_state';
-                }
-            }
-
-            $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-                ->getQueryBuilderForTable($tableName);
-            $queryBuilder->getRestrictions()->removeAll();
-            $row = $queryBuilder
-                ->select(...GeneralUtility::trimExplode(',', $selectFields, true))
-                ->from($tableName)
-                ->where(
-                    $queryBuilder->expr()->eq(
-                        'uid',
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
-                    )
-                )
-                ->execute()
-                ->fetch();
-
-            $this->recordCache[$recordCacheId] = $row;
+            return $this->relations;
         }
-        return $this->recordCache[$recordCacheId];
+        if ($tableRelationFields !== ['*']) {
+            // Only fields that might contain relations are fetched
+            $tableRelationFields[] = 'uid';
+            if (BackendUtility::isTableWorkspaceEnabled($tableName)) {
+                $tableRelationFields = array_merge($tableRelationFields, ['t3ver_wsid', 't3ver_state']);
+            }
+        }
+
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
+            ->getQueryBuilderForTable($tableName);
+        $queryBuilder->getRestrictions()->removeAll();
+        $queryBuilder
+            ->select(...array_unique($tableRelationFields))
+            ->from($tableName)
+            ->where(
+                $queryBuilder->expr()->eq(
+                    'uid',
+                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
+                )
+            );
+        // Do not fetch soft deleted records
+        $deleteField = (string)($GLOBALS['TCA'][$tableName]['ctrl']['delete'] ?? '');
+        if ($deleteField !== '') {
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->eq(
+                    $deleteField,
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
+                )
+            );
+        }
+        return $queryBuilder->executeQuery()->fetchAssociative();
     }
 
     /**
@@ -1371,19 +1272,17 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param string $tableName Name of the table
      * @return bool true if it should be excluded
      */
-    protected function shouldExcludeTableFromReferenceIndex($tableName)
+    protected function shouldExcludeTableFromReferenceIndex(string $tableName): bool
     {
-        if (isset(static::$excludedTables[$tableName])) {
-            return static::$excludedTables[$tableName];
+        if (isset($this->excludedTables[$tableName])) {
+            return $this->excludedTables[$tableName];
         }
-
         // Only exclude tables from ReferenceIndex which do not contain any relations and never
         // did since existing references won't be deleted!
         $event = new IsTableExcludedFromReferenceIndexEvent($tableName);
         $event = $this->eventDispatcher->dispatch($event);
-        static::$excludedTables[$tableName] = $event->isTableExcluded();
-
-        return static::$excludedTables[$tableName];
+        $this->excludedTables[$tableName] = $event->isTableExcluded();
+        return $this->excludedTables[$tableName];
     }
 
     /**
@@ -1394,16 +1293,19 @@ class ReferenceIndex implements LoggerAwareInterface
      * @param string $onlyColumn Name of a specific column to fetch
      * @return bool true if it should be excluded
      */
-    protected function shouldExcludeTableColumnFromReferenceIndex($tableName, $column, $onlyColumn)
-    {
-        if (isset(static::$excludedColumns[$column])) {
+    protected function shouldExcludeTableColumnFromReferenceIndex(
+        string $tableName,
+        string $column,
+        string $onlyColumn
+    ): bool {
+        if (isset($this->excludedColumns[$column])) {
             return true;
         }
-
-        if (is_array($GLOBALS['TCA'][$tableName]['columns'][$column]) && (!$onlyColumn || $onlyColumn === $column)) {
+        if (is_array($GLOBALS['TCA'][$tableName]['columns'][$column] ?? false)
+            && (!$onlyColumn || $onlyColumn === $column)
+        ) {
             return false;
         }
-
         return true;
     }
 
@@ -1411,18 +1313,22 @@ class ReferenceIndex implements LoggerAwareInterface
      * Enables the runtime-based caches
      * Could lead to side effects, depending if the reference index instance is run multiple times
      * while records would be changed.
+     *
+     * @deprecated since v11, will be removed in v12.
      */
     public function enableRuntimeCache()
     {
-        $this->useRuntimeCache = true;
+        trigger_error('Calling ReferenceIndex->enableRuntimeCache() is obsolete and should be dropped.', E_USER_DEPRECATED);
     }
 
     /**
      * Disables the runtime-based cache
+     *
+     * @deprecated since v11, will be removed in v12.
      */
     public function disableRuntimeCache()
     {
-        $this->useRuntimeCache = false;
+        trigger_error('Calling ReferenceIndex->disableRuntimeCache() is obsolete and should be dropped.', E_USER_DEPRECATED);
     }
 
     /**

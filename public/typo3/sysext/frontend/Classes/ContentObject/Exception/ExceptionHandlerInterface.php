@@ -32,5 +32,12 @@ interface ExceptionHandlerInterface
      * @param array $contentObjectConfiguration
      * @return string
      */
-    public function handle(\Exception $exception, AbstractContentObject $contentObject = null, $contentObjectConfiguration = []);
+    public function handle(\Exception $exception, ?AbstractContentObject $contentObject = null, $contentObjectConfiguration = []);
+
+    /**
+     * @todo Will be activated in TYPO3 v12
+     *
+     * Used to pass the TypoScript configuration to the exception handler
+     */
+    //public function setConfiguration(array $configuration): void;
 }

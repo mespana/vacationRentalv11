@@ -17,9 +17,9 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Database\Schema;
 
-use Doctrine\DBAL\DBALException;
+use Doctrine\DBAL\Exception as DBALException;
 use Doctrine\DBAL\Platforms\MySqlPlatform;
-use Doctrine\DBAL\Platforms\PostgreSqlPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQL94Platform as PostgreSqlPlatform;
 use Doctrine\DBAL\Platforms\SqlitePlatform;
 use Doctrine\DBAL\Platforms\SQLServer2012Platform as SQLServerPlatform;
 use Doctrine\DBAL\Schema\Column;
@@ -163,7 +163,7 @@ class ConnectionMigrator
                 // Ignore new indexes that work on columns that need changes
                 foreach ($changedTable->addedIndexes as $indexName => $addedIndex) {
                     $indexColumns = array_map(
-                        function ($columnName) {
+                        static function ($columnName) {
                             // Strip MySQL prefix length information to get real column names
                             $columnName = preg_replace('/\(\d+\)$/', '', $columnName) ?? '';
                             // Strip mssql '[' and ']' from column names
@@ -191,7 +191,7 @@ class ConnectionMigrator
 
         foreach ($statements as $statement) {
             try {
-                $this->connection->executeUpdate($statement);
+                $this->connection->executeStatement($statement);
                 $result[$statement] = '';
             } catch (DBALException $e) {
                 $result[$statement] = $e->getPrevious()->getMessage();
@@ -207,15 +207,44 @@ class ConnectionMigrator
      * for tables that are in the database but have no direct relation to the TYPO3 instance.
      *
      * @param bool $renameUnused
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      * @return \Doctrine\DBAL\Schema\SchemaDiff
      * @throws \Doctrine\DBAL\Schema\SchemaException
      * @throws \InvalidArgumentException
      */
     protected function buildSchemaDiff(bool $renameUnused = true): SchemaDiff
     {
+        // Unmapped tables in a non-default connection are ignored by TYPO3
+        $tablesForConnection = [];
+        if ($this->connectionName !== ConnectionPool::DEFAULT_CONNECTION_NAME) {
+            // If there are no mapped tables return a SchemaDiff without any changes
+            // to avoid update suggestions for tables not related to TYPO3.
+            if (empty($GLOBALS['TYPO3_CONF_VARS']['DB']['TableMapping'] ?? null)) {
+                return new SchemaDiff();
+            }
+
+            // Collect the table names that have been mapped to this connection.
+            $connectionName = $this->connectionName;
+            /** @var string[] $tablesForConnection */
+            $tablesForConnection = array_keys(
+                array_filter(
+                    $GLOBALS['TYPO3_CONF_VARS']['DB']['TableMapping'],
+                    static function ($tableConnectionName) use ($connectionName) {
+                        return $tableConnectionName === $connectionName;
+                    }
+                )
+            );
+
+            // Ignore all tables without mapping if not in the default connection
+            $this->connection->getConfiguration()->setSchemaAssetsFilter(
+                static function ($assetName) use ($tablesForConnection) {
+                    return in_array($assetName, $tablesForConnection, true);
+                }
+            );
+        }
+
         // Build the schema definitions
-        $fromSchema = $this->connection->getSchemaManager()->createSchema();
+        $fromSchema = $this->connection->createSchemaManager()->createSchema();
         $toSchema = $this->buildExpectedSchemaDefinitions($this->connectionName);
 
         // Add current table options to the fromSchema
@@ -245,24 +274,6 @@ class ConnectionMigrator
             return $schemaDiff;
         }
 
-        // If there are no mapped tables return a SchemaDiff without any changes
-        // to avoid update suggestions for tables not related to TYPO3.
-        if (empty($GLOBALS['TYPO3_CONF_VARS']['DB']['TableMapping'] ?? null)) {
-            return GeneralUtility::makeInstance(SchemaDiff::class, [], [], [], $fromSchema);
-        }
-
-        // Collect the table names that have been mapped to this connection.
-        $connectionName = $this->connectionName;
-        /** @var string[] $tablesForConnection */
-        $tablesForConnection = array_keys(
-            array_filter(
-                $GLOBALS['TYPO3_CONF_VARS']['DB']['TableMapping'],
-                function ($tableConnectionName) use ($connectionName) {
-                    return $tableConnectionName === $connectionName;
-                }
-            )
-        );
-
         // Remove all tables that are not assigned to this connection from the diff
         $schemaDiff->newTables = $this->removeUnrelatedTables($schemaDiff->newTables, $tablesForConnection);
         $schemaDiff->changedTables = $this->removeUnrelatedTables($schemaDiff->changedTables, $tablesForConnection);
@@ -276,7 +287,7 @@ class ConnectionMigrator
      *
      * @param string $connectionName
      * @return \Doctrine\DBAL\Schema\Schema
-     * @throws \Doctrine\DBAL\DBALException
+     * @throws \Doctrine\DBAL\Exception
      * @throws \InvalidArgumentException
      */
     protected function buildExpectedSchemaDefinitions(string $connectionName): Schema
@@ -300,8 +311,7 @@ class ConnectionMigrator
             // columns, indexes and foreign_keys. Order of definitions is based on
             // extension load order.
             $currentTableDefinition = $tablesForConnection[$tableName];
-            $tablesForConnection[$tableName] = GeneralUtility::makeInstance(
-                Table::class,
+            $tablesForConnection[$tableName] = new Table(
                 $tableName,
                 array_merge($currentTableDefinition->getColumns(), $table->getColumns()),
                 array_merge($currentTableDefinition->getIndexes(), $table->getIndexes()),
@@ -315,8 +325,8 @@ class ConnectionMigrator
 
         $schemaConfig = GeneralUtility::makeInstance(SchemaConfig::class);
         $schemaConfig->setName($this->connection->getDatabase());
-        if (isset($this->connection->getParams()['tableoptions'])) {
-            $schemaConfig->setDefaultTableOptions($this->connection->getParams()['tableoptions']);
+        if (isset($this->connection->getParams()['defaultTableOptions'])) {
+            $schemaConfig->setDefaultTableOptions($this->connection->getParams()['defaultTableOptions']);
         }
 
         return GeneralUtility::makeInstance(Schema::class, $tablesForConnection, [], $schemaConfig);
@@ -453,8 +463,7 @@ class ConnectionMigrator
             }
 
             $tableOptions = $tableDiff->getTableOptions();
-            $tableOptionsDiff = GeneralUtility::makeInstance(
-                TableDiff::class,
+            $tableOptionsDiff = new TableDiff(
                 $tableDiff->name,
                 [],
                 [],
@@ -928,12 +937,12 @@ class ConnectionMigrator
             $tableDiff = GeneralUtility::makeInstance(
                 TableDiff::class,
                 $removedTable->getQuotedName($this->connection->getDatabasePlatform()),
-                $addedColumns = [],
-                $changedColumns = [],
-                $removedColumns = [],
-                $addedIndexes = [],
-                $changedIndexes = [],
-                $removedIndexes = [],
+                [], // added columns
+                [], // changed columns
+                [], // removed columns
+                [], // added indexes
+                [], // changed indexes
+                [], // removed indexed
                 $this->buildQuotedTable($removedTable)
             );
 
@@ -989,7 +998,7 @@ class ConnectionMigrator
                     ColumnDiff::class,
                     $removedColumn->getQuotedName($this->connection->getDatabasePlatform()),
                     $renamedColumn,
-                    $changedProperties = [],
+                    [], // changed properties
                     $this->buildQuotedColumn($removedColumn)
                 );
 
@@ -1133,7 +1142,7 @@ class ConnectionMigrator
      */
     protected function transformTablesForDatabasePlatform(array $tables, Connection $connection): array
     {
-        $defaultTableOptions = $connection->getParams()['tableoptions'] ?? [];
+        $defaultTableOptions = $connection->getParams()['defaultTableOptions'] ?? [];
         foreach ($tables as &$table) {
             $indexes = [];
             foreach ($table->getIndexes() as $key => $index) {
@@ -1147,7 +1156,7 @@ class ConnectionMigrator
 
                 // Remove the length information from column names for indexes if required.
                 $cleanedColumnNames = array_map(
-                    function (string $columnName) use ($connection) {
+                    static function (string $columnName) use ($connection) {
                         if ($connection->getDatabasePlatform() instanceof MySqlPlatform) {
                             // Returning the unquoted, unmodified version of the column name since
                             // it can include the length information for BLOB/TEXT columns which
@@ -1171,8 +1180,7 @@ class ConnectionMigrator
                 );
             }
 
-            $table = GeneralUtility::makeInstance(
-                Table::class,
+            $table = new Table(
                 $table->getQuotedName($connection->getDatabasePlatform()),
                 $table->getColumns(),
                 $indexes,
@@ -1226,16 +1234,16 @@ class ConnectionMigrator
             ->where(
                 $queryBuilder->expr()->eq(
                     'TABLE_TYPE',
-                    $queryBuilder->createNamedParameter('BASE TABLE', \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter('BASE TABLE', Connection::PARAM_STR)
                 ),
                 $queryBuilder->expr()->eq(
                     'TABLE_SCHEMA',
-                    $queryBuilder->createNamedParameter($this->connection->getDatabase(), \PDO::PARAM_STR)
+                    $queryBuilder->createNamedParameter($this->connection->getDatabase(), Connection::PARAM_STR)
                 )
             )
-            ->execute();
+            ->executeQuery();
 
-        while ($row = $result->fetch()) {
+        while ($row = $result->fetchAssociative()) {
             $index = $row['table'];
             unset($row['table']);
             $tableOptions[$index] = $row;
@@ -1257,8 +1265,7 @@ class ConnectionMigrator
     {
         $databasePlatform = $this->connection->getDatabasePlatform();
 
-        return GeneralUtility::makeInstance(
-            Table::class,
+        return new Table(
             $databasePlatform->quoteIdentifier($table->getName()),
             $table->getColumns(),
             $table->getIndexes(),

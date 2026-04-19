@@ -69,7 +69,7 @@ abstract class AbstractXmlSitemapDataProvider implements XmlSitemapDataProviderI
      * @param array $config
      * @param ContentObjectRenderer $cObj
      */
-    public function __construct(ServerRequestInterface $request, string $key, array $config = [], ContentObjectRenderer $cObj = null)
+    public function __construct(ServerRequestInterface $request, string $key, array $config = [], ?ContentObjectRenderer $cObj = null)
     {
         $this->key = $key;
         $this->config = $config;
@@ -104,7 +104,7 @@ abstract class AbstractXmlSitemapDataProvider implements XmlSitemapDataProviderI
     {
         $lastMod = 0;
         foreach ($this->items as $item) {
-            if ((int)$item['lastMod'] > $lastMod) {
+            if ((int)($item['lastMod'] ?? 0) > $lastMod) {
                 $lastMod = (int)$item['lastMod'];
             }
         }

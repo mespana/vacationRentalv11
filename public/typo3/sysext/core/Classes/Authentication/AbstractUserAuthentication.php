@@ -15,9 +15,13 @@
 
 namespace TYPO3\CMS\Core\Authentication;
 
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
 use Symfony\Component\HttpFoundation\Cookie;
+use TYPO3\CMS\Core\Authentication\Mfa\MfaProviderRegistry;
+use TYPO3\CMS\Core\Authentication\Mfa\MfaRequiredException;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Crypto\Random;
 use TYPO3\CMS\Core\Database\Connection;
@@ -31,14 +35,15 @@ use TYPO3\CMS\Core\Database\Query\Restriction\RootLevelRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\StartTimeRestriction;
 use TYPO3\CMS\Core\Exception;
 use TYPO3\CMS\Core\Http\CookieHeaderTrait;
+use TYPO3\CMS\Core\Http\ServerRequestFactory;
 use TYPO3\CMS\Core\Session\Backend\Exception\SessionNotFoundException;
-use TYPO3\CMS\Core\Session\Backend\HashableSessionBackendInterface;
-use TYPO3\CMS\Core\Session\Backend\SessionBackendInterface;
-use TYPO3\CMS\Core\Session\SessionManager;
+use TYPO3\CMS\Core\Session\UserSession;
+use TYPO3\CMS\Core\Session\UserSessionManager;
 use TYPO3\CMS\Core\SysLog\Action\Login as SystemLogLoginAction;
 use TYPO3\CMS\Core\SysLog\Error as SystemLogErrorClassification;
 use TYPO3\CMS\Core\SysLog\Type as SystemLogType;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Utility\StringUtility;
 
 /**
  * Authentication of users in TYPO3
@@ -46,8 +51,6 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  * This class is used to authenticate a login user.
  * The class is used by both the frontend and backend.
  * In both cases this class is a parent class to BackendUserAuthentication and FrontendUserAuthentication
- *
- * See Inside TYPO3 for more information about the API of the class and internal variables.
  */
 abstract class AbstractUserAuthentication implements LoggerAwareInterface
 {
@@ -116,11 +119,6 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     ];
 
     /**
-     * @var bool
-     */
-    public $showHiddenRecords = false;
-
-    /**
      * Form field with login-name
      * @var string
      */
@@ -139,23 +137,6 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     public $formfield_status = '';
 
     /**
-     * Session timeout (on the server)
-     *
-     * If >0: session-timeout in seconds.
-     * If <=0: Instant logout after login.
-     *
-     * @var int
-     */
-    public $sessionTimeout = 0;
-
-    /**
-     * Name for a field to fetch the server session timeout from.
-     * If not empty this is a field name from the user table where the timeout can be found.
-     * @var string
-     */
-    public $auth_timeout_field = '';
-
-    /**
      * Lifetime for the session-cookie (on the client)
      *
      * If >0: permanent cookie with given lifetime
@@ -164,21 +145,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      *
      * @var int
      */
-    public $lifetime = 0;
-
-    /**
-     * GarbageCollection
-     * Purge all server session data older than $gc_time seconds.
-     * if $this->sessionTimeout > 0, then the session timeout is used instead.
-     * @var int
-     */
-    public $gc_time = 86400;
-
-    /**
-     * Probability for garbage collection to be run (in percent)
-     * @var int
-     */
-    public $gc_probability = 1;
+    protected $lifetime = 0;
 
     /**
      * Decides if the writelog() function is called at login and logout
@@ -193,62 +160,16 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     public $writeAttemptLog = false;
 
     /**
-     * Send no-cache headers
-     * @var bool
-     */
-    public $sendNoCacheHeaders = true;
-
-    /**
-     * The ident-hash is normally 32 characters and should be!
-     * But if you are making sites for WAP-devices or other low-bandwidth stuff,
-     * you may shorten the length.
-     * Never let this value drop below 6!
-     * A length of 6 would give you more than 16 mio possibilities.
-     * @var int
-     */
-    public $hash_length = 32;
-
-    /**
-     * @var string
-     */
-    public $warningEmail = '';
-
-    /**
-     * Time span (in seconds) within the number of failed logins are collected
-     * @var int
-     */
-    public $warningPeriod = 3600;
-
-    /**
-     * The maximum accepted number of warnings before an email to $warningEmail is sent
-     * @var int
-     */
-    public $warningMax = 3;
-
-    /**
      * If set, the user-record must be stored at the page defined by $checkPid_value
      * @var bool
      */
     public $checkPid = true;
 
     /**
-     * The page id the user record must be stored at
-     * @var int
+     * The page id the user record must be stored at, can also hold a comma separated list of pids
+     * @var int|string
      */
     public $checkPid_value = 0;
-
-    /**
-     * session_id (MD5-hash)
-     * @var string
-     * @internal
-     */
-    public $id;
-
-    /**
-     * Indicates if an authentication was started but failed
-     * @var bool
-     */
-    public $loginFailure = false;
 
     /**
      * Will be set to TRUE if the login session is actually written during auth-check.
@@ -263,27 +184,15 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     public $user;
 
     /**
-     * Will be set to TRUE if a new session ID was created
-     * @var bool
+     * This array will hold the groups that the user is a member of
      */
-    public $newSessionID = false;
+    public array $userGroups = [];
 
     /**
-     * Will force the session cookie to be set every time (lifetime must be 0)
-     * @var bool
-     */
-    public $forceSetCookie = false;
-
-    /**
-     * Will prevent the setting of the session cookie (takes precedence over forceSetCookie)
+     * Will prevent the setting of the session cookie
      * @var bool
      */
     public $dontSetCookie = false;
-
-    /**
-     * @var bool
-     */
-    protected $cookieWasSetOnCurrentRequest = false;
 
     /**
      * Login type, used for services.
@@ -292,33 +201,20 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     public $loginType = '';
 
     /**
-     * "auth" services configuration array from $GLOBALS['TYPO3_CONF_VARS']['SVCONF']['auth']
-     * @var array
-     */
-    public $svConfig = [];
-
-    /**
      * @var array
      */
     public $uc;
 
-    /**
-     * @var IpLocker
-     */
-    protected $ipLocker;
+    protected ?UserSession $userSession = null;
+
+    protected UserSessionManager $userSessionManager;
 
     /**
-     * @var SessionBackendInterface
+     * If set, this cookie will be set to the response.
+     *
+     * @var Cookie|null
      */
-    protected $sessionBackend;
-
-    /**
-     * Holds deserialized data from session records.
-     * 'Reserved' keys are:
-     *   - 'sys': Reserved for TypoScript standard code.
-     * @var array
-     */
-    protected $sessionData = [];
+    protected ?Cookie $setCookie = null;
 
     /**
      * Initialize some important variables
@@ -327,21 +223,24 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      */
     public function __construct()
     {
-        $this->svConfig = $GLOBALS['TYPO3_CONF_VARS']['SVCONF']['auth'] ?? [];
-        // If there is a custom session timeout, use this instead of the 1d default gc time.
-        if ($this->sessionTimeout > 0) {
-            $this->gc_time = $this->sessionTimeout;
-        }
         // Backend or frontend login - used for auth services
         if (empty($this->loginType)) {
             throw new Exception('No loginType defined, must be set explicitly by subclass', 1476045345);
         }
+        $this->lifetime = (int)($GLOBALS['TYPO3_CONF_VARS'][$this->loginType]['lifetime'] ?? 0);
+    }
 
-        $this->ipLocker = GeneralUtility::makeInstance(
-            IpLocker::class,
-            $GLOBALS['TYPO3_CONF_VARS'][$this->loginType]['lockIP'],
-            $GLOBALS['TYPO3_CONF_VARS'][$this->loginType]['lockIPv6']
-        );
+    /**
+     * Currently needed for various unit tests, until start() and checkAuthentication() methods
+     * are smaller and extracted from this class.
+     *
+     * @param UserSessionManager|null $userSessionManager
+     * @internal
+     */
+    public function initializeUserSessionManager(?UserSessionManager $userSessionManager = null): void
+    {
+        $this->userSessionManager = $userSessionManager ?? UserSessionManager::create($this->loginType);
+        $this->userSession = $this->userSessionManager->createAnonymousSession();
     }
 
     /**
@@ -352,27 +251,32 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      * c) Lookup a session attached to a user and check timeout etc.
      * d) Garbage collection, setting of no-cache headers.
      * If a user is authenticated the database record of the user (array) will be set in the ->user internal variable.
+     *
+     * @param ServerRequestInterface|null $request @todo: Make mandatory in v12.
      */
-    public function start()
+    public function start(?ServerRequestInterface $request = null)
     {
+        $request = $request ?? $GLOBALS['TYPO3_REQUEST'] ?? ServerRequestFactory::fromGlobals();
         $this->logger->debug('## Beginning of auth logging.');
-        $this->newSessionID = false;
         // Make certain that NO user is set initially
         $this->user = null;
-        // sessionID is set to ses_id if cookie is present. Otherwise a new session will start
-        $this->id = $this->getCookie($this->name);
 
-        // If new session or client tries to fix session...
-        if (!$this->isExistingSessionRecord($this->id)) {
-            $this->id = $this->createSessionId();
-            $this->newSessionID = true;
+        if (!isset($this->userSessionManager)) {
+            $this->initializeUserSessionManager();
         }
+        $this->userSession = $this->userSessionManager->createFromRequestOrAnonymous($request, $this->name);
 
-        // Set all possible headers that could ensure that the script is not cached on the client-side
-        $this->sendHttpHeaders();
         // Load user session, check to see if anyone has submitted login-information and if so authenticate
         // the user with the session. $this->user[uid] may be used to write log...
-        $this->checkAuthentication();
+        try {
+            $this->checkAuthentication($request);
+        } catch (MfaRequiredException $mfaRequiredException) {
+            // Ensure the cookie is still set to keep the user session available
+            if (!$this->dontSetCookie || $this->isRefreshTimeBasedCookie()) {
+                $this->setSessionCookie();
+            }
+            throw $mfaRequiredException;
+        }
         // Set cookie if generally enabled or if the current session is a non-session cookie (FE permalogin)
         if (!$this->dontSetCookie || $this->isRefreshTimeBasedCookie()) {
             $this->setSessionCookie();
@@ -384,108 +288,59 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
             ];
             GeneralUtility::callUserFunction($funcName, $_params, $this);
         }
-        // If we're lucky we'll get to clean up old sessions
-        if (random_int(0, mt_getrandmax()) % 100 <= $this->gc_probability) {
-            $this->gc();
-        }
     }
 
     /**
-     * Set all possible headers that could ensure that the script
-     * is not cached on the client-side.
+     * Used to apply a cookie to a PSR-7 Response.
      *
-     * Only do this if $this->sendNoCacheHeaders is set.
+     * @param ResponseInterface $response
+     * @return ResponseInterface
      */
-    protected function sendHttpHeaders()
+    public function appendCookieToResponse(ResponseInterface $response): ResponseInterface
     {
-        // skip sending the "no-cache" headers if it's a CLI request or the no-cache headers should not be sent.
-        if (!$this->sendNoCacheHeaders || Environment::isCli()) {
-            return;
+        if ($this->setCookie !== null) {
+            $response = $response->withAddedHeader('Set-Cookie', $this->setCookie->__toString());
         }
-        $httpHeaders = $this->getHttpHeaders();
-        foreach ($httpHeaders as $httpHeaderName => $value) {
-            header($httpHeaderName . ': ' . $value);
-        }
-    }
-
-    /**
-     * Get the http headers to be sent if an authenticated user is available, in order to disallow
-     * browsers to store the response on the client side.
-     *
-     * @return array
-     */
-    protected function getHttpHeaders(): array
-    {
-        $headers = [
-            'Expires' => 0,
-            'Last-Modified' => gmdate('D, d M Y H:i:s') . ' GMT'
-        ];
-        $cacheControlHeader = 'no-cache, must-revalidate';
-        $pragmaHeader = 'no-cache';
-        // Prevent error message in IE when using a https connection
-        // see https://forge.typo3.org/issues/24125
-        if (strpos(GeneralUtility::getIndpEnv('HTTP_USER_AGENT'), 'MSIE') !== false
-            && GeneralUtility::getIndpEnv('TYPO3_SSL')) {
-            // Some IEs can not handle no-cache
-            // see http://support.microsoft.com/kb/323308/en-us
-            $cacheControlHeader = 'must-revalidate';
-            // IE needs "Pragma: private" if SSL connection
-            $pragmaHeader = 'private';
-        }
-        $headers['Cache-Control'] = $cacheControlHeader;
-        $headers['Pragma'] = $pragmaHeader;
-        return $headers;
+        return $response;
     }
 
     /**
      * Sets the session cookie for the current disposal.
-     *
-     * @throws Exception
      */
     protected function setSessionCookie()
     {
-        $isSetSessionCookie = $this->isSetSessionCookie();
         $isRefreshTimeBasedCookie = $this->isRefreshTimeBasedCookie();
-        if ($isSetSessionCookie || $isRefreshTimeBasedCookie) {
-            $settings = $GLOBALS['TYPO3_CONF_VARS']['SYS'];
+        if ($this->isSetSessionCookie() || $isRefreshTimeBasedCookie) {
             // Get the domain to be used for the cookie (if any):
             $cookieDomain = $this->getCookieDomain();
             // If no cookie domain is set, use the base path:
             $cookiePath = $cookieDomain ? '/' : GeneralUtility::getIndpEnv('TYPO3_SITE_PATH');
             // If the cookie lifetime is set, use it:
             $cookieExpire = $isRefreshTimeBasedCookie ? $GLOBALS['EXEC_TIME'] + $this->lifetime : 0;
-            // Use the secure option when the current request is served by a secure connection:
-            $cookieSecure = (bool)$settings['cookieSecure'] && GeneralUtility::getIndpEnv('TYPO3_SSL');
             // Valid options are "strict", "lax" or "none", whereas "none" only works in HTTPS requests (default & fallback is "strict")
             $cookieSameSite = $this->sanitizeSameSiteCookieValue(
                 strtolower($GLOBALS['TYPO3_CONF_VARS'][$this->loginType]['cookieSameSite'] ?? Cookie::SAMESITE_STRICT)
             );
+            // Use the secure option when the current request is served by a secure connection:
             // SameSite "none" needs the secure option (only allowed on HTTPS)
-            if ($cookieSameSite === Cookie::SAMESITE_NONE) {
-                $cookieSecure = true;
-            }
-            // Do not set cookie if cookieSecure is set to "1" (force HTTPS) and no secure channel is used:
-            if ((int)$settings['cookieSecure'] !== 1 || GeneralUtility::getIndpEnv('TYPO3_SSL')) {
-                $cookie = new Cookie(
-                    $this->name,
-                    $this->id,
-                    $cookieExpire,
-                    $cookiePath,
-                    $cookieDomain,
-                    $cookieSecure,
-                    true,
-                    false,
-                    $cookieSameSite
-                );
-                header('Set-Cookie: ' . $cookie->__toString(), false);
-                $this->cookieWasSetOnCurrentRequest = true;
-            } else {
-                throw new Exception('Cookie was not set since HTTPS was forced in $TYPO3_CONF_VARS[SYS][cookieSecure].', 1254325546);
-            }
-            $this->logger->debug(
-                ($isRefreshTimeBasedCookie ? 'Updated Cookie: ' : 'Set Cookie: ')
-                . sha1($this->id) . ($cookieDomain ? ', ' . $cookieDomain : '')
+            $isSecure = $cookieSameSite === Cookie::SAMESITE_NONE || GeneralUtility::getIndpEnv('TYPO3_SSL');
+            $sessionId = $this->userSession->getIdentifier();
+            $this->setCookie = new Cookie(
+                $this->name,
+                $sessionId,
+                $cookieExpire,
+                $cookiePath,
+                $cookieDomain,
+                $isSecure,
+                true,
+                false,
+                $cookieSameSite
             );
+            $message = $isRefreshTimeBasedCookie ? 'Updated Cookie: {session}, {domain}' : 'Set Cookie: {session}, {domain}';
+            $this->logger->debug($message, [
+                'session' => sha1($sessionId),
+                'domain' => $cookieDomain,
+            ]);
         }
     }
 
@@ -498,9 +353,8 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     protected function getCookieDomain()
     {
         $result = '';
-        $cookieDomain = $GLOBALS['TYPO3_CONF_VARS']['SYS']['cookieDomain'];
-        // If a specific cookie domain is defined for a given TYPO3_MODE,
-        // use that domain
+        $cookieDomain = $GLOBALS['TYPO3_CONF_VARS']['SYS']['cookieDomain'] ?? '';
+        // If a specific cookie domain is defined for a given application type, use that domain
         if (!empty($GLOBALS['TYPO3_CONF_VARS'][$this->loginType]['cookieDomain'])) {
             $cookieDomain = $GLOBALS['TYPO3_CONF_VARS'][$this->loginType]['cookieDomain'];
         }
@@ -509,7 +363,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
                 $match = [];
                 $matchCnt = @preg_match($cookieDomain, GeneralUtility::getIndpEnv('TYPO3_HOST_ONLY'), $match);
                 if ($matchCnt === false) {
-                    $this->logger->critical('The regular expression for the cookie domain (' . $cookieDomain . ') contains errors. The session is not shared across sub-domains.');
+                    $this->logger->critical('The regular expression for the cookie domain ({domain}) contains errors. The session is not shared across sub-domains.', ['domain' => $cookieDomain]);
                 } elseif ($matchCnt) {
                     $result = $match[0];
                 }
@@ -539,7 +393,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      */
     public function isSetSessionCookie()
     {
-        return ($this->newSessionID || $this->forceSetCookie) && $this->lifetime == 0;
+        return $this->userSession->isNew() && $this->lifetime === 0;
     }
 
     /**
@@ -554,13 +408,31 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     }
 
     /**
+     * "auth" services configuration array from $GLOBALS['TYPO3_CONF_VARS']['SVCONF']['auth']
+     * @return array
+     */
+    protected function getAuthServiceConfiguration(): array
+    {
+        if (is_array($GLOBALS['TYPO3_CONF_VARS']['SVCONF']['auth']['setup'] ?? null)) {
+            return $GLOBALS['TYPO3_CONF_VARS']['SVCONF']['auth']['setup'];
+        }
+        return [];
+    }
+
+    /**
      * Checks if a submission of username and password is present or use other authentication by auth services
      *
-     * @throws \RuntimeException
+     * @param ServerRequestInterface|null $request @todo: Make mandatory in v12.
+     * @throws MfaRequiredException
      * @internal
      */
-    public function checkAuthentication()
+    public function checkAuthentication(?ServerRequestInterface $request = null)
     {
+        $request = $request ?? $GLOBALS['TYPO3_REQUEST'] ?? ServerRequestFactory::fromGlobals();
+        $authConfiguration = $this->getAuthServiceConfiguration();
+        if (!empty($authConfiguration)) {
+            $this->logger->debug('Authentication Service Configuration found.', ['auth_configuration' => $authConfiguration]);
+        }
         // No user for now - will be searched by service below
         $tempuserArr = [];
         $tempuser = false;
@@ -568,9 +440,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
         $authenticated = false;
         // User want to login with passed login data (name/password)
         $activeLogin = false;
-        // Indicates if an active authentication failed (not auto login)
-        $this->loginFailure = false;
-        $this->logger->debug('Login type: ' . $this->loginType);
+        $this->logger->debug('Login type: {type}', ['type' => $this->loginType]);
         // The info array provide additional information for auth services
         $authInfo = $this->getAuthInfoArray();
         // Get Login/Logout data submitted by a form or params
@@ -582,21 +452,28 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
                 // $type,$action,$error,$details_nr,$details,$data,$tablename,$recuid,$recpid
                 $this->writelog(SystemLogType::LOGIN, SystemLogLoginAction::LOGOUT, SystemLogErrorClassification::MESSAGE, 2, 'User %s logged out', [$this->user['username']], '', 0, 0);
             }
-            $this->logger->info('User logged out. Id: ' . sha1($this->id));
+            $this->logger->info('User logged out. Id: {session}', ['session' => sha1($this->userSession->getIdentifier())]);
             $this->logoff();
         }
         // Determine whether we need to skip session update.
         // This is used mainly for checking session timeout in advance without refreshing the current session's timeout.
-        $skipSessionUpdate = (bool)GeneralUtility::_GP('skipSessionUpdate');
+        $skipSessionUpdate = (bool)($request->getQueryParams()['skipSessionUpdate'] ?? false);
         $haveSession = false;
         $anonymousSession = false;
-        if (!$this->newSessionID) {
-            // Read user session
-            $authInfo['userSession'] = $this->fetchUserSession($skipSessionUpdate);
-            $haveSession = is_array($authInfo['userSession']);
-            if ($haveSession && !empty($authInfo['userSession']['ses_anonymous'])) {
-                $anonymousSession = true;
+        if (!$this->userSession->isNew()) {
+            // Read user data if this is bound to a user
+            // However, if the user data is not valid, or the session has timed out we'll recreate a new anonymous session
+            if ($this->userSession->getUserId() > 0) {
+                $authInfo['user'] = $this->fetchValidUserFromSessionOrDestroySession($skipSessionUpdate);
+                if (is_array($authInfo['user'])) {
+                    $authInfo['userSession'] = $authInfo['user'];
+                } else {
+                    $authInfo['userSession'] = false;
+                }
             }
+            $authInfo['session'] = $this->userSession;
+            $haveSession = !$this->userSession->isNew();
+            $anonymousSession = $haveSession && $this->userSession->isAnonymous();
         }
 
         // Active login (eg. with login form).
@@ -621,63 +498,64 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
         }
 
         if ($haveSession) {
-            $this->logger->debug('User session found', [
-                $this->userid_column => $authInfo['userSession'][$this->userid_column] ?? null,
-                $this->username_column => $authInfo['userSession'][$this->username_column] ?? null,
+            $this->logger->debug('User found in session', [
+                $this->userid_column => $authInfo['user'][$this->userid_column] ?? null,
+                $this->username_column => $authInfo['user'][$this->username_column] ?? null,
             ]);
         } else {
             $this->logger->debug('No user session found');
         }
-        if (is_array($this->svConfig['setup'] ?? false)) {
-            $this->logger->debug('SV setup', $this->svConfig['setup']);
-        }
 
         // Fetch user if ...
         if (
-            $activeLogin || !empty($this->svConfig['setup'][$this->loginType . '_alwaysFetchUser'])
-            || !$haveSession && !empty($this->svConfig['setup'][$this->loginType . '_fetchUserIfNoSession'])
+            $activeLogin || !empty($authConfiguration[$this->loginType . '_alwaysFetchUser'])
+            || !$haveSession && !empty($authConfiguration[$this->loginType . '_fetchUserIfNoSession'])
         ) {
             // Use 'auth' service to find the user
             // First found user will be used
             $subType = 'getUser' . $this->loginType;
             /** @var AuthenticationService $serviceObj */
             foreach ($this->getAuthServices($subType, $loginData, $authInfo) as $serviceObj) {
-                if ($row = $serviceObj->getUser()) {
+                $row = $serviceObj->getUser();
+                if (is_array($row)) {
                     $tempuserArr[] = $row;
                     $this->logger->debug('User found', [
                         $this->userid_column => $row[$this->userid_column],
                         $this->username_column => $row[$this->username_column],
                     ]);
                     // User found, just stop to search for more if not configured to go on
-                    if (empty($this->svConfig['setup'][$this->loginType . '_fetchAllUsers'])) {
+                    if (empty($authConfiguration[$this->loginType . '_fetchAllUsers'])) {
                         break;
                     }
                 }
             }
 
-            if (!empty($this->svConfig['setup'][$this->loginType . '_alwaysFetchUser'])) {
+            if (!empty($authConfiguration[$this->loginType . '_alwaysFetchUser'])) {
                 $this->logger->debug($this->loginType . '_alwaysFetchUser option is enabled');
             }
             if (empty($tempuserArr)) {
                 $this->logger->debug('No user found by services');
             } else {
-                $this->logger->debug(count($tempuserArr) . ' user records found by services');
+                $this->logger->debug('{count} user records found by services', ['count' => count($tempuserArr)]);
             }
         }
 
         // If no new user was set we use the already found user session
         if (empty($tempuserArr) && $haveSession && !$anonymousSession) {
-            $tempuserArr[] = $authInfo['userSession'];
-            $tempuser = $authInfo['userSession'];
-            // User is authenticated because we found a user session
-            $authenticated = true;
-            $this->logger->debug('User session used', [
-                $this->userid_column => $authInfo['userSession'][$this->userid_column],
-                $this->username_column => $authInfo['userSession'][$this->username_column],
-            ]);
+            // Check if the previous services returned a proper user
+            if (is_array($authInfo['user'] ?? null)) {
+                $tempuserArr[] = $authInfo['user'];
+                $tempuser = $authInfo['user'];
+                // User is authenticated because we found a user session
+                $authenticated = true;
+                $this->logger->debug('User session used', [
+                    $this->userid_column => $authInfo['user'][$this->userid_column] ?? '',
+                    $this->username_column => $authInfo['user'][$this->username_column] ?? '',
+                ]);
+            }
         }
         // Re-auth user when 'auth'-service option is set
-        if (!empty($this->svConfig['setup'][$this->loginType . '_alwaysAuthUser'])) {
+        if (!empty($authConfiguration[$this->loginType . '_alwaysAuthUser'])) {
             $authenticated = false;
             $this->logger->debug('alwaysAuthUser option is enabled');
         }
@@ -713,28 +591,35 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
                     break;
                 }
             }
+            // mimic user authentication to mitigate observable timing discrepancies
+            // @link https://cwe.mitre.org/data/definitions/208.html
+        } elseif ($activeLogin) {
+            $subType = 'authUser' . $this->loginType;
+            foreach ($this->getAuthServices($subType, $loginData, $authInfo) as $serviceObj) {
+                if ($serviceObj instanceof MimicServiceInterface && $serviceObj->mimicAuthUser() === false) {
+                    break;
+                }
+            }
         }
 
         // If user is authenticated a valid user is in $tempuser
         if ($authenticated) {
-            // Reset failure flag
-            $this->loginFailure = false;
             // Insert session record if needed:
-            if (!$haveSession || $anonymousSession || $tempuser['ses_id'] != $this->id && $tempuser['uid'] != $authInfo['userSession']['ses_userid']) {
-                $sessionData = $this->createUserSession($tempuser);
+            if (!$haveSession
+                || $anonymousSession
+                || (int)($tempuser['uid'] ?? 0) !== $this->userSession->getUserId()
+            ) {
+                $sessionData = $this->userSession->getData();
+                // Create a new session with a fixated user
+                $this->userSession = $this->createUserSession($tempuser);
 
                 // Preserve session data on login
-                if ($anonymousSession) {
-                    $sessionData = $this->getSessionBackend()->update(
-                        $this->id,
-                        ['ses_data' => $authInfo['userSession']['ses_data']]
-                    );
+                if ($anonymousSession || $haveSession) {
+                    $this->userSession->overrideData($sessionData);
                 }
 
-                $this->user = array_merge(
-                    $tempuser,
-                    $sessionData
-                );
+                $this->user = array_merge($tempuser, $this->user ?? []);
+
                 // The login session is started.
                 $this->loginSessionStarted = true;
                 if (is_array($this->user)) {
@@ -743,86 +628,96 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
                         $this->username_column => $this->user[$this->username_column],
                     ]);
                 }
-            } elseif ($haveSession) {
-                // Validate the session ID and promote it
-                // This check can be removed in TYPO3 v11
-                if ($this->getSessionBackend() instanceof HashableSessionBackendInterface && !empty($authInfo['userSession']['ses_id'] ?? '')) {
-                    // The session is stored in plaintext, promote it
-                    if ($authInfo['userSession']['ses_id'] === $this->id) {
-                        $authInfo['userSession'] = $this->getSessionBackend()->update(
-                            $this->id,
-                            ['ses_data' => $authInfo['userSession']['ses_data']]
-                        );
-                    }
-                }
+            } else {
                 // if we come here the current session is for sure not anonymous as this is a pre-condition for $authenticated = true
-                $this->user = $authInfo['userSession'];
+                $this->user = $authInfo['user'];
             }
 
-            if ($activeLogin && !$this->newSessionID) {
+            if ($activeLogin && !$this->userSession->isNew()) {
                 $this->regenerateSessionId();
             }
 
-            // User logged in - write that to the log!
-            if ($this->writeStdLog && $activeLogin) {
-                $this->writelog(SystemLogType::LOGIN, SystemLogLoginAction::LOGIN, SystemLogErrorClassification::MESSAGE, 1, 'User %s logged in from ###IP###', [$tempuser[$this->username_column]], '', '', '');
-            }
             if ($activeLogin) {
-                $this->logger->info('User ' . $tempuser[$this->username_column] . ' logged in from ' . GeneralUtility::getIndpEnv('REMOTE_ADDR'));
+                // User logged in - write that to the log!
+                if ($this->writeStdLog) {
+                    $this->writelog(SystemLogType::LOGIN, SystemLogLoginAction::LOGIN, SystemLogErrorClassification::MESSAGE, 1, 'User %s logged in from ###IP###', [$tempuser[$this->username_column]], '', '', '');
+                }
+                $this->logger->info('User {username} logged in from {ip}', [
+                    'username' => $tempuser[$this->username_column],
+                    'ip' => GeneralUtility::getIndpEnv('REMOTE_ADDR'),
+                ]);
+            } else {
+                $this->logger->debug('User {username} authenticated from {ip}', [
+                    'username' => $tempuser[$this->username_column],
+                    'ip' => GeneralUtility::getIndpEnv('REMOTE_ADDR'),
+                ]);
             }
-            if (!$activeLogin) {
-                $this->logger->debug('User ' . $tempuser[$this->username_column] . ' authenticated from ' . GeneralUtility::getIndpEnv('REMOTE_ADDR'));
-            }
+            // Check if multi-factor authentication is required
+            $this->evaluateMfaRequirements();
         } else {
-            // User was not authenticated, so we should reuse the existing anonymous session
-            if ($anonymousSession) {
-                $this->user = $authInfo['userSession'];
+            // Mark the current login attempt as failed
+            if (empty($tempuserArr) && $activeLogin) {
+                $this->logger->debug('Login failed', [
+                    'loginData' => $this->removeSensitiveLoginDataForLoggingInfo($loginData),
+                ]);
+            } elseif (!empty($tempuserArr)) {
+                $this->logger->debug('Login failed', [
+                    $this->userid_column => $tempuser[$this->userid_column],
+                    $this->username_column => $tempuser[$this->username_column],
+                ]);
             }
 
-            // Mark the current login attempt as failed
-            if ($activeLogin || !empty($tempuserArr)) {
-                $this->loginFailure = true;
-                if (empty($tempuserArr) && $activeLogin) {
-                    $logData = [
-                        'loginData' => $this->removeSensitiveLoginDataForLoggingInfo($loginData)
-                    ];
-                    $this->logger->debug('Login failed', $logData);
-                }
-                if (!empty($tempuserArr)) {
-                    $logData = [
-                        $this->userid_column => $tempuser[$this->userid_column],
-                        $this->username_column => $tempuser[$this->username_column],
-                    ];
-                    $this->logger->debug('Login failed', $logData);
-                }
+            // If there were a login failure, check to see if a warning email should be sent
+            if ($activeLogin) {
+                $this->handleLoginFailure();
             }
         }
+    }
 
-        // If there were a login failure, check to see if a warning email should be sent:
-        if ($this->loginFailure && $activeLogin) {
-            $this->logger->debug(
-                'Call checkLogFailures',
-                [
-                    'warningEmail' => $this->warningEmail,
-                    'warningPeriod' => $this->warningPeriod,
-                    'warningMax' => $this->warningMax
-                ]
-            );
+    /**
+     * This method checks if the user is authenticated but has not succeeded in
+     * passing his MFA challenge. This method can therefore only be used if a user
+     * has been authenticated against his first authentication method (username+password
+     * or any other authentication token).
+     *
+     * @throws MfaRequiredException
+     * @internal
+     */
+    protected function evaluateMfaRequirements(): void
+    {
+        // MFA has been validated already, nothing to do
+        if ($this->getSessionData('mfa')) {
+            return;
+        }
+        // If the user session does not contain the 'mfa' key - indicating that MFA is already
+        // passed - get the first provider for authentication, which is either the default provider
+        // or the first active provider (based on the providers configured ordering).
+        $provider = GeneralUtility::makeInstance(MfaProviderRegistry::class)->getFirstAuthenticationAwareProvider($this);
+        // Throw an exception (hopefully caught in a middleware) when an active provider for the user exists
+        if ($provider !== null) {
+            throw new MfaRequiredException($provider, 1613687097);
+        }
+    }
 
-            // Hook to implement login failure tracking methods
-            $_params = [];
-            $sleep = true;
-            foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_userauth.php']['postLoginFailureProcessing'] ?? [] as $_funcRef) {
-                GeneralUtility::callUserFunction($_funcRef, $_params, $this);
-                $sleep = false;
-            }
+    /**
+     * Whether the user is required to set up MFA
+     *
+     * @return bool
+     * @internal
+     */
+    public function isMfaSetupRequired(): bool
+    {
+        return false;
+    }
 
-            if ($sleep) {
-                // No hooks were triggered - default login failure behavior is to sleep 5 seconds
-                sleep(5);
-            }
-
-            $this->checkLogFailures($this->warningEmail, $this->warningPeriod, $this->warningMax);
+    /**
+     * Implement functionality when there was a failed login
+     */
+    protected function handleLoginFailure(): void
+    {
+        $_params = [];
+        foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_userauth.php']['postLoginFailureProcessing'] ?? [] as $hookIdentifier => $_funcRef) {
+            GeneralUtility::callUserFunction($_funcRef, $_params, $this);
         }
     }
 
@@ -830,10 +725,11 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      * Creates a new session ID.
      *
      * @return string The new session ID
+     * @deprecated since TYPO3 v11.0, will be removed in TYPO3 v12, is kept because it is used in Testing Framework
      */
     public function createSessionId()
     {
-        return GeneralUtility::makeInstance(Random::class)->generateRandomHexString($this->hash_length);
+        return GeneralUtility::makeInstance(Random::class)->generateRandomHexString(32);
     }
 
     /**
@@ -853,7 +749,10 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
             yield $serviceObj;
         }
         if (!empty($serviceChain)) {
-            $this->logger->debug($subType . ' auth services called: ' . implode(', ', $serviceChain));
+            $this->logger->debug('{subtype} auth services called: {chain}', [
+                'subtype' => $subType,
+                'chain' => implode(',', $serviceChain),
+            ]);
         }
     }
 
@@ -861,25 +760,10 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      * Regenerate the session ID and transfer the session to new ID
      * Call this method whenever a user proceeds to a higher authorization level
      * e.g. when an anonymous session is now authenticated.
-     *
-     * @param array $existingSessionRecord If given, this session record will be used instead of fetching again
-     * @param bool $anonymous If true session will be regenerated as anonymous session
      */
-    protected function regenerateSessionId(array $existingSessionRecord = [], bool $anonymous = false)
+    protected function regenerateSessionId()
     {
-        if (empty($existingSessionRecord)) {
-            $existingSessionRecord = $this->getSessionBackend()->get($this->id);
-        }
-
-        // Update session record with new ID
-        $oldSessionId = $this->id;
-        $this->id = $this->createSessionId();
-        $updatedSession = $this->getSessionBackend()->set($this->id, $existingSessionRecord);
-        $this->sessionData = unserialize($updatedSession['ses_data']);
-        // Merge new session data into user/session array
-        $this->user = array_merge($this->user ?? [], $updatedSession);
-        $this->getSessionBackend()->remove($oldSessionId);
-        $this->newSessionID = true;
+        $this->userSession = $this->userSessionManager->regenerateSession($this->userSession->getIdentifier());
     }
 
     /*************************
@@ -892,20 +776,19 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      * Creates a user session record and returns its values.
      *
      * @param array $tempuser User data array
-     *
-     * @return array The session data for the newly created session.
+     * @return UserSession The session data for the newly created session.
      */
-    public function createUserSession($tempuser)
+    public function createUserSession(array $tempuser): UserSession
     {
-        $this->logger->debug('Create session ses_id = ' . sha1($this->id));
-        // Delete any session entry first
-        $this->getSessionBackend()->remove($this->id);
-        // Re-create session entry
-        $sessionRecord = $this->getNewSessionRecord($tempuser);
-        $sessionRecord = $this->getSessionBackend()->set($this->id, $sessionRecord);
+        // Needed for testing framework
+        if (!isset($this->userSessionManager)) {
+            $this->initializeUserSessionManager();
+        }
+        $tempUserId = (int)($tempuser[$this->userid_column] ?? 0);
+        $session = $this->userSessionManager->elevateToFixatedUserSession($this->userSession, $tempUserId);
         // Updating lastLogin_column carrying information about last login.
-        $this->updateLoginTimestamp($tempuser[$this->userid_column]);
-        return $sessionRecord;
+        $this->updateLoginTimestamp($tempUserId);
+        return $session;
     }
 
     /**
@@ -922,80 +805,67 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
                 [$this->lastLogin_column => $GLOBALS['EXEC_TIME']],
                 [$this->userid_column => $userId]
             );
+            $this->user[$this->lastLogin_column] = $GLOBALS['EXEC_TIME'];
         }
-    }
-
-    /**
-     * Returns a new session record for the current user for insertion into the DB.
-     * This function is mainly there as a wrapper for inheriting classes to override it.
-     *
-     * @param array $tempuser
-     * @return array User session record
-     */
-    public function getNewSessionRecord($tempuser)
-    {
-        $sessionIpLock = $this->ipLocker->getSessionIpLock((string)GeneralUtility::getIndpEnv('REMOTE_ADDR'), empty($tempuser['disableIPlock']));
-
-        return [
-            'ses_id' => $this->id,
-            'ses_iplock' => $sessionIpLock,
-            'ses_userid' => $tempuser[$this->userid_column] ?? 0,
-            'ses_tstamp' => $GLOBALS['EXEC_TIME'],
-            'ses_data' => '',
-        ];
     }
 
     /**
      * Read the user session from db.
      *
      * @param bool $skipSessionUpdate
-     * @return array|bool User session data, false if $this->id does not represent valid session
+     * @return array|bool User session data, false if $userSession->getIdentifier() does not represent valid session
+     * @deprecated since TYPO3 v11, will be removed in TYPO3 v12.
      */
     public function fetchUserSession($skipSessionUpdate = false)
     {
-        $this->logger->debug('Fetch session ses_id = ' . sha1($this->id));
         try {
-            $sessionRecord = $this->getSessionBackend()->get($this->id);
+            $session = $this->userSessionManager->createSessionFromStorage($this->userSession->getIdentifier());
         } catch (SessionNotFoundException $e) {
             return false;
         }
-
-        $this->sessionData = unserialize($sessionRecord['ses_data']);
+        $this->userSession = $session;
         // Session is anonymous so no need to fetch user
-        if (!empty($sessionRecord['ses_anonymous'])) {
-            return $sessionRecord;
+        if ($session->isAnonymous()) {
+            return $session->toArray();
         }
 
         // Fetch the user from the DB
-        $userRecord = $this->getRawUserByUid((int)$sessionRecord['ses_userid']);
-        if ($userRecord) {
-            $userRecord = array_merge($sessionRecord, $userRecord);
-            // A user was found
-            $userRecord['ses_tstamp'] = (int)$userRecord['ses_tstamp'];
-            $userRecord['is_online'] = (int)$userRecord['ses_tstamp'];
+        $userRecord = $this->fetchValidUserFromSessionOrDestroySession($skipSessionUpdate);
+        return is_array($userRecord) ? $userRecord : false;
+    }
 
-            if (!empty($this->auth_timeout_field)) {
-                // Get timeout-time from usertable
-                $timeout = (int)$userRecord[$this->auth_timeout_field];
-            } else {
-                $timeout = $this->sessionTimeout;
-            }
-            // If timeout > 0 (TRUE) and current time has not exceeded the latest sessions-time plus the timeout in seconds then accept user
-            // Use a gracetime-value to avoid updating a session-record too often
-            if ($timeout > 0 && $GLOBALS['EXEC_TIME'] < $userRecord['ses_tstamp'] + $timeout) {
-                $sessionUpdateGracePeriod = 61;
-                if (!$skipSessionUpdate && $GLOBALS['EXEC_TIME'] > ($userRecord['ses_tstamp'] + $sessionUpdateGracePeriod)) {
-                    // Update the session timestamp by writing a dummy update. (Backend will update the timestamp)
-                    $updatesSession = $this->getSessionBackend()->update($this->id, []);
-                    $userRecord = array_merge($userRecord, $updatesSession);
+    /**
+     * If the session is bound to a user, this method fetches the user record, and returns it.
+     * If the session has a timeout, the session date is extended if needed. Also the ìs_online
+     * flag is updated for the user.
+     *
+     * However, if the session has expired the session is removed and the request is treated as an anonymous session.
+     *
+     * @param bool $skipSessionUpdate
+     * @return array|null
+     */
+    protected function fetchValidUserFromSessionOrDestroySession(bool $skipSessionUpdate = false): ?array
+    {
+        if ($this->userSession->isAnonymous()) {
+            return null;
+        }
+        // Fetch the user from the DB
+        $userRecord = $this->getRawUserByUid($this->userSession->getUserId() ?? 0);
+        if ($userRecord) {
+            // A user was found
+            $userRecord['is_online'] = $this->userSession->getLastUpdated();
+            if (!$this->userSessionManager->hasExpired($this->userSession)) {
+                if (!$skipSessionUpdate) {
+                    $this->userSession = $this->userSessionManager->updateSessionTimestamp($this->userSession);
                 }
             } else {
                 // Delete any user set...
                 $this->logoff();
                 $userRecord = false;
+                $this->userSession = $this->userSessionManager->createAnonymousSession();
             }
         }
-        return $userRecord;
+        return is_array($userRecord) ? $userRecord : null;
     }
 
     /**
@@ -1016,7 +886,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      */
     public function logoff()
     {
-        $this->logger->debug('logoff: ses_id = ' . sha1($this->id));
+        $this->logger->debug('logoff: ses_id = {session}', ['session' => sha1($this->userSession->getIdentifier())]);
 
         $_params = [];
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_userauth.php']['logoff_pre_processing'] ?? [] as $_funcRef) {
@@ -1040,10 +910,10 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      */
     protected function performLogoff()
     {
-        if ($this->id) {
-            $this->getSessionBackend()->remove($this->id);
+        if ($this->userSession) {
+            $this->userSessionManager->removeSession($this->userSession);
         }
-        $this->sessionData = [];
+        $this->userSession = $this->userSessionManager->createAnonymousSession();
         $this->user = null;
         if ($this->isCookieSet()) {
             $this->removeCookie($this->name);
@@ -1053,39 +923,21 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     /**
      * Empty / unset the cookie
      *
-     * @param string $cookieName usually, this is $this->name
+     * @param string|null $cookieName usually, this is $this->name
      */
-    public function removeCookie($cookieName)
+    public function removeCookie($cookieName = null)
     {
+        $cookieName = $cookieName ?? $this->name;
         $cookieDomain = $this->getCookieDomain();
         // If no cookie domain is set, use the base path
         $cookiePath = $cookieDomain ? '/' : GeneralUtility::getIndpEnv('TYPO3_SITE_PATH');
-        setcookie($cookieName, '', -1, $cookiePath, $cookieDomain);
-    }
-
-    /**
-     * Determine whether there's an according session record to a given session_id.
-     * Don't care if session record is still valid or not.
-     *
-     * @param string $id Claimed Session ID
-     * @return bool Returns TRUE if a corresponding session was found in the database
-     */
-    public function isExistingSessionRecord($id)
-    {
-        if (empty($id)) {
-            return false;
-        }
-        try {
-            $sessionRecord = $this->getSessionBackend()->get($id);
-            if (empty($sessionRecord)) {
-                return false;
-            }
-            // If the session does not match the current IP lock, it should be treated as invalid
-            // and a new session should be created.
-            return $this->ipLocker->validateRemoteAddressAgainstSessionIpLock((string)GeneralUtility::getIndpEnv('REMOTE_ADDR'), $sessionRecord['ses_iplock']);
-        } catch (SessionNotFoundException $e) {
-            return false;
-        }
+        $this->setCookie = new Cookie(
+            $cookieName,
+            '',
+            -1,
+            $cookiePath,
+            $cookieDomain
+        );
     }
 
     /**
@@ -1096,7 +948,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      */
     public function isCookieSet()
     {
-        return $this->cookieWasSetOnCurrentRequest || $this->getCookie($this->name);
+        return isset($this->setCookie) || $this->getCookie($this->name);
     }
 
     /*************************
@@ -1149,15 +1001,21 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      * You can fetch the data again through $this->uc in this class!
      * If $variable is not an array, $this->uc is saved!
      *
-     * @param array|string $variable An array you want to store for the user as session data. If $variable is not supplied (is null), the internal variable, ->uc, is stored by default
+     * @param array|string $variable An array you want to store for the user as session data. If $variable is not supplied (is null), the internal variable, ->uc, is stored by default  @deprecated will be removed in TYPO3 v12.0.
      */
     public function writeUC($variable = '')
     {
+        if ($variable !== '') {
+            trigger_error('Calling ' . __CLASS__ . '->writeUC() with an input argument will stop working with TYPO3 12.0. Setting the "uc" as array can be done via $user->uc = $myValue.', E_USER_DEPRECATED);
+        }
         if (is_array($this->user) && $this->user[$this->userid_column]) {
             if (!is_array($variable)) {
                 $variable = $this->uc;
             }
-            $this->logger->debug('writeUC: ' . $this->userid_column . '=' . (int)$this->user[$this->userid_column]);
+            $this->logger->debug('writeUC: {userid_column}={value}', [
+                'userid_column' => $this->userid_column,
+                'value' => $this->user[$this->userid_column],
+            ]);
             GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($this->user_table)->update(
                 $this->user_table,
                 ['uc' => serialize($variable)],
@@ -1171,10 +1029,13 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      * Sets $theUC as the internal variable ->uc IF $theUC is an array.
      * If $theUC is FALSE, the 'uc' content from the ->user array will be unserialized and restored in ->uc
      *
-     * @param mixed $theUC If an array, then set as ->uc, otherwise load from user record
+     * @param mixed $theUC If an array, then set as ->uc, otherwise load from user record @deprecated will be removed in TYPO3 v12.0.
      */
     public function unpack_uc($theUC = '')
     {
+        if ($theUC !== '') {
+            trigger_error('Calling ' . __CLASS__ . '->unpack_uc() with an input argument will stop working with TYPO3 12.0. Setting the "uc" as array can be done via $user->uc = $myValue.', E_USER_DEPRECATED);
+        }
         if (!$theUC && isset($this->user['uc'])) {
             $theUC = unserialize($this->user['uc'], ['allowed_classes' => false]);
         }
@@ -1195,7 +1056,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     public function pushModuleData($module, $data, $noSave = 0)
     {
         $sessionHash = GeneralUtility::hmac(
-            $this->id,
+            $this->userSession->getIdentifier(),
             'core-session-hash'
         );
         $this->uc['moduleData'][$module] = $data;
@@ -1215,7 +1076,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     public function getModuleData($module, $type = '')
     {
         $sessionHash = GeneralUtility::hmac(
-            $this->id,
+            $this->userSession->getIdentifier(),
             'core-session-hash'
         );
         $sessionData = $this->uc['moduleData'][$module] ?? null;
@@ -1223,7 +1084,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
         if ($type !== 'ses'
             || $sessionData !== null && $moduleSessionIdHash === $sessionHash
             // @todo Fallback for non-hashed values in `moduleSessionID`, remove for TYPO3 v11.5 LTS
-            || $sessionData !== null && $moduleSessionIdHash === $this->id
+            || $sessionData !== null && $moduleSessionIdHash === $this->userSession->getIdentifier()
         ) {
             return $sessionData;
         }
@@ -1239,7 +1100,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      */
     public function getSessionData($key)
     {
-        return $this->sessionData[$key] ?? null;
+        return $this->userSession ? $this->userSession->get($key) : '';
     }
 
     /**
@@ -1251,10 +1112,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      */
     public function setSessionData($key, $data)
     {
-        if (empty($key)) {
-            throw new \InvalidArgumentException('Argument key must not be empty', 1484311516);
-        }
-        $this->sessionData[$key] = $data;
+        $this->userSession->set($key, $data);
     }
 
     /**
@@ -1266,14 +1124,9 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      */
     public function setAndSaveSessionData($key, $data)
     {
-        $this->sessionData[$key] = $data;
-        $this->user['ses_data'] = serialize($this->sessionData);
-        $this->logger->debug('setAndSaveSessionData: ses_id = ' . sha1($this->id));
-        $updatedSession = $this->getSessionBackend()->update(
-            $this->id,
-            ['ses_data' => $this->user['ses_data']]
-        );
-        $this->user = array_merge($this->user ?? [], $updatedSession);
+        $this->userSession->set($key, $data);
+        $this->logger->debug('setAndSaveSessionData: ses_id = {session}', ['session' => sha1($this->userSession->getIdentifier())]);
+        $this->userSession = $this->userSessionManager->updateSession($this->userSession);
     }
 
     /*************************
@@ -1290,9 +1143,9 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
     public function getLoginFormData()
     {
         $loginData = [
-            'status' => GeneralUtility::_GP($this->formfield_status),
-            'uname'  => GeneralUtility::_POST($this->formfield_uname),
-            'uident' => GeneralUtility::_POST($this->formfield_uident)
+            'status' => StringUtility::filter(GeneralUtility::_GP($this->formfield_status)),
+            'uname'  => StringUtility::filter(GeneralUtility::_POST($this->formfield_uname), ''),
+            'uident' => StringUtility::filter(GeneralUtility::_POST($this->formfield_uident), ''),
         ];
         // Only process the login data if a login is requested
         if ($loginData['status'] === LoginType::LOGIN) {
@@ -1301,19 +1154,21 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
         return $loginData;
     }
 
+    public function isActiveLogin(ServerRequestInterface $request): bool
+    {
+        $status = $request->getParsedBody()[$this->formfield_status] ?? $request->getQueryParams()[$this->formfield_status] ?? '';
+        return $status === LoginType::LOGIN;
+    }
+
     /**
-     * Processes Login data submitted by a form or params depending on the
-     * passwordTransmissionStrategy
+     * Processes Login data submitted by a form or params
      *
      * @param array $loginData Login data array
-     * @param string $passwordTransmissionStrategy Alternative passwordTransmissionStrategy. Used when authentication services wants to override the default.
      * @return array
      * @internal
      */
-    public function processLoginData($loginData, $passwordTransmissionStrategy = '')
+    public function processLoginData($loginData)
     {
-        $loginSecurityLevel = trim($GLOBALS['TYPO3_CONF_VARS'][$this->loginType]['loginSecurityLevel']) ?: 'normal';
-        $passwordTransmissionStrategy = $passwordTransmissionStrategy ?: $loginSecurityLevel;
         $this->logger->debug('Login data before processing', $this->removeSensitiveLoginDataForLoggingInfo($loginData));
         $subType = 'processLoginData' . $this->loginType;
         $authInfo = $this->getAuthInfoArray();
@@ -1321,7 +1176,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
         $processedLoginData = $loginData;
         /** @var AuthenticationService $serviceObject */
         foreach ($this->getAuthServices($subType, $loginData, $authInfo) as $serviceObject) {
-            $serviceResult = $serviceObject->processLoginData($processedLoginData, $passwordTransmissionStrategy);
+            $serviceResult = $serviceObject->processLoginData($processedLoginData, 'normal');
             if (!empty($serviceResult)) {
                 $isLoginDataProcessed = true;
                 // If the service returns >=200 then no more processing is needed
@@ -1381,13 +1236,11 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
         $authInfo['HTTP_HOST'] = GeneralUtility::getIndpEnv('HTTP_HOST');
         $authInfo['REMOTE_ADDR'] = GeneralUtility::getIndpEnv('REMOTE_ADDR');
         $authInfo['REMOTE_HOST'] = GeneralUtility::getIndpEnv('REMOTE_HOST');
-        $authInfo['showHiddenRecords'] = $this->showHiddenRecords;
         // Can be overridden in localconf by SVCONF:
         $authInfo['db_user']['table'] = $this->user_table;
         $authInfo['db_user']['userid_column'] = $this->userid_column;
         $authInfo['db_user']['username_column'] = $this->username_column;
         $authInfo['db_user']['userident_column'] = $this->userident_column;
-        $authInfo['db_user']['usergroup_column'] = $this->usergroup_column;
         $authInfo['db_user']['enable_clause'] = $this->userConstraints()->buildExpression(
             [$this->user_table => $this->user_table],
             $expressionBuilder
@@ -1402,18 +1255,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
             $authInfo['db_user']['checkPidList'] = '';
             $authInfo['db_user']['check_pid_clause'] = '';
         }
-        $authInfo['db_groups']['table'] = $this->usergroup_table;
         return $authInfo;
-    }
-
-    /**
-     * Garbage collector, removing old expired sessions.
-     *
-     * @internal
-     */
-    public function gc()
-    {
-        $this->getSessionBackend()->collectGarbage($this->gc_time);
     }
 
     /**
@@ -1429,21 +1271,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      * @param int|string $recuid Special field used by tce_main.php. These ($tablename, $recuid, $recpid) holds the reference to the record which the log-entry is about. (Was used in attic status.php to update the interface.)
      * @param int|string $recpid Special field used by tce_main.php. These ($tablename, $recuid, $recpid) holds the reference to the record which the log-entry is about. (Was used in attic status.php to update the interface.)
      */
-    public function writelog($type, $action, $error, $details_nr, $details, $data, $tablename, $recuid, $recpid)
-    {
-    }
-
-    /**
-     * DUMMY: Check login failures (in some extension classes)
-     *
-     * @param string $email Email address
-     * @param int $secondsBack Number of sections back in time to check. This is a kind of limit for how many failures an hour for instance
-     * @param int $maxFailures Max allowed failures before a warning mail is sent
-     * @ignore
-     */
-    public function checkLogFailures($email, $secondsBack, $maxFailures)
-    {
-    }
+    public function writelog($type, $action, $error, $details_nr, $details, $data, $tablename, $recuid, $recpid) {}
 
     /**
      * Raw initialization of the be_user with uid=$uid
@@ -1470,7 +1298,7 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
      */
     public function setBeUserByName($name)
     {
-        $this->user = $this->getRawUserByName($name);
+        $this->user = $this->getRawUserByName($name) ?: null;
     }
 
     /**
@@ -1486,9 +1314,9 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
         $query->setRestrictions($this->userConstraints());
         $query->select('*')
             ->from($this->user_table)
-            ->where($query->expr()->eq('uid', $query->createNamedParameter($uid, \PDO::PARAM_INT)));
+            ->where($query->expr()->eq('uid', $query->createNamedParameter($uid, Connection::PARAM_INT)));
 
-        return $query->execute()->fetch();
+        return $query->executeQuery()->fetchAssociative();
     }
 
     /**
@@ -1505,39 +1333,60 @@ abstract class AbstractUserAuthentication implements LoggerAwareInterface
         $query->setRestrictions($this->userConstraints());
         $query->select('*')
             ->from($this->user_table)
-            ->where($query->expr()->eq('username', $query->createNamedParameter($name, \PDO::PARAM_STR)));
+            ->where($query->expr()->eq('username', $query->createNamedParameter($name, Connection::PARAM_STR)));
 
-        return $query->execute()->fetch();
+        return $query->executeQuery()->fetchAssociative();
     }
 
     /**
-     * @internal
-     * @return string
+     * @return UserSession
      */
-    public function getSessionId(): string
+    public function getSession(): UserSession
     {
-        return $this->id;
+        return $this->userSession;
     }
 
-    /**
-     * @internal
-     * @return string
-     */
-    public function getLoginType(): string
+    public function __isset(string $propertyName): bool
     {
-        return $this->loginType;
-    }
-
-    /**
-     * Returns initialized session backend. Returns same session backend if called multiple times
-     *
-     * @return SessionBackendInterface
-     */
-    protected function getSessionBackend()
-    {
-        if (!isset($this->sessionBackend)) {
-            $this->sessionBackend = GeneralUtility::makeInstance(SessionManager::class)->getSessionBackend($this->loginType);
+        switch ($propertyName) {
+            case 'id':
+                trigger_error('Property id is removed in v11.', E_USER_DEPRECATED);
+                return isset($this->userSession);
         }
-        return $this->sessionBackend;
+        return isset($this->propertyName);
+    }
+
+    public function __set(string $propertyName, $propertyValue)
+    {
+        switch ($propertyName) {
+            case 'id':
+                if (!isset($this->userSessionManager)) {
+                    $this->initializeUserSessionManager();
+                }
+                $this->userSession = UserSession::createNonFixated($propertyValue);
+                // No deprecation due to adaptions in testing framework to remove ->id = ...
+                break;
+        }
+        $this->$propertyName = $propertyValue;
+    }
+
+    public function __get(string $propertyName)
+    {
+        switch ($propertyName) {
+            case 'id':
+                trigger_error('Property id is marked as protected now. Use ->getSession()->getIdentifier().', E_USER_DEPRECATED);
+                return $this->getSession()->getIdentifier();
+        }
+        return $this->$propertyName;
+    }
+
+    public function __unset(string $propertyName): void
+    {
+        switch ($propertyName) {
+            case 'id':
+                trigger_error('Property id is marked as protected now. Use ->getSession()->getIdentifier().', E_USER_DEPRECATED);
+                return;
+        }
+        unset($this->$propertyName);
     }
 }

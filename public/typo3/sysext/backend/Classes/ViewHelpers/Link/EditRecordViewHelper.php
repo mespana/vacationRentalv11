@@ -37,7 +37,7 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractTagBasedViewHelper;
  *
  * Output::
  *
- *    <a href="/typo3/index.php?route=/record/edit&edit[a_table][42]=edit&returnUrl=foo/bar">
+ *    <a href="/typo3/record/edit?edit[a_table][42]=edit&returnUrl=foo/bar">
  *        Edit record
  *    </a>
  *
@@ -53,7 +53,7 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractTagBasedViewHelper;
  *
  * Output::
  *
- *    <a href="/typo3/index.php?route=/record/edit&edit[pages][42]=edit&returnUrl=foo/bar&columnsOnly=title,subtitle">
+ *    <a href="/typo3/record/edit?edit[pages][42]=edit&returnUrl=foo/bar&columnsOnly=title,subtitle">
  *        Edit record
  *    </a>
  */
@@ -84,12 +84,12 @@ class EditRecordViewHelper extends AbstractTagBasedViewHelper
             throw new \InvalidArgumentException('Uid must be a positive integer, ' . $this->arguments['uid'] . ' given.', 1526127158);
         }
         if (empty($this->arguments['returnUrl'])) {
-            $this->arguments['returnUrl'] = GeneralUtility::getIndpEnv('REQUEST_URI');
+            $this->arguments['returnUrl'] = $this->renderingContext->getRequest()->getAttribute('normalizedParams')->getRequestUri();
         }
 
         $params = [
             'edit' => [$this->arguments['table'] => [$this->arguments['uid'] => 'edit']],
-            'returnUrl' => $this->arguments['returnUrl']
+            'returnUrl' => $this->arguments['returnUrl'],
         ];
         if ($this->arguments['fields'] ?? false) {
             $params['columnsOnly'] = $this->arguments['fields'];

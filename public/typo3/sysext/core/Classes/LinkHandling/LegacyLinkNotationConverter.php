@@ -33,7 +33,6 @@ use TYPO3\CMS\Core\Utility\MathUtility;
  */
 class LegacyLinkNotationConverter
 {
-
     /**
      * @var ResourceFactory
      */
@@ -67,6 +66,11 @@ class LegacyLinkNotationConverter
         }
 
         $result = [];
+        // @todo If resolved result (linkDetails) are later used to build an uri using LinkBuilder->build(), it's needed
+        //       to have the original $linkParameter in the result array. Otherwise, places may break like e.g. the
+        //       DatabaseRecordLinkBuilder. Can we safely set this here directly and avoiding calls before build like
+        //       "$linkDetails['typoLinkParameter'] = $redirectTarget;" - e.g. like in the ext:redirects
+        //       TYPO3\CMS\Redirects\Service\RedirectService::resolveLinkDetailsFromLinkTarget() and other places.
 
         // Resolve FAL-api "file:UID-of-sys_file-record" and "file:combined-identifier"
         if (stripos($linkParameter, 'file:') === 0) {
@@ -77,7 +81,7 @@ class LegacyLinkNotationConverter
         } elseif (strpos($linkParameter, 'tel:') === 0) {
             $result['type'] = LinkService::TYPE_TELEPHONE;
             $result['telephone'] = $linkParameter;
-        } elseif (strpos($linkParameter, ':') !== false) {
+        } elseif (str_contains($linkParameter, ':')) {
             // Check for link-handler keyword
             [$linkHandlerKeyword, $linkHandlerValue] = explode(':', $linkParameter, 2);
             $result['type'] = strtolower(trim($linkHandlerKeyword));
@@ -113,7 +117,7 @@ class LegacyLinkNotationConverter
             if (!$isIdOrAlias) {
                 // Detects if a file is found in site-root and if so it will be treated like a normal file.
                 [$rootFileDat] = explode('?', rawurldecode($linkParameter));
-                $containsSlash = strpos($rootFileDat, '/') !== false;
+                $containsSlash = str_contains($rootFileDat, '/');
                 $pathInfo = pathinfo($rootFileDat);
                 $fileExtension = strtolower($pathInfo['extension'] ?? '');
                 if (!$containsSlash
@@ -135,8 +139,8 @@ class LegacyLinkNotationConverter
             // url (external): If doubleSlash or if a '.' comes before a '/'.
             if (!$isIdOrAlias && $isLocalFile !== 1 && $urlChar && (!$containsSlash || $urlChar < $fileChar)) {
                 $result['type'] = LinkService::TYPE_URL;
-                $result['url'] = 'http://' . $linkParameter;
-            // file (internal) or folder
+                $result['url'] = UrlLinkHandler::getDefaultScheme() . '://' . $linkParameter;
+                // file (internal) or folder
             } elseif ($containsSlash || $isLocalFile) {
                 $result = $this->getFileOrFolderObjectFromMixedIdentifier($linkParameter);
             } else {
@@ -159,24 +163,24 @@ class LegacyLinkNotationConverter
     protected function resolvePageRelatedParameters(string $data): array
     {
         $result = ['type' => LinkService::TYPE_PAGE];
-        if (strpos($data, '#') !== false) {
+        if (str_contains($data, '#')) {
             [$data, $result['fragment']] = explode('#', $data, 2);
         }
         // check for additional parameters
-        if (strpos($data, '?') !== false) {
+        if (str_contains($data, '?')) {
             [$data, $result['parameters']] = explode('?', $data, 2);
-        } elseif (strpos($data, '&') !== false) {
+        } elseif (str_contains($data, '&')) {
             [$data, $result['parameters']] = explode('&', $data, 2);
         }
+        $data = rtrim($data, ',');
         if (empty($data)) {
             $result['pageuid'] = 'current';
         } elseif ($data[0] === '#') {
             $result['pageuid'] = 'current';
             $result['fragment'] = substr($data, 1);
-        } elseif (strpos($data, ',') !== false) {
-            $data = rtrim($data, ',');
+        } elseif (str_contains($data, ',')) {
             [$result['pageuid'], $result['pagetype']] = explode(',', $data, 2);
-        } elseif (strpos($data, '/') !== false) {
+        } elseif (str_contains($data, '/')) {
             $data = explode('/', trim($data, '/'));
             $result['pageuid'] = array_shift($data);
             foreach ($data as $k => $item) {
@@ -203,7 +207,7 @@ class LegacyLinkNotationConverter
         try {
             $fileIdentifier = $mixedIdentifier;
             $fragment = null;
-            if (strpos($fileIdentifier, '#') !== false) {
+            if (str_contains($fileIdentifier, '#')) {
                 [$fileIdentifier, $fragment] = explode('#', $fileIdentifier, 2);
             }
             $fileOrFolderObject = $this->getResourceFactory()->retrieveFileOrFolderObject($fileIdentifier);

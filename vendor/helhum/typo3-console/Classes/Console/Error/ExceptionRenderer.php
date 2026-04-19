@@ -16,9 +16,9 @@ namespace Helhum\Typo3Console\Error;
 
 use Helhum\Typo3Console\Mvc\Cli\FailedSubProcessCommandException;
 use Helhum\Typo3Console\Mvc\Cli\SubProcessException;
+use Helhum\Typo3Console\SymfonyCompatibilityBridge;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Formatter\OutputFormatter;
-use Symfony\Component\Console\Helper\Helper;
 use Symfony\Component\Console\Output\ConsoleOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Terminal;
@@ -28,13 +28,17 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 class ExceptionRenderer
 {
     /**
-     * @var Terminal
+     * @var int
      */
-    private $terminal;
+    private $renderingWidth;
 
-    public function __construct(Terminal $terminal = null)
+    public function __construct(int $renderingWidth = null)
     {
-        $this->terminal = $terminal ?: new Terminal();
+        if ($renderingWidth === null) {
+            $terminal = new Terminal();
+            $renderingWidth = $terminal->getWidth() ? $terminal->getWidth() - 1 : 80;
+        }
+        $this->renderingWidth = $renderingWidth;
     }
 
     /**
@@ -99,14 +103,13 @@ class ExceptionRenderer
 
         $title = sprintf('[ %s ]', $exceptionClass);
 
-        $messageLength = Helper::strlen($title);
-        $maxWidth = $this->terminal->getWidth() ? $this->terminal->getWidth() - 1 : PHP_INT_MAX;
+        $messageLength = SymfonyCompatibilityBridge::helperLength($title);
 
         $lines = [];
         foreach (preg_split('/\r?\n/', trim($exceptionMessage)) as $line) {
-            foreach ($this->splitStringByWidth($line, $maxWidth - 4) as $splitLine) {
+            foreach ($this->splitStringByWidth($line, $this->renderingWidth - 4) as $splitLine) {
                 $lines[] = $splitLine;
-                $messageLength = max(Helper::strlen($splitLine), $messageLength);
+                $messageLength = max(SymfonyCompatibilityBridge::helperLength($splitLine), $messageLength);
             }
         }
 

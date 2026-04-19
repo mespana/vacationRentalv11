@@ -110,7 +110,7 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
             }
             if (MathUtility::canBeInterpretedAsInteger($pid)) {
                 $pageRecord = BackendUtility::getRecord('pages', (int)$pid);
-                if ((int)$pageRecord[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']] > 0) {
+                if (($pageRecord[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'] ?? null] ?? 0) > 0) {
                     $pid = (int)$pageRecord[$GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField']];
                 }
             } elseif (strpos($pid, 'NEW') !== 0) {
@@ -161,7 +161,7 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
 
             // Find which records are localized, which records are not localized and which are
             // localized but miss default language record
-            $fieldNameWithDefaultLanguageUid = $GLOBALS['TCA'][$childTableName]['ctrl']['transOrigPointerField'];
+            $fieldNameWithDefaultLanguageUid = $GLOBALS['TCA'][$childTableName]['ctrl']['transOrigPointerField'] ?? '';
             foreach ($connectedUidsOfLocalizedOverlay as $localizedUid) {
                 try {
                     $localizedRecord = $this->getRecordFromDatabase($childTableName, $localizedUid);
@@ -172,15 +172,17 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
                         [
                             'table' => $childTableName,
                             'uid' => $localizedUid,
-                            'exception' => $e
+                            'exception' => $e,
                         ]
                     );
                     continue;
                 }
-                $uidOfDefaultLanguageRecord = $localizedRecord[$fieldNameWithDefaultLanguageUid];
-                if (in_array($uidOfDefaultLanguageRecord, $connectedUidsOfDefaultLanguageRecord)) {
-                    // This localized child has a default language record. Remove this record from list of default language records
-                    $connectedUidsOfDefaultLanguageRecord = array_diff($connectedUidsOfDefaultLanguageRecord, [$uidOfDefaultLanguageRecord]);
+                if (isset($localizedRecord[$fieldNameWithDefaultLanguageUid])) {
+                    $uidOfDefaultLanguageRecord = $localizedRecord[$fieldNameWithDefaultLanguageUid];
+                    if (in_array($uidOfDefaultLanguageRecord, $connectedUidsOfDefaultLanguageRecord)) {
+                        // This localized child has a default language record. Remove this record from list of default language records
+                        $connectedUidsOfDefaultLanguageRecord = array_diff($connectedUidsOfDefaultLanguageRecord, [$uidOfDefaultLanguageRecord]);
+                    }
                 }
                 // Compile localized record
                 $compiledChild = $this->compileChild($result, $fieldName, $localizedUid);
@@ -199,7 +201,7 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
                             [
                                 'table' => $childTableName,
                                 'uid' => $defaultLanguageUid,
-                                'exception' => $e
+                                'exception' => $e,
                             ]
                         );
                         continue;
@@ -262,7 +264,7 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
      */
     protected function addForeignSelectorAndUniquePossibleRecords(array $result, $fieldName)
     {
-        if (!is_array($result['processedTca']['columns'][$fieldName]['config']['selectorOrUniqueConfiguration'])) {
+        if (!is_array($result['processedTca']['columns'][$fieldName]['config']['selectorOrUniqueConfiguration'] ?? null)) {
             return $result;
         }
 
@@ -289,11 +291,10 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
                     ],
                 ],
                 'inlineExpandCollapseStateArray' => $result['inlineExpandCollapseStateArray'],
+                'site' => $result['site'],
             ];
-            /** @var OnTheFly $formDataGroup */
             $formDataGroup = GeneralUtility::makeInstance(OnTheFly::class);
             $formDataGroup->setProviderList([TcaSelectItems::class]);
-            /** @var FormDataCompiler $formDataCompiler */
             $formDataCompiler = GeneralUtility::makeInstance(FormDataCompiler::class, $formDataGroup);
             $compilerResult = $formDataCompiler->compile($selectDataInput);
             $selectorOrUniquePossibleRecords = $compilerResult['processedTca']['columns'][$foreignFieldName]['config']['items'];
@@ -317,14 +318,11 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
         $parentConfig = $result['processedTca']['columns'][$parentFieldName]['config'];
         $childTableName = $parentConfig['foreign_table'];
 
-        /** @var InlineStackProcessor $inlineStackProcessor */
         $inlineStackProcessor = GeneralUtility::makeInstance(InlineStackProcessor::class);
         $inlineStackProcessor->initializeByGivenStructure($result['inlineStructure']);
-        $inlineTopMostParent = $inlineStackProcessor->getStructureLevel(0);
+        $inlineTopMostParent = $inlineStackProcessor->getStructureLevel(0) ?: [];
 
-        /** @var TcaDatabaseRecord $formDataGroup */
         $formDataGroup = GeneralUtility::makeInstance(TcaDatabaseRecord::class);
-        /** @var FormDataCompiler $formDataCompiler */
         $formDataCompiler = GeneralUtility::makeInstance(FormDataCompiler::class, $formDataGroup);
         $formDataCompilerInput = [
             'command' => 'edit',
@@ -347,16 +345,16 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
             'inlineParentFieldName' => $parentFieldName,
 
             // values of the top most parent element set on first level and not overridden on following levels
-            'inlineTopMostParentUid' => $result['inlineTopMostParentUid'] ?: $inlineTopMostParent['uid'],
-            'inlineTopMostParentTableName' => $result['inlineTopMostParentTableName'] ?: $inlineTopMostParent['table'],
-            'inlineTopMostParentFieldName' => $result['inlineTopMostParentFieldName'] ?: $inlineTopMostParent['field'],
+            'inlineTopMostParentUid' => $result['inlineTopMostParentUid'] ?: $inlineTopMostParent['uid'] ?? '',
+            'inlineTopMostParentTableName' => $result['inlineTopMostParentTableName'] ?: $inlineTopMostParent['table'] ?? '',
+            'inlineTopMostParentFieldName' => $result['inlineTopMostParentFieldName'] ?: $inlineTopMostParent['field'] ?? '',
         ];
 
         // For foreign_selector with useCombination $mainChild is the mm record
         // and $combinationChild is the child-child. For 1:n "normal" relations,
         // $mainChild is just the normal child record and $combinationChild is empty.
         $mainChild = $formDataCompiler->compile($formDataCompilerInput);
-        if ($parentConfig['foreign_selector'] && $parentConfig['appearance']['useCombination']) {
+        if (($parentConfig['foreign_selector'] ?? false) && ($parentConfig['appearance']['useCombination'] ?? false)) {
             try {
                 $mainChild['combinationChild'] = $this->compileChildChild($mainChild, $parentConfig);
             } catch (DatabaseRecordException $e) {
@@ -392,9 +390,7 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
         $childChildUid = $child['databaseRow'][$parentConfig['foreign_selector']][0];
         // child-child table name is set in child tca "the selector field" foreign_table
         $childChildTableName = $child['processedTca']['columns'][$parentConfig['foreign_selector']]['config']['foreign_table'];
-        /** @var TcaDatabaseRecord $formDataGroup */
         $formDataGroup = GeneralUtility::makeInstance(TcaDatabaseRecord::class);
-        /** @var FormDataCompiler $formDataCompiler */
         $formDataCompiler = GeneralUtility::makeInstance(FormDataCompiler::class, $formDataGroup);
 
         $formDataCompilerInput = [
@@ -460,14 +456,13 @@ class TcaInline extends AbstractDatabaseRecordProvider implements FormDataProvid
         if (empty($parentConfig['MM'])) {
             $parentUid = $this->getLiveDefaultId($parentTableName, $parentUid);
         }
-        /** @var RelationHandler $relationHandler */
         $relationHandler = GeneralUtility::makeInstance(RelationHandler::class);
-        $relationHandler->registerNonTableValues = (bool)$parentConfig['allowedIdValues'];
-        $relationHandler->start($parentFieldValue, $parentConfig['foreign_table'], $parentConfig['MM'], $parentUid, $parentTableName, $parentConfig);
+        $relationHandler->registerNonTableValues = (bool)($parentConfig['allowedIdValues'] ?? false);
+        $relationHandler->start($parentFieldValue, $parentConfig['foreign_table'] ?? '', $parentConfig['MM'] ?? '', $parentUid, $parentTableName, $parentConfig);
         $foreignRecordUids = $relationHandler->getValueArray();
         $resolvedForeignRecordUids = [];
         foreach ($foreignRecordUids as $aForeignRecordUid) {
-            if ($parentConfig['MM'] || $parentConfig['foreign_field']) {
+            if ($parentConfig['MM'] ?? $parentConfig['foreign_field'] ?? false) {
                 $resolvedForeignRecordUids[] = (int)$aForeignRecordUid;
             } else {
                 foreach ($directlyConnectedIds as $id) {

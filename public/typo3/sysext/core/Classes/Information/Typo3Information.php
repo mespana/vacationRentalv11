@@ -18,6 +18,8 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Core\Information;
 
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Localization\LanguageServiceFactory;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
  * Contains information and links, or copyright information for the project.
@@ -28,21 +30,16 @@ class Typo3Information
     public const URL_LICENSE = 'https://typo3.org/project/licenses/';
     public const URL_EXCEPTION = 'https://typo3.org/go/exception/CMS/';
     public const URL_DONATE = 'https://typo3.org/community/contribute/donate/';
-    public const URL_OPCACHE = 'https://docs.typo3.org/m/typo3/guide-installation/master/en-us/Troubleshooting/Index.html#opcode-cache-messages';
+    public const URL_OPCACHE = 'https://docs.typo3.org/m/typo3/tutorial-getting-started/main/en-us/Troubleshooting/PHP.html#opcode-cache-messages';
 
-    /**
-     * @var LanguageService
-     */
-    protected $languageService;
+    protected LanguageService $languageService;
 
-    public function __construct(LanguageService $languageService = null)
+    public function __construct()
     {
-        if ($languageService) {
-            $this->languageService = $languageService;
-        } elseif (($GLOBALS['LANG'] ?? null) instanceof LanguageService) {
+        if (($GLOBALS['LANG'] ?? null) instanceof LanguageService) {
             $this->languageService = $GLOBALS['LANG'];
         } else {
-            $this->languageService = LanguageService::create('default');
+            $this->languageService = GeneralUtility::makeInstance(LanguageServiceFactory::class)->create('default');
         }
     }
 

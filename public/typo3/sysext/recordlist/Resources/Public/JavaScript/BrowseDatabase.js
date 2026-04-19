@@ -10,4 +10,4 @@
  *
  * The TYPO3 project - inspiring people to share!
  */
-var __importDefault=this&&this.__importDefault||function(t){return t&&t.__esModule?t:{default:t}};define(["require","exports","jquery","./ElementBrowser"],(function(t,e,r,a){"use strict";r=__importDefault(r);return new class{constructor(){r.default(()=>{r.default("[data-close]").on("click",t=>{t.preventDefault();const e=r.default(t.currentTarget).parents("span").data();a.insertElement(e.table,e.uid,"db",e.title,"","",e.icon,"",1===parseInt(r.default(t.currentTarget).data("close"),10))})});const t=document.getElementById("db_list-searchbox-toolbar");t.style.display="block",t.style.position="relative"}}}));
+var __importDefault=this&&this.__importDefault||function(e){return e&&e.__esModule?e:{default:e}};define(["require","exports","./ElementBrowser","TYPO3/CMS/Core/Event/RegularEvent"],(function(e,t,r,n){"use strict";n=__importDefault(n);return new class{constructor(){new n.default("click",(e,t)=>{e.preventDefault();const n=t.closest("span").dataset;r.insertElement(n.table,n.uid,n.title,"",1===parseInt(t.dataset.close||"0",10))}).delegateTo(document,"[data-close]")}}}));

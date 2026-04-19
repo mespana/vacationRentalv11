@@ -44,10 +44,10 @@ class FlashMessageController
             $messages[] = [
                 'title' => $flashMessage->getTitle(),
                 'message' => $flashMessage->getMessage(),
-                'severity' => $flashMessage->getSeverity()
+                'severity' => $flashMessage->getSeverity(),
             ];
         }
 
-        return (new JsonResponse())->setPayload($messages);
+        return new JsonResponse($messages);
     }
 }

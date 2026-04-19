@@ -49,7 +49,7 @@ class MemcachedBackend extends AbstractBackend implements TaggableBackendInterfa
      *
      * @var int
      */
-    const MAX_BUCKET_SIZE = 1048534;
+    public const MAX_BUCKET_SIZE = 1048534;
 
     /**
      * Instance of the PHP Memcache class
@@ -99,9 +99,6 @@ class MemcachedBackend extends AbstractBackend implements TaggableBackendInterfa
         if (!extension_loaded('memcache') && !extension_loaded('memcached')) {
             throw new Exception('The PHP extension "memcache" or "memcached" must be installed and loaded in order to use the Memcached backend.', 1213987706);
         }
-
-        parent::__construct($context, $options);
-
         if ($this->usedPeclModule === '') {
             if (extension_loaded('memcache')) {
                 $this->usedPeclModule = 'memcache';
@@ -109,6 +106,7 @@ class MemcachedBackend extends AbstractBackend implements TaggableBackendInterfa
                 $this->usedPeclModule = 'memcached';
             }
         }
+        parent::__construct($context, $options);
     }
 
     /**
@@ -168,7 +166,7 @@ class MemcachedBackend extends AbstractBackend implements TaggableBackendInterfa
                 if (strpos($server, 'tcp://') === 0) {
                     $server = substr($server, 6);
                 }
-                if (strpos($server, ':') !== false) {
+                if (str_contains($server, ':')) {
                     [$host, $port] = explode(':', $server, 2);
                 } else {
                     $host = $server;
@@ -445,7 +443,5 @@ class MemcachedBackend extends AbstractBackend implements TaggableBackendInterfa
     /**
      * Does nothing, as memcached does GC itself
      */
-    public function collectGarbage()
-    {
-    }
+    public function collectGarbage() {}
 }

@@ -74,17 +74,17 @@ class ExtensionConfiguration
      * - Extensions should typically not get configuration of a different extension.
      *
      * @param string $extension Extension name
-     * @param string $path Configuration path - eg. "featureCategory/coolThingIsEnabled"
+     * @param string $path Configuration path - e.g. "featureCategory/coolThingIsEnabled"
      * @return mixed The value. Can be a sub array or a single value.
-     * @throws ExtensionConfigurationExtensionNotConfiguredException If ext configuration does no exist
-     * @throws ExtensionConfigurationPathDoesNotExistException If a requested extension path does not exist
+     * @throws ExtensionConfigurationExtensionNotConfiguredException If the extension configuration does not exist
+     * @throws ExtensionConfigurationPathDoesNotExistException If a requested path in the extension configuration does not exist
      */
     public function get(string $extension, string $path = '')
     {
         $hasBeenSynchronized = false;
         if (!$this->hasConfiguration($extension)) {
             // This if() should not be hit at "casual" runtime, but only in early setup phases
-            $this->synchronizeExtConfTemplateWithLocalConfigurationOfAllExtensions();
+            $this->synchronizeExtConfTemplateWithLocalConfigurationOfAllExtensions(true);
             $hasBeenSynchronized = true;
             if (!$this->hasConfiguration($extension)) {
                 // If there is still no such entry, even after sync -> throw
@@ -102,7 +102,7 @@ class ExtensionConfiguration
         if (!ArrayUtility::isValidPath($GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS'], $extension . '/' . $path)) {
             // This if() should not be hit at "casual" runtime, but only in early setup phases
             if (!$hasBeenSynchronized) {
-                $this->synchronizeExtConfTemplateWithLocalConfigurationOfAllExtensions();
+                $this->synchronizeExtConfTemplateWithLocalConfigurationOfAllExtensions(true);
             }
             // If there is still no such entry, even after sync -> throw
             if (!ArrayUtility::isValidPath($GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS'], $extension . '/' . $path)) {
@@ -142,19 +142,13 @@ class ExtensionConfiguration
      *   ->set() call and values may not end up as expected.
      *
      * @param string $extension Extension name
-     * @param string $path Configuration path to set - eg. "featureCategory/coolThingIsEnabled"
      * @param mixed|null $value The value. If null, unset the path
      * @internal
      */
-    public function set(string $extension, string $path = '', $value = null): void
+    public function set(string $extension, $value = null): void
     {
         if (empty($extension)) {
             throw new \RuntimeException('extension name must not be empty', 1509715852);
-        }
-        if (!empty($path)) {
-            // @todo: this functionality can be removed once EXT:bootstrap_package is adapted to the new API.
-            $extensionConfiguration = $this->get($extension);
-            $value = ArrayUtility::setValueByPath($extensionConfiguration, $path, $value);
         }
         $configurationManager = GeneralUtility::makeInstance(ConfigurationManager::class);
         if ($value === null) {
@@ -176,12 +170,15 @@ class ExtensionConfiguration
      * writing and loading LocalConfiguration many times.
      *
      * @param array $configuration Configuration of all extensions
+     * @param bool $skipWriteIfLocalConfiguationDoesNotExist
      * @internal
      */
-    public function setAll(array $configuration): void
+    public function setAll(array $configuration, bool $skipWriteIfLocalConfiguationDoesNotExist = false): void
     {
         $configurationManager = GeneralUtility::makeInstance(ConfigurationManager::class);
-        $configurationManager->setLocalConfigurationValueByPath('EXTENSIONS', $configuration);
+        if ($skipWriteIfLocalConfiguationDoesNotExist === false || @file_exists($configurationManager->getLocalConfigurationFileLocation())) {
+            $configurationManager->setLocalConfigurationValueByPath('EXTENSIONS', $configuration);
+        }
         $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS'] = $configuration;
     }
 
@@ -192,9 +189,10 @@ class ExtensionConfiguration
      * Used when entering the install tool, during installation and if calling ->get()
      * with an extension or path that is not yet found in LocalConfiguration
      *
+     * @param bool $skipWriteIfLocalConfiguationDoesNotExist
      * @internal
      */
-    public function synchronizeExtConfTemplateWithLocalConfigurationOfAllExtensions(): void
+    public function synchronizeExtConfTemplateWithLocalConfigurationOfAllExtensions(bool $skipWriteIfLocalConfiguationDoesNotExist = false): void
     {
         $activePackages = GeneralUtility::makeInstance(PackageManager::class)->getActivePackages();
         $fullConfiguration = [];
@@ -213,7 +211,7 @@ class ExtensionConfiguration
         }
         // Write new config if changed. Loose array comparison to not write if only array key order is different
         if ($fullConfiguration != $currentLocalConfiguration) {
-            $this->setAll($fullConfiguration);
+            $this->setAll($fullConfiguration, $skipWriteIfLocalConfiguationDoesNotExist);
         }
     }
 
@@ -237,7 +235,7 @@ class ExtensionConfiguration
         ArrayUtility::mergeRecursiveWithOverrule($extConfTemplateConfiguration, $currentLocalConfiguration);
         // Write new config if changed. Loose array comparison to not write if only array key order is different
         if ($extConfTemplateConfiguration != $currentLocalConfiguration) {
-            $this->set($extensionKey, '', $extConfTemplateConfiguration);
+            $this->set($extensionKey, $extConfTemplateConfiguration);
         }
     }
 

@@ -1,4 +1,4 @@
-.. include:: ../../Includes.txt
+.. include:: /Includes.rst.txt
 
 ===========================================================================
 Feature: #90461 - Quick-Create Content Elements via NewContentElementWizard
@@ -37,7 +37,7 @@ This definition can be put into PageTSconfig (e.g. :file:`EXT:my_extension/Confi
                    CType = my_element
                    header = Hello my friend
                }
-               saveAndClose = true
+               saveAndClose = 1
            }
        }
    }

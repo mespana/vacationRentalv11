@@ -21,13 +21,12 @@ use TYPO3\CMS\Core\Routing\PageArguments;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\Exception\MissingArrayPathException;
-use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
 use TYPO3\CMS\Extbase\Mvc\Exception as MvcException;
 use TYPO3\CMS\Extbase\Mvc\Exception\InvalidActionNameException;
 use TYPO3\CMS\Extbase\Mvc\Exception\InvalidControllerNameException;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
-use TYPO3\CMS\Extbase\Service\EnvironmentService;
+use TYPO3\CMS\Extbase\Mvc\ExtbaseRequestParameters;
+use TYPO3\CMS\Extbase\Mvc\Request;
 use TYPO3\CMS\Extbase\Service\ExtensionService;
 
 /**
@@ -36,11 +35,6 @@ use TYPO3\CMS\Extbase\Service\ExtensionService;
  */
 class RequestBuilder implements SingletonInterface
 {
-    /**
-     * @var \TYPO3\CMS\Extbase\Object\ObjectManagerInterface
-     */
-    protected $objectManager;
-
     /**
      * This is a unique key for a plugin (not the extension key!)
      *
@@ -84,19 +78,14 @@ class RequestBuilder implements SingletonInterface
     protected $allowedControllerActions = [];
 
     /**
-     * @var \TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface
+     * @var ConfigurationManagerInterface
      */
     protected $configurationManager;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Service\ExtensionService
+     * @var ExtensionService
      */
     protected $extensionService;
-
-    /**
-     * @var \TYPO3\CMS\Extbase\Service\EnvironmentService
-     */
-    protected $environmentService;
 
     /**
      * @var array
@@ -114,15 +103,7 @@ class RequestBuilder implements SingletonInterface
     private $allowedControllerAliases = [];
 
     /**
-     * @param \TYPO3\CMS\Extbase\Object\ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
-    {
-        $this->objectManager = $objectManager;
-    }
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface $configurationManager
+     * @param ConfigurationManagerInterface $configurationManager
      */
     public function injectConfigurationManager(ConfigurationManagerInterface $configurationManager)
     {
@@ -130,19 +111,11 @@ class RequestBuilder implements SingletonInterface
     }
 
     /**
-     * @param \TYPO3\CMS\Extbase\Service\ExtensionService $extensionService
+     * @param ExtensionService $extensionService
      */
     public function injectExtensionService(ExtensionService $extensionService)
     {
         $this->extensionService = $extensionService;
-    }
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Service\EnvironmentService $environmentService
-     */
-    public function injectEnvironmentService(EnvironmentService $environmentService)
-    {
-        $this->environmentService = $environmentService;
     }
 
     /**
@@ -180,27 +153,24 @@ class RequestBuilder implements SingletonInterface
     /**
      * Builds a web request object from the raw HTTP information and the configuration
      *
-     * @return \TYPO3\CMS\Extbase\Mvc\Web\Request The web request as an object
+     * @param ServerRequestInterface $mainRequest
+     * @return Request The web request as an object
      */
-    public function build()
+    public function build(ServerRequestInterface $mainRequest)
     {
         $this->loadDefaultValues();
         $pluginNamespace = $this->extensionService->getPluginNamespace($this->extensionName, $this->pluginName);
-        /** @var \TYPO3\CMS\Core\Http\ServerRequest $typo3Request */
-        $typo3Request = $GLOBALS['TYPO3_REQUEST'] ?? null;
-        if ($typo3Request instanceof ServerRequestInterface) {
-            $queryArguments = $typo3Request->getAttribute('routing');
-            if ($queryArguments instanceof PageArguments) {
-                $parameters = $queryArguments->get($pluginNamespace) ?? [];
-            } else {
-                $parameters = $typo3Request->getQueryParams()[$pluginNamespace] ?? [];
-            }
-            $bodyParameters = $typo3Request->getParsedBody()[$pluginNamespace] ?? [];
-            $parameters = is_array($parameters) ? $parameters : [];
-            $bodyParameters = is_array($bodyParameters) ? $bodyParameters : [];
-            ArrayUtility::mergeRecursiveWithOverrule($parameters, $bodyParameters);
+        $queryArguments = $mainRequest->getAttribute('routing');
+        if ($queryArguments instanceof PageArguments) {
+            $parameters = $queryArguments->get($pluginNamespace) ?? [];
         } else {
-            $parameters = GeneralUtility::_GPmerged($pluginNamespace);
+            $parameters = $mainRequest->getQueryParams()[$pluginNamespace] ?? [];
+        }
+        $parameters = is_array($parameters) ? $parameters : [];
+        if ($mainRequest->getMethod() === 'POST') {
+            $postParameters = $mainRequest->getParsedBody()[$pluginNamespace] ?? [];
+            $postParameters = is_array($postParameters) ? $postParameters : [];
+            ArrayUtility::mergeRecursiveWithOverrule($parameters, $postParameters);
         }
 
         $files = $this->untangleFilesArray($_FILES);
@@ -211,31 +181,22 @@ class RequestBuilder implements SingletonInterface
         $controllerClassName = $this->resolveControllerClassName($parameters);
         $actionName = $this->resolveActionName($controllerClassName, $parameters);
 
-        $baseUri = GeneralUtility::getIndpEnv('TYPO3_SITE_URL');
-        if ($this->environmentService->isEnvironmentInBackendMode()) {
-            $baseUri .= TYPO3_mainDir;
-        }
+        $extbaseAttribute = new ExtbaseRequestParameters();
+        $extbaseAttribute->setPluginName($this->pluginName);
+        $extbaseAttribute->setControllerExtensionName($this->extensionName);
+        $extbaseAttribute->setControllerAliasToClassNameMapping($this->controllerAliasToClassMapping);
+        $extbaseAttribute->setControllerName($this->controllerClassToAliasMapping[$controllerClassName]);
+        $extbaseAttribute->setControllerActionName($actionName);
 
-        /** @var \TYPO3\CMS\Extbase\Mvc\Web\Request $request */
-        $request = $this->objectManager->get(Request::class);
-        $request->setPluginName($this->pluginName);
-        $request->setControllerExtensionName($this->extensionName);
-        $request->setControllerAliasToClassNameMapping($this->controllerAliasToClassMapping);
-        $request->setControllerName($this->controllerClassToAliasMapping[$controllerClassName]);
-        $request->setControllerActionName($actionName);
-        // @todo Use Environment
-        $request->setRequestUri(GeneralUtility::getIndpEnv('TYPO3_REQUEST_URL'));
-        $request->setBaseUri($baseUri);
-        $request->setMethod($this->getServerRequestMethod($typo3Request));
         if (isset($parameters['format']) && is_string($parameters['format']) && $parameters['format'] !== '') {
-            $request->setFormat(filter_var($parameters['format'], FILTER_SANITIZE_STRING));
+            $extbaseAttribute->setFormat(preg_replace('/[^a-zA-Z0-9]+/', '', $parameters['format']));
         } else {
-            $request->setFormat($this->defaultFormat);
+            $extbaseAttribute->setFormat($this->defaultFormat);
         }
         foreach ($parameters as $argumentName => $argumentValue) {
-            $request->setArgument($argumentName, $argumentValue);
+            $extbaseAttribute->setArgument($argumentName, $argumentValue);
         }
-        return $request;
+        return new Request($mainRequest->withAttribute('extbase', $extbaseAttribute));
     }
 
     /**
@@ -258,7 +219,7 @@ class RequestBuilder implements SingletonInterface
             return $this->defaultControllerClassName;
         }
         $controllerClassName = $this->controllerAliasToClassMapping[$parameters['controller']] ?? '';
-        if (!in_array($controllerClassName, array_keys($this->allowedControllerActions))) {
+        if (!array_key_exists($controllerClassName, $this->allowedControllerActions)) {
             $configuration = $this->configurationManager->getConfiguration(ConfigurationManagerInterface::CONFIGURATION_TYPE_FRAMEWORK);
             if (isset($configuration['mvc']['throwPageNotFoundExceptionIfActionCantBeResolved']) && (bool)$configuration['mvc']['throwPageNotFoundExceptionIfActionCantBeResolved']) {
                 throw new PageNotFoundException('The requested resource was not found', 1313857897);
@@ -271,7 +232,7 @@ class RequestBuilder implements SingletonInterface
                 1313855173
             );
         }
-        return filter_var($controllerClassName, FILTER_SANITIZE_STRING);
+        return preg_replace('/[^a-zA-Z0-9\\\\]+/', '', $controllerClassName);
     }
 
     /**
@@ -307,7 +268,7 @@ class RequestBuilder implements SingletonInterface
             }
             throw new InvalidActionNameException('The action "' . $actionName . '" (controller "' . $controllerClassName . '") is not allowed by this plugin / module. Please check TYPO3\\CMS\\Extbase\\Utility\\ExtensionUtility::configurePlugin() in your ext_localconf.php / TYPO3\\CMS\\Extbase\\Utility\\ExtensionUtility::configureModule() in your ext_tables.php.', 1313855175);
         }
-        return filter_var($actionName, FILTER_SANITIZE_STRING);
+        return preg_replace('/[^a-zA-Z0-9]+/', '', $actionName);
     }
 
     /**
@@ -325,7 +286,7 @@ class RequestBuilder implements SingletonInterface
                 $fieldPaths[] = [$firstLevelFieldName];
             } else {
                 $newFieldPaths = $this->calculateFieldPaths($fieldInformation['error'], $firstLevelFieldName);
-                array_walk($newFieldPaths, function (&$value, $key) {
+                array_walk($newFieldPaths, static function (&$value, $key) {
                     $value = explode('/', $value);
                 });
                 $fieldPaths = array_merge($fieldPaths, $newFieldPaths);
@@ -372,13 +333,5 @@ class RequestBuilder implements SingletonInterface
             }
         }
         return $fieldPaths;
-    }
-
-    protected function getServerRequestMethod(?ServerRequestInterface $typo3Request): string
-    {
-        if ($typo3Request instanceof ServerRequestInterface) {
-            return $typo3Request->getMethod();
-        }
-        return isset($_SERVER['REQUEST_METHOD']) && is_string($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET';
     }
 }

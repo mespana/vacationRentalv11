@@ -15,19 +15,19 @@
 
 namespace TYPO3\CMS\Core\Resource;
 
-use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
+use TYPO3\CMS\Core\Collection\AbstractRecordCollection;
+use TYPO3\CMS\Core\Collection\CollectionInterface;
 use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Resource\Collection\FileCollectionRegistry;
-use TYPO3\CMS\Core\Resource\Driver\DriverRegistry;
-use TYPO3\CMS\Core\Resource\Event\AfterResourceStorageInitializationEvent;
-use TYPO3\CMS\Core\Resource\Event\BeforeResourceStorageInitializationEvent;
 use TYPO3\CMS\Core\Resource\Exception\FileDoesNotExistException;
 use TYPO3\CMS\Core\Resource\Exception\ResourceDoesNotExistException;
 use TYPO3\CMS\Core\Resource\Index\FileIndexRepository;
-use TYPO3\CMS\Core\Resource\Index\Indexer;
 use TYPO3\CMS\Core\Service\FlexFormService;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -37,27 +37,10 @@ use TYPO3\CMS\Core\Utility\PathUtility;
 /**
  * Factory class for FAL objects
  */
-class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
+class ResourceFactory implements SingletonInterface
 {
     /**
-     * Gets a singleton instance of this class.
-     *
-     * @return ResourceFactory
-     * @deprecated use regular DI or - if not possible - GeneralUtility::makeInstance instead, as this Factory does not serve any purpose
-     */
-    public static function getInstance()
-    {
-        trigger_error('ResourceFactory::getInstance() will be removed in TYPO3 v11.0. Use constructor-level Dependency Injection or GeneralUtility::makeInstance(ResourceFactory::class) instead.', E_USER_DEPRECATED);
-        return GeneralUtility::makeInstance(__CLASS__);
-    }
-
-    /**
-     * @var ResourceStorage[]
-     */
-    protected $storageInstances = [];
-
-    /**
-     * @var Collection\AbstractFileCollection[]
+     * @var array<int,CollectionInterface<File>>
      */
     protected $collectionInstances = [];
 
@@ -72,40 +55,13 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
     protected $fileReferenceInstances = [];
 
     /**
-     * A list of the base paths of "local" driver storages. Used to make the detection of base paths easier.
-     *
-     * @var array<int, LocalPath>|null
+     * @var StorageRepository
      */
-    protected $localDriverStorageCache;
+    protected $storageRepository;
 
-    /**
-     * @var EventDispatcherInterface
-     */
-    protected $eventDispatcher;
-
-    /**
-     * @param EventDispatcherInterface $eventDispatcher
-     */
-    public function __construct(EventDispatcherInterface $eventDispatcher)
+    public function __construct(StorageRepository $storageRepository)
     {
-        $this->eventDispatcher = $eventDispatcher;
-    }
-
-    /**
-     * Creates a driver object for a specified storage object.
-     *
-     * @param string $driverIdentificationString The driver class (or identifier) to use.
-     * @param array $driverConfiguration The configuration of the storage
-     * @return Driver\DriverInterface
-     * @throws \InvalidArgumentException
-     */
-    public function getDriverObject($driverIdentificationString, array $driverConfiguration)
-    {
-        /** @var Driver\DriverRegistry $driverRegistry */
-        $driverRegistry = GeneralUtility::makeInstance(DriverRegistry::class);
-        $driverClass = $driverRegistry->getDriverClass($driverIdentificationString);
-        $driverObject = GeneralUtility::makeInstance($driverClass, $driverConfiguration);
-        return $driverObject;
+        $this->storageRepository = $storageRepository;
     }
 
     /**
@@ -117,20 +73,13 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      * TYPO3 installation.
      *
      * @return ResourceStorage|null
+     * @internal It is recommended to use the StorageRepository in the future, and this is only kept as backwards-compat layer
      */
     public function getDefaultStorage()
     {
-        /** @var StorageRepository $storageRepository */
-        $storageRepository = GeneralUtility::makeInstance(StorageRepository::class);
-
-        $allStorages = $storageRepository->findAll();
-        foreach ($allStorages as $storage) {
-            if ($storage->isDefault()) {
-                return $storage;
-            }
-        }
-        return null;
+        return $this->storageRepository->getDefaultStorage();
     }
+
     /**
      * Creates an instance of the storage from given UID. The $recordData can
      * be supplied to increase performance.
@@ -141,150 +90,22 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      *
      * @throws \InvalidArgumentException
      * @return ResourceStorage
+     * @internal It is recommended to use the StorageRepository in the future, and this is only kept as backwards-compat layer
      */
     public function getStorageObject($uid, array $recordData = [], &$fileIdentifier = null)
     {
-        if (!is_numeric($uid)) {
-            throw new \InvalidArgumentException('The UID of storage has to be numeric. UID given: "' . $uid . '"', 1314085991);
-        }
-        $uid = (int)$uid;
-        if ($uid === 0 && $fileIdentifier !== null) {
-            $uid = $this->findBestMatchingStorageByLocalPath($fileIdentifier);
-        }
-        if (empty($this->storageInstances[$uid])) {
-            $storageConfiguration = null;
-            /** @var BeforeResourceStorageInitializationEvent $event */
-            $event = $this->eventDispatcher->dispatch(new BeforeResourceStorageInitializationEvent($uid, $recordData, $fileIdentifier));
-            $recordData = $event->getRecord();
-            $uid = $event->getStorageUid();
-            $fileIdentifier = $event->getFileIdentifier();
-            // If the built-in storage with UID=0 is requested:
-            if ($uid === 0) {
-                $recordData = [
-                    'uid' => 0,
-                    'pid' => 0,
-                    'name' => 'Fallback Storage',
-                    'description' => 'Internal storage, mounting the main TYPO3_site directory.',
-                    'driver' => 'Local',
-                    'processingfolder' => 'typo3temp/assets/_processed_/',
-                    // legacy code
-                    'configuration' => '',
-                    'is_online' => true,
-                    'is_browsable' => true,
-                    'is_public' => true,
-                    'is_writable' => true,
-                    'is_default' => false,
-                ];
-                $storageConfiguration = [
-                    'basePath' => '/',
-                    'pathType' => 'relative'
-                ];
-            } elseif ($recordData === [] || (int)$recordData['uid'] !== $uid) {
-                /** @var StorageRepository $storageRepository */
-                $storageRepository = GeneralUtility::makeInstance(StorageRepository::class);
-                $recordData = $storageRepository->fetchRowByUid($uid);
-            }
-            $storageObject = $this->createStorageObject($recordData, $storageConfiguration);
-            $storageObject = $this->eventDispatcher
-                ->dispatch(new AfterResourceStorageInitializationEvent($storageObject))
-                ->getStorage();
-            $this->storageInstances[$uid] = $storageObject;
-        }
-        return $this->storageInstances[$uid];
+        return $this->storageRepository->getStorageObject($uid, $recordData, $fileIdentifier);
     }
 
     /**
-     * Checks whether a file resides within a real storage in local file system.
-     * If no match is found, uid 0 is returned which is a fallback storage pointing to fileadmin in public web path.
+     * Converts a flexform data string to a flat array with key value pairs.
      *
-     * The file identifier is adapted accordingly to match the new storage's base path.
-     *
-     * @param string $localPath
-     *
-     * @return int
-     */
-    protected function findBestMatchingStorageByLocalPath(&$localPath)
-    {
-        if ($this->localDriverStorageCache === null) {
-            $this->initializeLocalStorageCache();
-        }
-
-        // normalize path information (`//`, `../`)
-        $localPath = PathUtility::getCanonicalPath($localPath);
-        if ($localPath[0] !== '/') {
-            $localPath = '/' . $localPath;
-        }
-        $bestMatchStorageUid = 0;
-        $bestMatchLength = 0;
-        foreach ($this->localDriverStorageCache as $storageUid => $basePath) {
-            // try to match (resolved) relative base-path
-            if ($basePath->getRelative() !== null
-                && null !== $commonPrefix = PathUtility::getCommonPrefix([$basePath->getRelative(), $localPath])
-            ) {
-                $matchLength = strlen($commonPrefix);
-                $basePathLength = strlen($basePath->getRelative());
-                if ($matchLength >= $basePathLength && $matchLength > $bestMatchLength) {
-                    $bestMatchStorageUid = $storageUid;
-                    $bestMatchLength = $matchLength;
-                }
-            }
-            // try to match (resolved) absolute base-path
-            if (null !== $commonPrefix = PathUtility::getCommonPrefix([$basePath->getAbsolute(), $localPath])) {
-                $matchLength = strlen($commonPrefix);
-                $basePathLength = strlen($basePath->getAbsolute());
-                if ($matchLength >= $basePathLength && $matchLength > $bestMatchLength) {
-                    $bestMatchStorageUid = $storageUid;
-                    $bestMatchLength = $matchLength;
-                }
-            }
-        }
-        if ($bestMatchLength > 0) {
-            // $commonPrefix always has trailing slash, which needs to be excluded
-            // (commonPrefix: /some/path/, localPath: /some/path/file.png --> /file.png; keep leading slash)
-            $localPath = substr($localPath, $bestMatchLength - 1);
-        }
-        return $bestMatchStorageUid;
-    }
-
-    /**
-     * Creates an array mapping all uids to the basePath of storages using the "local" driver.
-     */
-    protected function initializeLocalStorageCache()
-    {
-        /** @var StorageRepository $storageRepository */
-        $storageRepository = GeneralUtility::makeInstance(StorageRepository::class);
-        /** @var ResourceStorage[] $storageObjects */
-        $storageObjects = $storageRepository->findByStorageType('Local');
-
-        $this->localDriverStorageCache = [
-            // implicit legacy storage in project's public path
-            0 => new LocalPath('/', LocalPath::TYPE_RELATIVE)
-        ];
-        foreach ($storageObjects as $localStorage) {
-            $configuration = $localStorage->getConfiguration();
-            if (!isset($configuration['basePath']) || !isset($configuration['pathType'])) {
-                continue;
-            }
-            if ($configuration['pathType'] === 'relative') {
-                $pathType = LocalPath::TYPE_RELATIVE;
-            } elseif ($configuration['pathType'] === 'absolute') {
-                $pathType = LocalPath::TYPE_ABSOLUTE;
-            } else {
-                continue;
-            }
-            $this->localDriverStorageCache[$localStorage->getUid()] = GeneralUtility::makeInstance(
-                LocalPath::class,
-                $configuration['basePath'],
-                $pathType
-            );
-        }
-    }
-
-    /**
-     * Converts a flexform data string to a flat array with key value pairs
+     * It is recommended to not use this functionality directly, and instead implement this code yourself, as this
+     * code has nothing to do with a Public API for Resources.
      *
      * @param string $flexFormData
      * @return array Array with key => value pairs of the field data in the FlexForm
+     * @internal
      */
     public function convertFlexFormDataToConfigurationArray($flexFormData)
     {
@@ -310,7 +131,7 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
         if (!is_numeric($uid)) {
             throw new \InvalidArgumentException('The UID of collection has to be numeric. UID given: "' . $uid . '"', 1314085999);
         }
-        if (!$this->collectionInstances[$uid]) {
+        if (!isset($this->collectionInstances[$uid])) {
             // Get mount data if not already supplied as argument to this function
             if (empty($recordData) || $recordData['uid'] !== $uid) {
                 $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('sys_file_collection');
@@ -320,11 +141,11 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
                     ->where(
                         $queryBuilder->expr()->eq(
                             'uid',
-                            $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                         )
                     )
-                    ->execute()
-                    ->fetch();
+                    ->executeQuery()
+                    ->fetchAssociative();
                 if (empty($recordData)) {
                     throw new \InvalidArgumentException('No collection found for given UID: "' . $uid . '"', 1314085992);
                 }
@@ -339,14 +160,13 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      * Creates a collection object.
      *
      * @param array $collectionData The database row of the sys_file_collection record.
-     * @return Collection\AbstractFileCollection
+     * @return CollectionInterface<File>
      */
     public function createCollectionObject(array $collectionData)
     {
-        /** @var Collection\FileCollectionRegistry $registry */
         $registry = GeneralUtility::makeInstance(FileCollectionRegistry::class);
 
-        /** @var \TYPO3\CMS\Core\Collection\AbstractRecordCollection $class */
+        /** @var AbstractRecordCollection $class */
         $class = $registry->getFileCollectionClass($collectionData['type']);
 
         return $class::create($collectionData);
@@ -356,17 +176,13 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      * Creates a storage object from a storage database row.
      *
      * @param array $storageRecord
-     * @param array $storageConfiguration Storage configuration (if given, this won't be extracted from the FlexForm value but the supplied array used instead)
+     * @param array|null $storageConfiguration Storage configuration (if given, this won't be extracted from the FlexForm value but the supplied array used instead)
      * @return ResourceStorage
+     * @internal It is recommended to use the StorageRepository in the future, and this is only kept as backwards-compat layer
      */
-    public function createStorageObject(array $storageRecord, array $storageConfiguration = null)
+    public function createStorageObject(array $storageRecord, ?array $storageConfiguration = null)
     {
-        if (!$storageConfiguration) {
-            $storageConfiguration = $this->convertFlexFormDataToConfigurationArray($storageRecord['configuration']);
-        }
-        $driverType = $storageRecord['driver'];
-        $driverObject = $this->getDriverObject($driverType, $storageConfiguration);
-        return GeneralUtility::makeInstance(ResourceStorage::class, $driverObject, $storageRecord, $this->eventDispatcher);
+        return $this->storageRepository->createStorageObject($storageRecord, $storageConfiguration);
     }
 
     /**
@@ -376,6 +192,7 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      * @param string $identifier The path to the folder. Might also be a simple unique string, depending on the storage driver.
      * @param string $name The name of the folder (e.g. the folder name)
      * @return Folder
+     * @internal it is recommended to access the ResourceStorage object directly and access ->getFolder($identifier) this method is kept for backwards compatibility
      */
     public function createFolderObject(ResourceStorage $storage, $identifier, $name)
     {
@@ -433,10 +250,8 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
             $storageUid = 0;
             $fileIdentifier = $parts[0];
         }
-
-        // please note that getStorageObject() might modify $fileIdentifier when
-        // auto-detecting the best-matching storage to use
-        return $this->getFileObjectByStorageAndIdentifier($storageUid, $fileIdentifier);
+        return $this->storageRepository->getStorageObject($storageUid, [], $fileIdentifier)
+            ->getFileByIdentifier($fileIdentifier);
     }
 
     /**
@@ -444,25 +259,17 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      * If the file is outside of the process folder, it gets indexed and returned as file object afterwards
      * If the file is within processing folder, the file object will be directly returned
      *
-     * @param int $storageUid
+     * @param ResourceStorage|int $storage
      * @param string $fileIdentifier
      * @return File|ProcessedFile|null
+     * @internal It is recommended to use the StorageRepository in the future, and this is only kept as backwards-compat layer
      */
-    public function getFileObjectByStorageAndIdentifier($storageUid, &$fileIdentifier)
+    public function getFileObjectByStorageAndIdentifier($storage, &$fileIdentifier)
     {
-        $storage = $this->getStorageObject($storageUid, [], $fileIdentifier);
-        if (!$storage->isWithinProcessingFolder($fileIdentifier)) {
-            $fileData = $this->getFileIndexRepository()->findOneByStorageUidAndIdentifier($storage->getUid(), $fileIdentifier);
-            if ($fileData === false) {
-                $fileObject = $this->getIndexer($storage)->createIndexEntry($fileIdentifier);
-            } else {
-                $fileObject = $this->getFileObject($fileData['uid'], (array)$fileData);
-            }
-        } else {
-            $fileObject = $this->getProcessedFileRepository()->findByStorageAndIdentifier($storage, $fileIdentifier);
+        if (!($storage instanceof ResourceStorage)) {
+            $storage = $this->storageRepository->getStorageObject($storage, [], $fileIdentifier);
         }
-
-        return $fileObject;
+        return $storage->getFileByIdentifier($fileIdentifier);
     }
 
     /**
@@ -489,9 +296,9 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
     {
         // Remove Environment::getPublicPath() because absolute paths under Windows systems contain ':'
         // This is done in all considered sub functions anyway
-        $input = str_replace(Environment::getPublicPath() . '/', '', $input);
+        $input = str_replace(Environment::getPublicPath() . '/', '', (string)$input);
 
-        if (GeneralUtility::isFirstPartOfStr($input, 'file:')) {
+        if (str_starts_with($input, 'file:')) {
             $input = substr($input, 5);
             return $this->retrieveFileOrFolderObject($input);
         }
@@ -505,13 +312,21 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
                 return $this->getObjectFromCombinedIdentifier($input);
             }
             if ($prefix === 'EXT') {
-                $input = GeneralUtility::getFileAbsFileName($input);
-                if (empty($input)) {
+                $absoluteFilePath = GeneralUtility::getFileAbsFileName($input);
+                if (empty($absoluteFilePath)) {
                     return null;
                 }
+                if (str_starts_with($absoluteFilePath, Environment::getPublicPath())) {
+                    $relativePath = PathUtility::getRelativePath(Environment::getPublicPath() . '/', PathUtility::dirname($absoluteFilePath)) . PathUtility::basename($absoluteFilePath);
+                } else {
+                    try {
+                        $relativePath = PathUtility::getPublicResourceWebPath($input);
+                    } catch (\Throwable $e) {
+                        throw new ResourceDoesNotExistException(sprintf('Tried to access a private resource file "%s" from fallback compatibility storage. This storage only handles public files.', $input), 1633777536);
+                    }
+                }
 
-                $input = PathUtility::getRelativePath(Environment::getPublicPath() . '/', PathUtility::dirname($input)) . PathUtility::basename($input);
-                return $this->getFileObjectFromCombinedIdentifier($input);
+                return $this->getFileObjectFromCombinedIdentifier($relativePath);
             }
             return null;
         }
@@ -548,11 +363,11 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
             // auto-detecting the best-matching storage to use
             $folderIdentifier = $parts[0];
             // make sure to not use an absolute path, and remove Environment::getPublicPath if it is prepended
-            if (GeneralUtility::isFirstPartOfStr($folderIdentifier, Environment::getPublicPath() . '/')) {
+            if (str_starts_with($folderIdentifier, Environment::getPublicPath() . '/')) {
                 $folderIdentifier = PathUtility::stripPathSitePrefix($parts[0]);
             }
         }
-        return $this->getStorageObject($storageUid, [], $folderIdentifier)->getFolder($folderIdentifier);
+        return $this->storageRepository->getStorageObject($storageUid, [], $folderIdentifier)->getFolder($folderIdentifier);
     }
 
     /**
@@ -560,12 +375,15 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      *
      * @param string $identifier An identifier of the form [storage uid]:[object identifier]
      * @return ResourceStorage
+     * @internal It is recommended to use the StorageRepository in the future, and this is only kept as backwards-compat layer
      */
     public function getStorageObjectFromCombinedIdentifier($identifier)
     {
-        $parts = GeneralUtility::trimExplode(':', $identifier);
-        $storageUid = count($parts) === 2 ? (int)$parts[0] : null;
-        return $this->getStorageObject($storageUid);
+        [$storageId, $objectIdentifier] = array_pad(GeneralUtility::trimExplode(':', $identifier), 2, null);
+        if (!MathUtility::canBeInterpretedAsInteger($storageId) && $objectIdentifier === null) {
+            return $this->storageRepository->findByUid(0);
+        }
+        return $this->storageRepository->findByUid((int)$storageId);
     }
 
     /**
@@ -578,13 +396,19 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      */
     public function getObjectFromCombinedIdentifier($identifier)
     {
-        [$storageId, $objectIdentifier] = GeneralUtility::trimExplode(':', $identifier);
-        $storage = $this->getStorageObject((int)$storageId);
-        if ($storage->hasFile($objectIdentifier)) {
-            return $storage->getFile($objectIdentifier);
+        [$storageId, $objectIdentifier] = array_pad(GeneralUtility::trimExplode(':', $identifier), 2, null);
+        if (!MathUtility::canBeInterpretedAsInteger($storageId) && $objectIdentifier === null) {
+            $objectIdentifier = $storageId;
+            $storageId = 0;
         }
-        if ($storage->hasFolder($objectIdentifier)) {
-            return $storage->getFolder($objectIdentifier);
+        if (MathUtility::canBeInterpretedAsInteger($storageId)) {
+            $storage = $this->storageRepository->findByUid($storageId);
+            if ($storage->hasFile($objectIdentifier)) {
+                return $storage->getFile($objectIdentifier);
+            }
+            if ($storage->hasFolder($objectIdentifier)) {
+                return $storage->getFolder($objectIdentifier);
+            }
         }
         throw new ResourceDoesNotExistException('Object with identifier "' . $identifier . '" does not exist in storage', 1329647780);
     }
@@ -594,20 +418,19 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      * row to be fetched.
      *
      * @param array $fileData
-     * @param ResourceStorage $storage
+     * @param ResourceStorage|null $storage
      * @return File
      */
-    public function createFileObject(array $fileData, ResourceStorage $storage = null)
+    public function createFileObject(array $fileData, ?ResourceStorage $storage = null)
     {
         if (array_key_exists('storage', $fileData) && MathUtility::canBeInterpretedAsInteger($fileData['storage'])) {
-            $storageObject = $this->getStorageObject((int)$fileData['storage']);
+            $storageObject = $this->storageRepository->findByUid((int)$fileData['storage']);
         } elseif ($storage !== null) {
             $storageObject = $storage;
             $fileData['storage'] = $storage->getUid();
         } else {
             throw new \RuntimeException('A file needs to reside in a Storage', 1381570997);
         }
-        /** @var File $fileObject */
         $fileObject = GeneralUtility::makeInstance(File::class, $fileData, $storageObject);
         return $fileObject;
     }
@@ -631,7 +454,7 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
                 1300086584
             );
         }
-        if (!$this->fileReferenceInstances[$uid]) {
+        if (!($this->fileReferenceInstances[$uid] ?? false)) {
             // Fetches data in case $fileData is empty
             if (empty($fileReferenceData)) {
                 $fileReferenceData = $this->getFileReferenceData($uid, $raw);
@@ -657,7 +480,6 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      */
     public function createFileReferenceObject(array $fileReferenceData)
     {
-        /** @var FileReference $fileReferenceObject */
         $fileReferenceObject = GeneralUtility::makeInstance(FileReference::class, $fileReferenceData);
         return $fileReferenceObject;
     }
@@ -671,9 +493,12 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      */
     protected function getFileReferenceData($uid, $raw = false)
     {
-        if (!$raw && TYPO3_MODE === 'BE') {
+        if (!$raw
+            && ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend()
+        ) {
             $fileReferenceData = BackendUtility::getRecordWSOL('sys_file_reference', $uid);
-        } elseif (!$raw && is_object($GLOBALS['TSFE'])) {
+        } elseif (!$raw && is_object($GLOBALS['TSFE'] ?? false)) {
             $fileReferenceData = $GLOBALS['TSFE']->sys_page->checkRecord('sys_file_reference', $uid);
         } else {
             $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('sys_file_reference');
@@ -683,11 +508,11 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'uid',
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                     )
                 )
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
         }
         return $fileReferenceData;
     }
@@ -699,27 +524,6 @@ class ResourceFactory implements ResourceFactoryInterface, SingletonInterface
      */
     protected function getFileIndexRepository()
     {
-        return FileIndexRepository::getInstance();
-    }
-
-    /**
-     * Returns an instance of the ProcessedFileRepository
-     *
-     * @return ProcessedFileRepository
-     */
-    protected function getProcessedFileRepository()
-    {
-        return GeneralUtility::makeInstance(ProcessedFileRepository::class);
-    }
-
-    /**
-     * Returns an instance of the Indexer
-     *
-     * @param ResourceStorage $storage
-     * @return Index\Indexer
-     */
-    protected function getIndexer(ResourceStorage $storage)
-    {
-        return GeneralUtility::makeInstance(Indexer::class, $storage);
+        return GeneralUtility::makeInstance(FileIndexRepository::class);
     }
 }

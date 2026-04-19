@@ -17,10 +17,10 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Backend\ViewHelpers\ModuleLayout\Button;
 
+use TYPO3\CMS\Backend\Routing\Router;
 use TYPO3\CMS\Backend\Template\Components\ButtonBar;
 use TYPO3\CMS\Backend\Template\Components\Buttons\ButtonInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
 use TYPO3\CMS\Extbase\Service\ExtensionService;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 
@@ -28,14 +28,19 @@ use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
  * A ViewHelper for adding a shortcut button to the doc header area.
  * It must be a child of :ref:`<be:moduleLayout> <typo3-backend-modulelayout>`.
  *
+ * The 'arguments' argument should contain key/value pairs of all arguments
+ * relevant for the specific view.
+ *
  * Examples
  * --------
  *
  * Default::
  *
  *    <be:moduleLayout>
- *        <be:moduleLayout.button.shortcutButton displayName="Shortcut label" />
+ *        <be:moduleLayout.button.shortcutButton displayName="Shortcut label" arguments="{parameter: '{someValue}'}"/>
  *    </be:moduleLayout>
+ *
+ * @deprecated since TYPO3 v11.3, will be removed in TYPO3 v12.0. Deprecation logged AbstractButtonViewHelper.
  */
 class ShortcutButtonViewHelper extends AbstractButtonViewHelper
 {
@@ -47,27 +52,51 @@ class ShortcutButtonViewHelper extends AbstractButtonViewHelper
     public function initializeArguments(): void
     {
         parent::initializeArguments();
-        $this->registerArgument('displayName', 'string', 'Name for the shortcut');
+        $this->registerArgument('displayName', 'string', 'Name for the shortcut', false, '');
+        $this->registerArgument('arguments', 'array', 'List of relevant GET variables as key/values list to store', false, []);
         $this->registerArgument('getVars', 'array', 'List of additional GET variables to store. The current id, module and all module arguments will always be stored', false, []);
     }
 
     protected static function createButton(ButtonBar $buttonBar, array $arguments, RenderingContextInterface $renderingContext): ButtonInterface
     {
-        $currentRequest = $renderingContext->getControllerContext()->getRequest();
-        $extensionName = $currentRequest->getControllerExtensionName();
+        $currentRequest = $renderingContext->getRequest();
         $moduleName = $currentRequest->getPluginName();
-        $argumentPrefix = GeneralUtility::makeInstance(ObjectManager::class)
-            ->get(ExtensionService::class)
-            ->getPluginNamespace($extensionName, $moduleName);
+        $displayName = $arguments['displayName'];
 
-        $getVars = $arguments['getVars'];
-        $getVars[] = $argumentPrefix;
+        // Initialize the shortcut button
+        $shortcutButton = $buttonBar
+            ->makeShortcutButton()
+            ->setDisplayName($displayName)
+            ->setRouteIdentifier(self::getRouteIdentifierForModuleName($moduleName));
 
-        $shortcutButton = $buttonBar->makeShortcutButton()
-            ->setDisplayName($arguments['displayName'])
-            ->setGetVariables($getVars)
-            ->setModuleName($moduleName);
+        if (!empty($arguments['arguments'])) {
+            $shortcutButton->setArguments($arguments['arguments']);
+        } else {
+            $extensionName = $currentRequest->getControllerExtensionName();
+            $argumentPrefix = GeneralUtility::makeInstance(ExtensionService::class)
+                ->getPluginNamespace($extensionName, $moduleName);
+            $getVars = $arguments['getVars'];
+            $getVars[] = $argumentPrefix;
+            $shortcutButton->setGetVariables($getVars);
+        }
 
         return $shortcutButton;
+    }
+
+    /**
+     * Tries to fetch the route identifier for a given module name
+     *
+     * @param string $moduleName
+     * @return string
+     */
+    protected static function getRouteIdentifierForModuleName(string $moduleName): string
+    {
+        foreach (GeneralUtility::makeInstance(Router::class)->getRoutes() as $identifier => $route) {
+            if ($route->hasOption('moduleName') && $route->getOption('moduleName') === $moduleName) {
+                return $identifier;
+            }
+        }
+
+        return '';
     }
 }

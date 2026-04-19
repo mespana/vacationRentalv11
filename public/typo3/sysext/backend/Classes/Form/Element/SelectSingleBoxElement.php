@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Backend\Form\Element;
 
+use TYPO3\CMS\Backend\Form\Behavior\OnFieldChangeTrait;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
@@ -26,6 +27,8 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class SelectSingleBoxElement extends AbstractFormElement
 {
+    use OnFieldChangeTrait;
+
     /**
      * Default field information enabled for this element.
      *
@@ -60,7 +63,7 @@ class SelectSingleBoxElement extends AbstractFormElement
         'otherLanguageContent' => [
             'renderType' => 'otherLanguageContent',
             'after' => [
-                'localizationStateSelector'
+                'localizationStateSelector',
             ],
         ],
         'defaultLanguageDifferences' => [
@@ -87,7 +90,7 @@ class SelectSingleBoxElement extends AbstractFormElement
         $selectItems = $parameterArray['fieldConf']['config']['items'];
         $disabled = !empty($config['readOnly']);
 
-        // Get values in an array (and make unique, which is fine because there can be no duplicates anyway):
+        // Get item value as array and make unique, which is fine because there can be no duplicates anyway.
         $itemArray = array_flip($parameterArray['itemFormElValue']);
         $width = $this->formMaxWidth($this->defaultInputWidth);
 
@@ -136,7 +139,7 @@ class SelectSingleBoxElement extends AbstractFormElement
         $html[] =           '</div>';
         if (!$disabled) {
             if (!empty($fieldControlHtml)) {
-                $html[] =       '<div class="form-wizards-items-aside">';
+                $html[] =       '<div class="form-wizards-items-aside form-wizards-items-aside--field-control">';
                 $html[] =           $fieldControlHtml;
                 $html[] =       '</div>';
             }
@@ -170,29 +173,28 @@ class SelectSingleBoxElement extends AbstractFormElement
     protected function renderSelectElement(array $optionElements, array $parameterArray, array $config)
     {
         $selectItems = $parameterArray['fieldConf']['config']['items'];
-        $size = (int)$config['size'];
-        $cssPrefix = $size === 1 ? 'tceforms-select' : 'tceforms-multiselect';
-
-        if ($config['autoSizeMax']) {
-            $size = MathUtility::forceIntegerInRange(
-                count($selectItems) + 1,
-                MathUtility::forceIntegerInRange($size, 1),
-                $config['autoSizeMax']
-            );
+        $size = (int)($config['size'] ?? 0);
+        $autoSizeMax = (int)($config['autoSizeMax'] ?? 0);
+        if ($autoSizeMax > 0) {
+            $size = MathUtility::forceIntegerInRange($size, 1);
+            $size = MathUtility::forceIntegerInRange(count($selectItems) + 1, $size, $autoSizeMax);
         }
 
-        $attributes = [
-            'name' => $parameterArray['itemFormElName'] . '[]',
-            'multiple' => 'multiple',
-            'onchange' => implode('', $parameterArray['fieldChangeFunc']),
-            'id' => StringUtility::getUniqueId($cssPrefix),
-            'class' => 'form-control ' . $cssPrefix,
-            'data-formengine-validation-rules' => $this->getValidationDataAsJsonString($config),
-        ];
+        $prefix = $size === 1 ? 'tceforms-select' : 'tceforms-multiselect';
+        $attributes = array_merge(
+            [
+                'name' => $parameterArray['itemFormElName'] . '[]',
+                'multiple' => 'multiple',
+                'id' => StringUtility::getUniqueId($prefix),
+                'class' => 'form-select ',
+                'data-formengine-validation-rules' => $this->getValidationDataAsJsonString($config),
+            ],
+            $this->getOnFieldChangeAttrs('change', $parameterArray['fieldChangeFunc'] ?? [])
+        );
         if ($size) {
             $attributes['size'] = (string)$size;
         }
-        if ($config['readOnly']) {
+        if ($config['readOnly'] ?? false) {
             $attributes['disabled'] = 'disabled';
         }
 
@@ -217,8 +219,8 @@ class SelectSingleBoxElement extends AbstractFormElement
         $attributes['value'] = $value;
         $html = [
             '<option ' . GeneralUtility::implodeAttributes($attributes, true) . '>',
-                htmlspecialchars($this->appendValueToLabelInDebugMode($label, $value), ENT_COMPAT, 'UTF-8', false),
-            '</option>'
+            htmlspecialchars($this->appendValueToLabelInDebugMode($label, $value), ENT_COMPAT, 'UTF-8', false),
+            '</option>',
 
         ];
 

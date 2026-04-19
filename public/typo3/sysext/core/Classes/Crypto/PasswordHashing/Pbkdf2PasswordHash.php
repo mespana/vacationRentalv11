@@ -35,7 +35,7 @@ class Pbkdf2PasswordHash implements PasswordHashInterface
      * @var array The default log2 number of iterations for password stretching.
      */
     protected $options = [
-        'hash_count' => 25000
+        'hash_count' => 25000,
     ];
 
     /**
@@ -153,10 +153,10 @@ class Pbkdf2PasswordHash implements PasswordHashInterface
      * Method creates a salted hash for a given plaintext password
      *
      * @param string $password plaintext password to create a salted hash from
-     * @param string $salt Optional custom salt with setting to use
+     * @param string|null $salt Optional custom salt with setting to use
      * @return string|null Salted hashed password
      */
-    protected function getHashedPasswordInternal(string $password, string $salt = null)
+    protected function getHashedPasswordInternal(string $password, ?string $salt = null)
     {
         $saltedPW = null;
         if ($password !== '') {
@@ -205,7 +205,7 @@ class Pbkdf2PasswordHash implements PasswordHashInterface
     {
         if (!strncmp('$', $salt, 1)) {
             if (!strncmp(self::PREFIX, $salt, strlen(self::PREFIX))) {
-                $saltParts = GeneralUtility::trimExplode('$', $salt, 4);
+                $saltParts = GeneralUtility::trimExplode('$', $salt, true);
                 $salt = $saltParts[2];
             }
         }

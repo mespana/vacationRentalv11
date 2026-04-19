@@ -15,9 +15,12 @@
 
 namespace TYPO3\CMS\Core\Error;
 
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
+use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\SingletonInterface;
 use TYPO3\CMS\Core\SysLog\Action as SystemLogGenericAction;
 use TYPO3\CMS\Core\SysLog\Error as SystemLogErrorClassification;
@@ -34,13 +37,22 @@ abstract class AbstractExceptionHandler implements ExceptionHandlerInterface, Si
 {
     use LoggerAwareTrait;
 
-    const CONTEXT_WEB = 'WEB';
-    const CONTEXT_CLI = 'CLI';
+    public const CONTEXT_WEB = 'WEB';
+    public const CONTEXT_CLI = 'CLI';
 
-    private const IGNORED_EXCEPTION_CODES = [
+    protected bool $logExceptionStackTrace = false;
+
+    protected const IGNORED_EXCEPTION_CODES = [
         1396795884, // Current host header value does not match the configured trusted hosts pattern
+        1616175867, // Backend login request is rate limited
+        1616175847, // Frontend login request is rate limited
+        1436717275, // Request with unsupported HTTP method
+        1699604555, // Outdated __trustedProperties format in extbase property mapping
+    ];
+
+    public const IGNORED_HMAC_EXCEPTION_CODES = [
         1581862822, // Failed HMAC validation due to modified __trustedProperties in extbase property mapping
-        1581862823  // Failed HMAC validation due to modified form state in ext:forms
+        1581862823, // Failed HMAC validation due to modified form state in ext:forms
     ];
 
     /**
@@ -65,32 +77,56 @@ abstract class AbstractExceptionHandler implements ExceptionHandlerInterface, Si
      * Writes exception to different logs
      *
      * @param \Throwable $exception The throwable object.
-     * @param string $context The context where the exception was thrown, WEB or CLI
+     * @param string $mode The context where the exception was thrown.
+     *     Either self::CONTEXT_WEB or self::CONTEXT_CLI.
      */
-    protected function writeLogEntries(\Throwable $exception, $context)
+    protected function writeLogEntries(\Throwable $exception, string $mode): void
     {
         // Do not write any logs for some messages to avoid filling up tables or files with illegal requests
-        if (in_array($exception->getCode(), self::IGNORED_EXCEPTION_CODES, true)) {
+        $ignoredCodes = array_merge(self::IGNORED_EXCEPTION_CODES, self::IGNORED_HMAC_EXCEPTION_CODES);
+        if (in_array($exception->getCode(), $ignoredCodes, true)) {
             return;
         }
+
+        // PSR-3 logging framework.
+        try {
+            if ($this->logger) {
+                // 'FE' if in FrontendApplication, else 'BE' (also in CLI without request object)
+                $applicationMode = ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+                    && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend()
+                    ? 'FE'
+                    : 'BE';
+                $requestUrl = $this->anonymizeToken(GeneralUtility::getIndpEnv('TYPO3_REQUEST_URL'));
+                $this->logger->critical('Core: Exception handler ({mode}: {application_mode}): {exception_class}, code #{exception_code}, file {file}, line {line}: {message}', [
+                    'mode' => $mode,
+                    'application_mode' => $applicationMode,
+                    'exception_class' => get_class($exception),
+                    'exception_code' => $exception->getCode(),
+                    'file' => $exception->getFile(),
+                    'line' => $exception->getLine(),
+                    'message' => $exception->getMessage(),
+                    'request_url' => $requestUrl,
+                    'exception' => $this->logExceptionStackTrace ? $exception : null,
+                ]);
+            }
+        } catch (\Exception $exception) {
+            // A nested exception here was probably caused by a database failure, which means there's little
+            // else that can be done other than moving on and letting the system hard-fail.
+        }
+
+        // Legacy logger.  Remove this section eventually.
         $filePathAndName = $exception->getFile();
         $exceptionCodeNumber = $exception->getCode() > 0 ? '#' . $exception->getCode() . ': ' : '';
-        $logTitle = 'Core: Exception handler (' . $context . ')';
+        $logTitle = 'Core: Exception handler (' . $mode . ')';
         $logMessage = 'Uncaught TYPO3 Exception: ' . $exceptionCodeNumber . $exception->getMessage() . ' | '
             . get_class($exception) . ' thrown in file ' . $filePathAndName . ' in line ' . $exception->getLine();
-        if ($context === 'WEB') {
+        if ($mode === self::CONTEXT_WEB) {
             $logMessage .= '. Requested URL: ' . $this->anonymizeToken(GeneralUtility::getIndpEnv('TYPO3_REQUEST_URL'));
         }
         // When database credentials are wrong, the exception is probably
-        // caused by this. Therefor we cannot do any database operation,
+        // caused by this. Therefore we cannot do any database operation,
         // otherwise this will lead into recurring exceptions.
         try {
-            if ($this->logger) {
-                $this->logger->critical($logTitle . ': ' . $logMessage, [
-                    'TYPO3_MODE' => TYPO3_MODE,
-                    'exception' => $exception
-                ]);
-            }
             // Write error message to sys_log table
             $this->writeLog($logTitle . ': ' . $logMessage);
         } catch (\Exception $exception) {
@@ -102,7 +138,7 @@ abstract class AbstractExceptionHandler implements ExceptionHandlerInterface, Si
      *
      * @param string $logMessage Default text that follows the message.
      */
-    protected function writeLog($logMessage)
+    protected function writeLog(string $logMessage)
     {
         $connection = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getConnectionForTable('sys_log');
@@ -114,15 +150,13 @@ abstract class AbstractExceptionHandler implements ExceptionHandlerInterface, Si
         $workspace = 0;
         $data = [];
         $backendUser = $this->getBackendUser();
-        if (is_object($backendUser)) {
+        if ($backendUser instanceof BackendUserAuthentication) {
             if (isset($backendUser->user['uid'])) {
                 $userId = $backendUser->user['uid'];
             }
-            if (isset($backendUser->workspace)) {
-                $workspace = $backendUser->workspace;
-            }
-            if (!empty($backendUser->user['ses_backuserid'])) {
-                $data['originalUser'] = $backendUser->user['ses_backuserid'];
+            $workspace = $backendUser->workspace;
+            if ($backUserId = $backendUser->getOriginalUserIdWhenInSwitchUserMode()) {
+                $data['originalUser'] = $backUserId;
             }
         }
 
@@ -131,14 +165,16 @@ abstract class AbstractExceptionHandler implements ExceptionHandlerInterface, Si
             [
                 'userid' => $userId,
                 'type' => SystemLogType::ERROR,
+                'channel' => SystemLogType::toChannel(SystemLogType::ERROR),
                 'action' => SystemLogGenericAction::UNDEFINED,
                 'error' => SystemLogErrorClassification::SYSTEM_ERROR,
+                'level' => SystemLogType::toLevel(SystemLogType::ERROR),
                 'details_nr' => 0,
                 'details' => str_replace('%', '%%', $logMessage),
                 'log_data' => empty($data) ? '' : serialize($data),
                 'IP' => (string)GeneralUtility::getIndpEnv('REMOTE_ADDR'),
                 'tstamp' => $GLOBALS['EXEC_TIME'],
-                'workspace' => $workspace
+                'workspace' => $workspace,
             ]
         );
     }
@@ -164,11 +200,11 @@ abstract class AbstractExceptionHandler implements ExceptionHandlerInterface, Si
     }
 
     /**
-     * @return \TYPO3\CMS\Core\Authentication\BackendUserAuthentication
+     * @return BackendUserAuthentication|null
      */
-    protected function getBackendUser()
+    protected function getBackendUser(): ?BackendUserAuthentication
     {
-        return $GLOBALS['BE_USER'];
+        return $GLOBALS['BE_USER'] ?? null;
     }
 
     /**
@@ -179,7 +215,7 @@ abstract class AbstractExceptionHandler implements ExceptionHandlerInterface, Si
      */
     protected function anonymizeToken(string $requestedUrl): string
     {
-        $pattern = '/(?<=[tT]oken=)[0-9a-fA-F]{40}/';
+        $pattern = '/(?:(?<=[tT]oken=)|(?<=[tT]oken%3D))[0-9a-fA-F]{40}/';
         return preg_replace($pattern, '--AnonymizedToken--', $requestedUrl);
     }
 }

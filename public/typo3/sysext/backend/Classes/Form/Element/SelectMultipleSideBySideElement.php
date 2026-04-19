@@ -15,9 +15,11 @@
 
 namespace TYPO3\CMS\Backend\Form\Element;
 
+use TYPO3\CMS\Backend\Form\Behavior\OnFieldChangeTrait;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
@@ -30,6 +32,8 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class SelectMultipleSideBySideElement extends AbstractFormElement
 {
+    use OnFieldChangeTrait;
+
     /**
      * Default field information enabled for this element.
      *
@@ -74,7 +78,7 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
         'otherLanguageContent' => [
             'renderType' => 'otherLanguageContent',
             'after' => [
-                'localizationStateSelector'
+                'localizationStateSelector',
             ],
         ],
         'defaultLanguageDifferences' => [
@@ -93,6 +97,7 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
     protected function renderFieldControl(): array
     {
         $alternativeResult =  [
+            // @todo deprecate inline JavaScript in TYPO3 v12.0
             'additionalJavaScriptPost' => [],
             'additionalHiddenFields' => [],
             'additionalInlineLanguageLabelFiles' => [],
@@ -132,24 +137,22 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
         $config = $parameterArray['fieldConf']['config'];
         $elementName = $parameterArray['itemFormElName'];
 
-        if ($config['readOnly']) {
+        if ($config['readOnly'] ?? false) {
             // Early return for the relatively simple read only case
             return $this->renderReadOnly();
         }
 
         $possibleItems = $config['items'];
         $selectedItems = $parameterArray['itemFormElValue'] ?: [];
-        $selectedItemsCount = count($selectedItems);
-
         $maxItems = $config['maxitems'];
-        $autoSizeMax = MathUtility::forceIntegerInRange($config['autoSizeMax'], 0);
-        $size = 2;
-        if (isset($config['size'])) {
-            $size = (int)$config['size'];
+
+        $size = (int)($config['size'] ?? 2);
+        $autoSizeMax = (int)($config['autoSizeMax'] ?? 0);
+        if ($autoSizeMax > 0) {
+            $size = MathUtility::forceIntegerInRange($size, 1);
+            $size = MathUtility::forceIntegerInRange(count($selectedItems) + 1, $size, $autoSizeMax);
         }
-        if ($autoSizeMax >= 1) {
-            $size = MathUtility::forceIntegerInRange($selectedItemsCount + 1, MathUtility::forceIntegerInRange($size, 1), $autoSizeMax);
-        }
+
         $itemCanBeSelectedMoreThanOnce = !empty($config['multiple']);
 
         $listOfSelectedValues = [];
@@ -165,27 +168,64 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
             }
         }
 
+        $selectableItemCounter = 0;
+        $selectableItemGroupCounter = 0;
+        $selectableItemGroups = [];
         $selectableItemsHtml = [];
+
+        // Initialize groups
         foreach ($possibleItems as $possibleItem) {
-            $disabledAttr = '';
-            $classAttr = '';
+            $disableAttributes = [];
             if (!$itemCanBeSelectedMoreThanOnce && in_array((string)$possibleItem[1], $selectedItems, true)) {
-                $disabledAttr = ' disabled="disabled"';
-                $classAttr = ' class="hidden"';
+                $disableAttributes = [
+                    'disabled' => 'disabled',
+                    'class' => 'hidden',
+                ];
             }
-            $selectableItemsHtml[] =
-                '<option value="'
-                    . htmlspecialchars($possibleItem[1])
-                    . '" title="' . htmlspecialchars($possibleItem[0]) . '"'
-                    . $classAttr . $disabledAttr
-                . '>'
-                    . htmlspecialchars($this->appendValueToLabelInDebugMode($possibleItem[0], $possibleItem[1])) .
-                '</option>';
+            if ($possibleItem[1] === '--div--') {
+                if ($selectableItemCounter !== 0) {
+                    $selectableItemGroupCounter++;
+                }
+                $selectableItemGroups[$selectableItemGroupCounter]['header']['title'] = $possibleItem[0];
+            } else {
+                $selectableItemGroups[$selectableItemGroupCounter]['items'][] = [
+                    'label' => $this->appendValueToLabelInDebugMode($possibleItem[0], $possibleItem[1]),
+                    'attributes' => array_merge(['title' => $possibleItem[0], 'value' => $possibleItem[1]], $disableAttributes),
+                ];
+                // In case the item is not disabled, enable the group (if any)
+                if ($disableAttributes === [] && isset($selectableItemGroups[$selectableItemGroupCounter]['header'])) {
+                    $selectableItemGroups[$selectableItemGroupCounter]['header']['disabled'] = false;
+                }
+                $selectableItemCounter++;
+            }
+        }
+
+        // Process groups
+        foreach ($selectableItemGroups as $selectableItemGroup) {
+            if (!is_array($selectableItemGroup['items'] ?? false) || $selectableItemGroup['items'] === []) {
+                continue;
+            }
+
+            $optionGroup = isset($selectableItemGroup['header']);
+            if ($optionGroup) {
+                $selectableItemsHtml[] = '<optgroup label="' . htmlspecialchars($selectableItemGroup['header']['title']) . '"' . (($selectableItemGroup['header']['disabled'] ?? true) ? 'class="hidden" disabled="disabled"' : '') . '>';
+            }
+
+            foreach ($selectableItemGroup['items'] as $item) {
+                $selectableItemsHtml[] = '
+                    <option ' . GeneralUtility::implodeAttributes($item['attributes'], true) . '>
+                        ' . htmlspecialchars($item['label']) . '
+                    </option>';
+            }
+
+            if ($optionGroup) {
+                $selectableItemsHtml[] = '</optgroup>';
+            }
         }
 
         // Html stuff for filter and select filter on top of right side of multi select boxes
         $filterTextfield[] = '<span class="input-group input-group-sm">';
-        $filterTextfield[] =    '<span class="input-group-addon">';
+        $filterTextfield[] =    '<span class="input-group-text">';
         $filterTextfield[] =        '<span class="fa fa-filter"></span>';
         $filterTextfield[] =    '</span>';
         $filterTextfield[] =    '<input class="t3js-formengine-multiselect-filter-textfield form-control" value="">';
@@ -207,7 +247,7 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
         if (!empty($filterDropDownOptions)) {
             $filterHtml[] = '<div class="t3js-formengine-multiselect-filter-container form-multigroup-wrap">';
             $filterHtml[] =     '<div class="form-multigroup-item form-multigroup-element">';
-            $filterHtml[] =         '<select class="form-control input-sm t3js-formengine-multiselect-filter-dropdown">';
+            $filterHtml[] =         '<select class="form-select form-select-sm t3js-formengine-multiselect-filter-dropdown">';
             $filterHtml[] =             implode(LF, $filterDropDownOptions);
             $filterHtml[] =         '</select>';
             $filterHtml[] =     '</div>';
@@ -220,12 +260,6 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
         }
         $filterHtml[] = '</div>';
 
-        $classes = [];
-        $classes[] = 'form-control';
-        $classes[] = 'tceforms-multiselect';
-        if ($maxItems === 1) {
-            $classes[] = 'form-select-no-siblings';
-        }
         $multipleAttribute = '';
         if ($maxItems !== 1 && $size !== 1) {
             $multipleAttribute = ' multiple="multiple"';
@@ -264,14 +298,14 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
         $html[] =                           '<select';
         $html[] =                               ' id="' . $selectedOptionsFieldId . '"';
         $html[] =                               ' size="' . $size . '"';
-        $html[] =                               ' class="' . implode(' ', $classes) . '"';
+        $html[] =                               ' class="form-select"';
         $html[] =                               $multipleAttribute;
         $html[] =                               ' data-formengine-input-name="' . htmlspecialchars($elementName) . '"';
         $html[] =                           '>';
         $html[] =                               implode(LF, $selectedItemsHtml);
         $html[] =                           '</select>';
         $html[] =                       '</div>';
-        $html[] =                       '<div class="form-wizards-items-aside">';
+        $html[] =                       '<div class="form-wizards-items-aside form-wizards-items-aside--move">';
         $html[] =                           '<div class="btn-group-vertical">';
         if ($maxItems > 1 && $size >= 5) {
             $html[] =                           '<a href="#"';
@@ -326,21 +360,23 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
         $html[] =                   '<div class="form-wizards-wrap form-wizards-aside">';
         $html[] =                       '<div class="form-wizards-element">';
         $html[] =                           implode(LF, $filterHtml);
-        $html[] =                           '<select';
-        $html[] =                               ' data-relatedfieldname="' . htmlspecialchars($elementName) . '"';
-        $html[] =                               ' data-exclusivevalues="' . htmlspecialchars($config['exclusiveKeys']) . '"';
-        $html[] =                               ' id="' . $availableOptionsFieldId . '"';
-        $html[] =                               ' data-formengine-input-name="' . htmlspecialchars($elementName) . '"';
-        $html[] =                               ' class="form-control t3js-formengine-select-itemstoselect"';
-        $html[] =                               ' size="' . $size . '"';
-        $html[] =                               ' onchange="' . htmlspecialchars(implode('', $parameterArray['fieldChangeFunc'])) . '"';
-        $html[] =                               ' data-formengine-validation-rules="' . htmlspecialchars($this->getValidationDataAsJsonString($config)) . '"';
-        $html[] =                           '>';
+        $selectElementAttrs = array_merge(
+            [
+                'size' => $size,
+                'id' => $availableOptionsFieldId,
+                'class' => 'form-select t3js-formengine-select-itemstoselect',
+                'data-relatedfieldname' => $elementName,
+                'data-exclusivevalues' =>  $config['exclusiveKeys'] ?? '',
+                'data-formengine-validation-rules' => $this->getValidationDataAsJsonString($config),
+            ],
+            $this->getOnFieldChangeAttrs('change', $parameterArray['fieldChangeFunc'] ?? [])
+        );
+        $html[] =                           '<select ' . GeneralUtility::implodeAttributes($selectElementAttrs, true) . '>';
         $html[] =                               implode(LF, $selectableItemsHtml);
         $html[] =                           '</select>';
         $html[] =                       '</div>';
         if (!empty($fieldControlHtml)) {
-            $html[] =                       '<div class="form-wizards-items-aside">';
+            $html[] =                       '<div class="form-wizards-items-aside form-wizards-items-aside--field-control">';
             $html[] =                           '<div class="btn-group-vertical">';
             $html[] =                               $fieldControlHtml;
             $html[] =                           '</div>';
@@ -359,11 +395,9 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
         $html[] =   '</div>';
         $html[] = '</div>';
 
-        $resultArray['requireJsModules'][] = ['TYPO3/CMS/Backend/FormEngine/Element/SelectMultipleSideBySideElement' => '
-            function(SelectMultipleSideBySideElement) {
-                new SelectMultipleSideBySideElement(' . GeneralUtility::quoteJSvalue($selectedOptionsFieldId) . ', ' . GeneralUtility::quoteJSvalue($availableOptionsFieldId) . ');
-            }'
-        ];
+        $resultArray['requireJsModules'][] = JavaScriptModuleInstruction::forRequireJS(
+            'TYPO3/CMS/Backend/FormEngine/Element/SelectMultipleSideBySideElement'
+        )->instance($selectedOptionsFieldId, $availableOptionsFieldId);
 
         $resultArray['html'] = implode(LF, $html);
         return $resultArray;
@@ -389,16 +423,13 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
         if (!is_array($selectedItems)) {
             $selectedItems = GeneralUtility::trimExplode(',', $selectedItems, true);
         }
-        $selectedItemsCount = count($selectedItems);
+        $size = (int)($config['size'] ?? 2);
+        $autoSizeMax = (int)($config['autoSizeMax'] ?? 0);
+        if ($autoSizeMax > 0) {
+            $size = MathUtility::forceIntegerInRange($size, 1);
+            $size = MathUtility::forceIntegerInRange(count($selectedItems) + 1, $size, $autoSizeMax);
+        }
 
-        $autoSizeMax = MathUtility::forceIntegerInRange($config['autoSizeMax'], 0);
-        $size = 2;
-        if (isset($config['size'])) {
-            $size = (int)$config['size'];
-        }
-        if ($autoSizeMax >= 1) {
-            $size = MathUtility::forceIntegerInRange($selectedItemsCount + 1, MathUtility::forceIntegerInRange($size, 1), $autoSizeMax);
-        }
         $multiple = '';
         if ($size !== 1) {
             $multiple = ' multiple="multiple"';
@@ -434,7 +465,7 @@ class SelectMultipleSideBySideElement extends AbstractFormElement
         $html[] =                   '<select';
         $html[] =                       ' id="' . StringUtility::getUniqueId('tceforms-multiselect-') . '"';
         $html[] =                       ' size="' . $size . '"';
-        $html[] =                       ' class="form-control tceforms-multiselect"';
+        $html[] =                       ' class="form-select"';
         $html[] =                       $multiple;
         $html[] =                       ' data-formengine-input-name="' . htmlspecialchars($fieldName) . '"';
         $html[] =                       ' disabled="disabled">';

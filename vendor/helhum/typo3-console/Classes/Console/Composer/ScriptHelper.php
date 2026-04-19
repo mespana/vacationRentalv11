@@ -27,20 +27,18 @@ class ScriptHelper
      * @internal
      * @throws Exception
      */
-    public static function setVersion(ScriptEvent $event)
+    public static function setVersion(ScriptEvent $event): void
     {
         $version = $event->getArguments()[0];
-        if (!preg_match('/\d+\.\d+\.\d+/', $version)) {
+        if (!preg_match('/(\d+)\.(\d+)\.(\d+)/', $version, $matches)) {
             throw new Exception('No valid version number provided!', 1468672604);
         }
-        $docConfigFile = __DIR__ . '/../../../Documentation/Settings.yml';
-        $content = file_get_contents($docConfigFile);
-        $content = preg_replace('/(version|release): \d+\.\d+\.\d+/', '$1: ' . $version, $content);
-        file_put_contents($docConfigFile, $content);
+        [, $major, $minor, ] = $matches;
+        $branchVersion = sprintf('%d.%d.x-dev', $major, $minor);
 
         $docConfigFile = __DIR__ . '/../../../Documentation/Settings.cfg';
         $content = file_get_contents($docConfigFile);
-        $content = preg_replace('/(version|release) = \d+\.\d+\.\d+/', '$1 = ' . $version, $content);
+        $content = preg_replace('/(version|release)([^=]*)= \d+\.\d+\.\d+/', '$1$2= ' . $version, $content);
         file_put_contents($docConfigFile, $content);
 
         $extEmConfFile = __DIR__ . '/../../../Resources/Private/ExtensionArtifacts/ext_emconf.php';
@@ -60,13 +58,13 @@ class ScriptHelper
 
         $githubWorkflowFileTests = __DIR__ . '/../../../.github/workflows/Test.yml';
         $content = file_get_contents($githubWorkflowFileTests);
-        $content = preg_replace('/(export COMPOSER_ROOT_VERSION)=\d+\.\d+\.\d+/', '$1=' . $version, $content);
+        $content = preg_replace('/(COMPOSER_ROOT_VERSION): \d+\.\d+\.\d+/', '$1: ' . $version, $content);
         file_put_contents($githubWorkflowFileTests, $content);
 
-        $appveyorYmlFile = __DIR__ . '/../../../appveyor.yml';
-        $content = file_get_contents($appveyorYmlFile);
-        $content = preg_replace('/(SET COMPOSER_ROOT_VERSION)=\d+\.\d+\.\d+/', '$1=' . $version, $content);
-        file_put_contents($appveyorYmlFile, $content);
+        $composerJson = __DIR__ . '/../../../composer.json';
+        $content = file_get_contents($composerJson);
+        $content = preg_replace('/("dev-main": )"\d+\.\d+\.x-dev/', '$1"' . $branchVersion, $content);
+        file_put_contents($composerJson, $content);
 
         $sonarConfigFile = __DIR__ . '/../../../sonar-project.properties';
         $content = file_get_contents($sonarConfigFile);
@@ -74,10 +72,14 @@ class ScriptHelper
         file_put_contents($sonarConfigFile, $content);
     }
 
-    public static function verifyComposerJsonOfExtension()
+    /**
+     * @throws Exception
+     * @throws \JsonException
+     */
+    public static function verifyComposerJsonOfExtension(): void
     {
-        $main = json_decode(file_get_contents('composer.json'), true);
-        $extension = json_decode(file_get_contents('Resources/Private/ExtensionArtifacts/composer.json'), true);
+        $main = json_decode(file_get_contents('composer.json') ?: '', true, 512, JSON_THROW_ON_ERROR);
+        $extension = json_decode(file_get_contents('Resources/Private/ExtensionArtifacts/composer.json') ?: '', true, 512, JSON_THROW_ON_ERROR);
         foreach (['description', 'keywords', 'support', 'homepage', 'authors', 'license'] as $name) {
             if ($main[$name] !== $extension[$name]) {
                 throw new Exception(sprintf('Property "%s" is not the same', $name));

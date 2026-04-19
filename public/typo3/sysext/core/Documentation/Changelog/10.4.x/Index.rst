@@ -1,4 +1,4 @@
-.. include:: ../../Includes.txt
+.. include:: /Includes.rst.txt
 
 10.4.x Changes
 ==============
@@ -33,12 +33,7 @@ Features
 Deprecation
 ^^^^^^^^^^^
 
-.. toctree::
-   :maxdepth: 1
-   :titlesonly:
-   :glob:
-
-   Deprecation-*
+None
 
 Important
 ^^^^^^^^^

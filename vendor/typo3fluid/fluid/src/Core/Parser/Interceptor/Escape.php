@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Parser\Interceptor;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Parser\Interceptor;
 
 use TYPO3Fluid\Fluid\Core\Parser\InterceptorInterface;
 use TYPO3Fluid\Fluid\Core\Parser\ParsingState;
@@ -19,11 +20,10 @@ use TYPO3Fluid\Fluid\Core\Parser\SyntaxTree\ViewHelperNode;
  */
 class Escape implements InterceptorInterface
 {
-
     /**
      * Is the interceptor enabled right now for child nodes?
      *
-     * @var boolean
+     * @var bool
      */
     protected $childrenEscapingEnabled = true;
 
@@ -37,10 +37,10 @@ class Escape implements InterceptorInterface
 
     /**
      * Adds a ViewHelper node using the Format\HtmlspecialcharsViewHelper to the given node.
-     * If "escapingInterceptorEnabled" in the ViewHelper is FALSE, will disable itself inside the ViewHelpers body.
+     * If "escapingInterceptorEnabled" in the ViewHelper is false, will disable itself inside the ViewHelpers body.
      *
      * @param NodeInterface $node
-     * @param integer $interceptorPosition One of the INTERCEPT_* constants for the current interception point
+     * @param int $interceptorPosition One of the INTERCEPT_* constants for the current interception point
      * @param ParsingState $parsingState the current parsing state. Not needed in this interceptor.
      * @return NodeInterface
      */

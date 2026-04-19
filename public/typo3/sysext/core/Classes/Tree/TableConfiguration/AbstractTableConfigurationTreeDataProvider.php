@@ -35,7 +35,7 @@ abstract class AbstractTableConfigurationTreeDataProvider extends AbstractTreeDa
     protected $levelMaximum = 4;
 
     /**
-     * @var \TYPO3\CMS\Backend\Tree\TreeNode
+     * @var TreeNode
      */
     protected $treeData;
 
@@ -72,6 +72,13 @@ abstract class AbstractTableConfigurationTreeDataProvider extends AbstractTreeDa
      * @var mixed[]
      */
     protected $itemUnselectableList = [];
+
+    /**
+     * @todo: This is a hack to speed up category tree calculation. See the comments
+     *        in TcaCategory and AbstractItemProvider FormEngine classes.
+     * @internal
+     */
+    protected array $availableItems = [];
 
     /**
      * Sets the id of the tree
@@ -136,7 +143,7 @@ abstract class AbstractTableConfigurationTreeDataProvider extends AbstractTreeDa
     /**
      * Gets the expanded state of a given node
      *
-     * @param \TYPO3\CMS\Backend\Tree\TreeNode $node
+     * @param TreeNode $node
      * @return bool
      */
     protected function isExpanded(TreeNode $node)
@@ -169,7 +176,7 @@ abstract class AbstractTableConfigurationTreeDataProvider extends AbstractTreeDa
      */
     public function initializeTreeData()
     {
-        $this->expandedList = $GLOBALS['BE_USER']->uc['tcaTrees'][$this->treeId];
+        $this->expandedList = $GLOBALS['BE_USER']->uc['tcaTrees'][$this->treeId] ?? '';
     }
 
     /**
@@ -250,5 +257,13 @@ abstract class AbstractTableConfigurationTreeDataProvider extends AbstractTreeDa
     public function getItemUnselectableList()
     {
         return $this->itemUnselectableList;
+    }
+
+    /**
+     * @internal See property comment
+     */
+    public function setAvailableItems(array $availableItems)
+    {
+        $this->availableItems = $availableItems;
     }
 }

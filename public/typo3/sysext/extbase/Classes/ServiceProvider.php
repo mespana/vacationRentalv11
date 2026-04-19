@@ -21,6 +21,8 @@ use Psr\Container\ContainerInterface;
 use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Log\LogManager;
 use TYPO3\CMS\Core\Package\AbstractServiceProvider;
+use TYPO3\CMS\Core\Package\Cache\PackageDependentCacheIdentifier;
+use TYPO3\CMS\Core\Resource\ResourceFactory;
 use TYPO3\CMS\Core\TypoScript\TypoScriptService;
 
 /**
@@ -36,28 +38,42 @@ class ServiceProvider extends AbstractServiceProvider
     public function getFactories(): array
     {
         return [
+            // @deprecated since v11, will be removed in v12
             Object\Container\Container::class => [ static::class, 'getObjectContainer' ],
+            // @deprecated since v11, will be removed in v12
             Object\ObjectManager::class => [ static::class, 'getObjectManager' ],
+            // @deprecated since v11, will be removed in v12
             SignalSlot\Dispatcher::class => [ static::class, 'getSignalSlotDispatcher' ],
             Configuration\BackendConfigurationManager::class => [ static::class, 'getBackendConfigurationManager' ],
             Configuration\ConfigurationManager::class => [ static::class, 'getConfigurationManager' ],
             Reflection\ReflectionService::class => [ static::class, 'getReflectionService' ],
+            // @deprecated since v11, will be removed in v12
             Service\EnvironmentService::class => [ static::class, 'getEnvironmentService' ],
             Service\ExtensionService::class => [ static::class, 'getExtensionService' ],
+            Service\ImageService::class => [ static::class, 'getImageService' ],
             Security\Cryptography\HashService::class => [ static::class, 'getHashService' ],
         ];
     }
 
+    /**
+     * @deprecated since v11, will be removed in v12
+     */
     public static function getObjectContainer(ContainerInterface $container): Object\Container\Container
     {
         return self::new($container, Object\Container\Container::class, [$container]);
     }
 
+    /**
+     * @deprecated since v11, will be removed in v12
+     */
     public static function getObjectManager(ContainerInterface $container): Object\ObjectManager
     {
         return self::new($container, Object\ObjectManager::class, [$container, $container->get(Object\Container\Container::class)]);
     }
 
+    /**
+     * @deprecated since v11, will be removed in v12
+     */
     public static function getSignalSlotDispatcher(ContainerInterface $container): SignalSlot\Dispatcher
     {
         $logger = $container->get(LogManager::class)->getLogger(SignalSlot\Dispatcher::class);
@@ -67,25 +83,23 @@ class ServiceProvider extends AbstractServiceProvider
     public static function getBackendConfigurationManager(ContainerInterface $container): Configuration\BackendConfigurationManager
     {
         return self::new($container, Configuration\BackendConfigurationManager::class, [
-            $container->get(Object\ObjectManager::class),
             $container->get(TypoScriptService::class),
-            $container->get(Service\EnvironmentService::class),
         ]);
     }
 
     public static function getConfigurationManager(ContainerInterface $container): Configuration\ConfigurationManager
     {
-        return self::new($container, Configuration\ConfigurationManager::class, [
-            $container->get(Object\ObjectManager::class),
-            $container->get(Service\EnvironmentService::class),
-        ]);
+        return self::new($container, Configuration\ConfigurationManager::class, [$container]);
     }
 
     public static function getReflectionService(ContainerInterface $container): Reflection\ReflectionService
     {
-        return self::new($container, Reflection\ReflectionService::class, [$container->get(CacheManager::class)]);
+        return self::new($container, Reflection\ReflectionService::class, [$container->get(CacheManager::class)->getCache('extbase'), $container->get(PackageDependentCacheIdentifier::class)->withPrefix('ClassSchemata')->toString()]);
     }
 
+    /**
+     * @deprecated since v11, will be removed in v12
+     */
     public static function getEnvironmentService(ContainerInterface $container): Service\EnvironmentService
     {
         return self::new($container, Service\EnvironmentService::class);
@@ -96,6 +110,13 @@ class ServiceProvider extends AbstractServiceProvider
         $extensionService = self::new($container, Service\ExtensionService::class);
         $extensionService->injectConfigurationManager($container->get(Configuration\ConfigurationManager::class));
         return $extensionService;
+    }
+
+    public static function getImageService(ContainerInterface $container): Service\ImageService
+    {
+        return self::new($container, Service\ImageService::class, [
+            $container->get(ResourceFactory::class),
+        ]);
     }
 
     public static function getHashService(ContainerInterface $container): Security\Cryptography\HashService

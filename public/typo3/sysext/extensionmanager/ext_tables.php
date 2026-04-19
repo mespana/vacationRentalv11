@@ -1,25 +1,35 @@
 <?php
 
-defined('TYPO3_MODE') or die();
+declare(strict_types=1);
 
-\TYPO3\CMS\Extbase\Utility\ExtensionUtility::registerModule(
+use TYPO3\CMS\Extbase\Utility\ExtensionUtility;
+use TYPO3\CMS\Extensionmanager\Controller\ActionController;
+use TYPO3\CMS\Extensionmanager\Controller\DistributionController;
+use TYPO3\CMS\Extensionmanager\Controller\DownloadController;
+use TYPO3\CMS\Extensionmanager\Controller\ExtensionComposerStatusController;
+use TYPO3\CMS\Extensionmanager\Controller\ListController;
+use TYPO3\CMS\Extensionmanager\Controller\UpdateFromTerController;
+use TYPO3\CMS\Extensionmanager\Controller\UploadExtensionFileController;
+
+defined('TYPO3') or die();
+
+ExtensionUtility::registerModule(
     'Extensionmanager',
     'tools',
     'extensionmanager',
     '',
     [
-        \TYPO3\CMS\Extensionmanager\Controller\ListController::class => 'index,unresolvedDependencies,ter,showAllVersions,distributions',
-        \TYPO3\CMS\Extensionmanager\Controller\ActionController::class => 'toggleExtensionInstallationState,installExtensionWithoutSystemDependencyCheck,removeExtension,downloadExtensionZip,reloadExtensionData',
-        \TYPO3\CMS\Extensionmanager\Controller\DownloadController::class => 'checkDependencies,installFromTer,installExtensionWithoutSystemDependencyCheck,installDistribution,updateExtension,updateCommentForUpdatableVersions',
-        \TYPO3\CMS\Extensionmanager\Controller\UpdateScriptController::class => 'show',
-        \TYPO3\CMS\Extensionmanager\Controller\UpdateFromTerController::class => 'updateExtensionListFromTer',
-        \TYPO3\CMS\Extensionmanager\Controller\UploadExtensionFileController::class => 'form,extract',
-        \TYPO3\CMS\Extensionmanager\Controller\DistributionController::class => 'show',
-        \TYPO3\CMS\Extensionmanager\Controller\ExtensionComposerStatusController::class => 'list,detail'
+        ListController::class => 'index,unresolvedDependencies,ter,showAllVersions,distributions',
+        ActionController::class => 'toggleExtensionInstallationState,installExtensionWithoutSystemDependencyCheck,removeExtension,downloadExtensionZip,reloadExtensionData',
+        DownloadController::class => 'checkDependencies,installFromTer,installExtensionWithoutSystemDependencyCheck,installDistribution,updateExtension,updateCommentForUpdatableVersions',
+        UpdateFromTerController::class => 'updateExtensionListFromTer',
+        UploadExtensionFileController::class => 'form,extract',
+        DistributionController::class => 'show',
+        ExtensionComposerStatusController::class => 'list,detail',
     ],
     [
         'access' => 'systemMaintainer',
-        'icon' => 'EXT:extensionmanager/Resources/Public/Icons/module-extensionmanager.svg',
+        'iconIdentifier' => 'module-extensionmanager',
         'labels' => 'LLL:EXT:extensionmanager/Resources/Private/Language/locallang_mod.xlf',
     ]
 );

@@ -1,4 +1,10 @@
 <?php
+
+/*
+ * This file belongs to the package "TYPO3 Fluid".
+ * See LICENSE.txt that was shipped with this package.
+ */
+
 namespace TYPO3Fluid\Fluid\Core\Compiler;
 
 use TYPO3Fluid\Fluid\Core\ViewHelper\ViewHelperInterface;
@@ -37,12 +43,13 @@ use TYPO3Fluid\Fluid\Core\ViewHelper\ViewHelperInterface;
  * it is recommended that you append the `$initialization` code
  * string variable anyway since special implementations or future
  * changes in Fluid may cause initialisation code to be generated.
+ *
+ * @deprecated Will be removed in v4. Unused. Inline access to the constants and compileWithCallToStaticMethod() instead.
  */
 class ViewHelperCompiler
 {
-
-    const RENDER_STATIC = 'renderStatic';
-    const DEFAULT_INIT = '';
+    public const RENDER_STATIC = 'renderStatic';
+    public const DEFAULT_INIT = '';
 
     /**
      * Factory method to create an instance; since this class is
@@ -73,16 +80,11 @@ class ViewHelperCompiler
      * @param string $argumentsName Name of arguments variable passed to `compile()` method
      * @param string $renderChildrenClosureName Name of renderChildren closure passed to `compile()` method
      * @param string $method The name of the class' method to be called
-     * @param string|null Class name which contains the method; null means use ViewHelper's class name.
+     * @param string|null $onClass Class name which contains the method; null means use ViewHelper's class name.
      * @return array
      */
-    public function compileWithCallToStaticMethod(
-        ViewHelperInterface $viewHelper,
-        $argumentsName,
-        $renderChildrenClosureName,
-        $method = self::RENDER_STATIC,
-        $onClass = null
-    ) {
+    public function compileWithCallToStaticMethod(ViewHelperInterface $viewHelper, $argumentsName, $renderChildrenClosureName, $method = self::RENDER_STATIC, $onClass = null)
+    {
         $onClass = $onClass ?: get_class($viewHelper);
         return [
             self::DEFAULT_INIT,
@@ -91,8 +93,8 @@ class ViewHelperCompiler
                 $onClass,
                 $method,
                 $argumentsName,
-                $renderChildrenClosureName
-            )
+                $renderChildrenClosureName,
+            ),
         ];
     }
 }

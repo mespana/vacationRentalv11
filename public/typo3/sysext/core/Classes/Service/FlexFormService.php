@@ -41,11 +41,11 @@ class FlexFormService implements SingletonInterface
         $flexFormArray = GeneralUtility::xml2array($flexFormContent);
         $flexFormArray = $flexFormArray['data'] ?? [];
         foreach (array_values($flexFormArray) as $languages) {
-            if (!is_array($languages[$languagePointer])) {
+            if (!is_array($languages[$languagePointer] ?? false)) {
                 continue;
             }
             foreach ($languages[$languagePointer] as $valueKey => $valueDefinition) {
-                if (strpos($valueKey, '.') === false) {
+                if (!str_contains($valueKey, '.')) {
                     $settings[$valueKey] = $this->walkFlexFormNode($valueDefinition, $valuePointer);
                 } else {
                     $valueKeyParts = explode('.', $valueKey);

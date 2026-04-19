@@ -15,18 +15,19 @@
 
 namespace TYPO3\CMS\Extensionmanager\Controller;
 
+use Psr\Http\Message\ResponseInterface;
 use TYPO3\CMS\Core\Configuration\ExtensionConfiguration;
 use TYPO3\CMS\Core\Messaging\AbstractMessage;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Extbase\Http\ForwardResponse;
 use TYPO3\CMS\Extbase\Mvc\View\JsonView;
 use TYPO3\CMS\Extbase\Utility\LocalizationUtility;
 use TYPO3\CMS\Extensionmanager\Domain\Model\Extension;
 use TYPO3\CMS\Extensionmanager\Domain\Repository\ExtensionRepository;
 use TYPO3\CMS\Extensionmanager\Exception\ExtensionManagerException;
 use TYPO3\CMS\Extensionmanager\Service\ExtensionManagementService;
-use TYPO3\CMS\Extensionmanager\Utility\DownloadUtility;
 use TYPO3\CMS\Fluid\View\TemplateView;
 
 /**
@@ -35,20 +36,8 @@ use TYPO3\CMS\Fluid\View\TemplateView;
  */
 class DownloadController extends AbstractController
 {
-    /**
-     * @var ExtensionRepository
-     */
-    protected $extensionRepository;
-
-    /**
-     * @var ExtensionManagementService
-     */
-    protected $managementService;
-
-    /**
-     * @var DownloadUtility
-     */
-    protected $downloadUtility;
+    protected ExtensionRepository $extensionRepository;
+    protected ExtensionManagementService $managementService;
 
     /**
      * @var string
@@ -60,45 +49,21 @@ class DownloadController extends AbstractController
      */
     protected $view;
 
-    /**
-     * @param ExtensionRepository $extensionRepository
-     */
-    public function injectExtensionRepository(ExtensionRepository $extensionRepository)
-    {
+    public function __construct(
+        ExtensionRepository $extensionRepository,
+        ExtensionManagementService $managementService
+    ) {
         $this->extensionRepository = $extensionRepository;
-    }
-
-    /**
-     * @param ExtensionManagementService $managementService
-     */
-    public function injectManagementService(ExtensionManagementService $managementService)
-    {
         $this->managementService = $managementService;
-    }
-
-    /**
-     * @param DownloadUtility $downloadUtility
-     */
-    public function injectDownloadUtility(DownloadUtility $downloadUtility)
-    {
-        $this->downloadUtility = $downloadUtility;
-    }
-
-    /**
-     * Defines which view object should be used for the installFromTer action
-     */
-    protected function initializeInstallFromTerAction()
-    {
-        $this->defaultViewObjectName = TemplateView::class;
     }
 
     /**
      * Check extension dependencies
      *
      * @param Extension $extension
-     * @throws \Exception
+     * @return ResponseInterface
      */
-    public function checkDependenciesAction(Extension $extension)
+    public function checkDependenciesAction(Extension $extension): ResponseInterface
     {
         $message = '';
         $title = '';
@@ -135,7 +100,7 @@ class DownloadController extends AbstractController
                             $extensions .= $this->translate(
                                 'downloadExtension.dependencies.extensionWithVersion',
                                 [
-                                    $extensionKey, $dependency->getVersion()
+                                    $extensionKey, $dependency->getVersion(),
                                 ]
                             ) . '<br />';
                         }
@@ -143,7 +108,7 @@ class DownloadController extends AbstractController
                             'downloadExtension.dependencies.typeHeadline',
                             [
                                 $this->translate('downloadExtension.dependencyType.' . $dependencyType),
-                                $extensions
+                                $extensions,
                             ]
                         );
                     }
@@ -168,8 +133,19 @@ class DownloadController extends AbstractController
             'message' => $message,
             'hasErrors' => $hasErrors,
             'hasDependencies' => $hasDependencies,
-            'title' => $title
+            'title' => $title,
         ]);
+
+        return $this->jsonResponse();
+    }
+
+    /**
+     * Defines which view object should be used for the installFromTer action
+     */
+    protected function initializeInstallFromTerAction()
+    {
+        // @todo: Switch to JsonView
+        $this->defaultViewObjectName = TemplateView::class;
     }
 
     /**
@@ -177,28 +153,32 @@ class DownloadController extends AbstractController
      *
      * @param Extension $extension
      * @param string $downloadPath
+     * @return ResponseInterface
      */
-    public function installFromTerAction(Extension $extension, $downloadPath = 'Local')
+    public function installFromTerAction(Extension $extension, $downloadPath = 'Local'): ResponseInterface
     {
         [$result, $errorMessages] = $this->installFromTer($extension, $downloadPath);
         $isAutomaticInstallationEnabled = (bool)GeneralUtility::makeInstance(ExtensionConfiguration::class)->get('extensionmanager', 'automaticInstallation');
-        $this->view
-            ->assign('result', $result)
-            ->assign('extension', $extension)
-            ->assign('installationTypeLanguageKey', $isAutomaticInstallationEnabled ? '' : '.downloadOnly')
-            ->assign('unresolvedDependencies', $errorMessages);
+        $this->view->assignMultiple([
+            'result'  => $result,
+            'extension' => $extension,
+            'installationTypeLanguageKey' => $isAutomaticInstallationEnabled ? '' : '.downloadOnly',
+            'unresolvedDependencies' => $errorMessages,
+        ]);
+
+        return $this->htmlResponse();
     }
 
     /**
      * Check extension dependencies with special dependencies
      *
      * @param Extension $extension
-     * @throws \Exception
+     * @return ResponseInterface
      */
-    public function installExtensionWithoutSystemDependencyCheckAction(Extension $extension)
+    public function installExtensionWithoutSystemDependencyCheckAction(Extension $extension): ResponseInterface
     {
         $this->managementService->setSkipDependencyCheck(true);
-        $this->forward('installFromTer', null, null, ['extension' => $extension, 'downloadPath' => 'Local']);
+        return (new ForwardResponse('installFromTer'))->withArguments(['extension' => $extension, 'downloadPath' => 'Local']);
     }
 
     /**
@@ -210,13 +190,12 @@ class DownloadController extends AbstractController
     public function installDistributionAction(Extension $extension)
     {
         if (!ExtensionManagementUtility::isLoaded('impexp')) {
-            $this->forward('distributions', 'List');
+            return (new ForwardResponse('distributions'))->withControllerName('List');
         }
-        [$result, $errorMessages] = $this->installFromTer($extension);
+        $errorMessages = $this->installFromTer($extension)[1];
         if ($errorMessages) {
             foreach ($errorMessages as $extensionKey => $messages) {
                 foreach ($messages as $message) {
-                    /** @var string $message */
                     $this->addFlashMessage(
                         $message['message'],
                         LocalizationUtility::translate(
@@ -261,9 +240,9 @@ class DownloadController extends AbstractController
      * already. This method should only be called if we are sure that there is
      * an update.
      *
-     * @return string
+     * @return ResponseInterface
      */
-    protected function updateExtensionAction()
+    protected function updateExtensionAction(): ResponseInterface
     {
         $extensionKey = $this->request->getArgument('extension');
         $version = $this->request->getArgument('version');
@@ -287,7 +266,7 @@ class DownloadController extends AbstractController
             $this->addFlashMessage($e->getMessage(), '', FlashMessage::ERROR);
         }
 
-        return '';
+        return $this->jsonResponse();
     }
 
     /**
@@ -295,7 +274,7 @@ class DownloadController extends AbstractController
      * Fetches update comments for all versions between the current
      * installed and the highest version.
      */
-    protected function updateCommentForUpdatableVersionsAction()
+    protected function updateCommentForUpdatableVersionsAction(): ResponseInterface
     {
         $extensionKey = $this->request->getArgument('extension');
         $versionStart = $this->request->getArgument('integerVersionStart');
@@ -322,8 +301,10 @@ class DownloadController extends AbstractController
             'url' => $this->uriBuilder->uriFor(
                 'updateExtension',
                 ['extension' => $extensionKey, 'version' => $highestPossibleVersion]
-            )
+            ),
         ]);
+
+        return $this->jsonResponse();
     }
 
     /**
@@ -339,7 +320,7 @@ class DownloadController extends AbstractController
         $result = false;
         $errorMessages = [];
         try {
-            $this->downloadUtility->setDownloadPath($downloadPath);
+            $this->managementService->setDownloadPath($downloadPath);
             $isAutomaticInstallationEnabled = (bool)GeneralUtility::makeInstance(ExtensionConfiguration::class)->get('extensionmanager', 'automaticInstallation');
             $this->managementService->setAutomaticInstallationEnabled($isAutomaticInstallationEnabled);
             if (($result = $this->managementService->installExtension($extension)) === false) {
@@ -351,7 +332,7 @@ class DownloadController extends AbstractController
                     [
                         'code' => $e->getCode(),
                         'message' => $e->getMessage(),
-                    ]
+                    ],
                 ],
             ];
         }

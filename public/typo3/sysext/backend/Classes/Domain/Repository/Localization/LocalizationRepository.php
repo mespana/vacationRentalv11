@@ -17,8 +17,7 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Backend\Domain\Repository\Localization;
 
-use Doctrine\DBAL\Driver\Statement;
-use Doctrine\DBAL\ForwardCompatibility\Result;
+use Doctrine\DBAL\Result;
 use TYPO3\CMS\Backend\Configuration\TranslationConfigurationProvider;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Database\Connection;
@@ -40,7 +39,7 @@ class LocalizationRepository
      */
     protected $translationConfigurationProvider;
 
-    public function __construct(TranslationConfigurationProvider $translationConfigurationProvider = null)
+    public function __construct(?TranslationConfigurationProvider $translationConfigurationProvider = null)
     {
         $this->translationConfigurationProvider = $translationConfigurationProvider ?? GeneralUtility::makeInstance(TranslationConfigurationProvider::class);
     }
@@ -70,21 +69,21 @@ class LocalizationRepository
             ->where(
                 $queryBuilder->expr()->eq(
                     'tt_content.pid',
-                    $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     'tt_content.sys_language_uid',
-                    $queryBuilder->createNamedParameter($localizedLanguage, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($localizedLanguage, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->neq(
                     'tt_content_orig.sys_language_uid',
-                    $queryBuilder->createNamedParameter(-1, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(-1, Connection::PARAM_INT)
                 )
             )
             ->groupBy('tt_content_orig.sys_language_uid');
         $this->getAllowedLanguageConstraintsForBackendUser($pageId, $queryBuilder, $this->getBackendUser(), 'tt_content_orig');
 
-        return $queryBuilder->execute()->fetch() ?: [];
+        return $queryBuilder->executeQuery()->fetchAssociative() ?: [];
     }
 
     /**
@@ -104,19 +103,19 @@ class LocalizationRepository
             ->where(
                 $queryBuilder->expr()->eq(
                     'sys_language_uid',
-                    $queryBuilder->createNamedParameter($languageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($languageId, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->neq(
                     'l10n_source',
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                 )
             )
-            ->execute()
-            ->fetchColumn(0);
+            ->executeQuery()
+            ->fetchOne();
 
         return (int)$rowCount;
     }
@@ -136,17 +135,17 @@ class LocalizationRepository
             ->where(
                 $queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->neq(
                     'sys_language_uid',
-                    $queryBuilder->createNamedParameter($languageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($languageId, Connection::PARAM_INT)
                 )
             )
             ->groupBy('sys_language_uid');
 
         $this->getAllowedLanguageConstraintsForBackendUser($pageId, $queryBuilder, $this->getBackendUser());
-        $languages = $queryBuilder->execute()->fetchAll();
+        $languages = $queryBuilder->executeQuery()->fetchAllAssociative();
         return $languages ?: [];
     }
 
@@ -181,7 +180,7 @@ class LocalizationRepository
      * @param int $destLanguageId
      * @param int $languageId
      * @param string $fields
-     * @return Statement|Result
+     * @return Result
      */
     public function getRecordsToCopyDatabaseResult(int $pageId, int $destLanguageId, int $languageId, string $fields = '*')
     {
@@ -196,16 +195,16 @@ class LocalizationRepository
             ->where(
                 $queryBuilder->expr()->eq(
                     'sys_language_uid',
-                    $queryBuilder->createNamedParameter($destLanguageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($destLanguageId, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                 )
             )
-            ->execute();
+            ->executeQuery();
 
-        while ($origUid = $originalUidsStatement->fetchColumn(0)) {
+        while ($origUid = $originalUidsStatement->fetchOne()) {
             $originalUids[] = (int)$origUid;
         }
 
@@ -214,11 +213,11 @@ class LocalizationRepository
             ->where(
                 $queryBuilder->expr()->eq(
                     'sys_language_uid',
-                    $queryBuilder->createNamedParameter($languageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($languageId, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     'pid',
-                    $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                 )
             )
             ->orderBy('sorting');
@@ -233,7 +232,7 @@ class LocalizationRepository
                 );
         }
 
-        return $queryBuilder->execute();
+        return $queryBuilder->executeQuery();
     }
 
     /**

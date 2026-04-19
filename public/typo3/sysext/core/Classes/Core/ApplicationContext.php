@@ -30,6 +30,8 @@ use TYPO3\CMS\Core\Exception;
  * Mainly, you will use $context->isProduction(), $context->isTesting() and
  * $context->isDevelopment() inside your custom code.
  *
+ * ATTENTION: The Testing context is only used internally when executing TYPO3 Core tests. It must not be used otherwise.
+ *
  * This class is derived from the TYPO3 Flow framework.
  * Credits go to the respective authors.
  */
@@ -52,7 +54,7 @@ class ApplicationContext
     /**
      * The parent context, or NULL if there is no parent context
      *
-     * @var \TYPO3\CMS\Core\Core\ApplicationContext
+     * @var \TYPO3\CMS\Core\Core\ApplicationContext|null
      */
     protected $parentContext;
 
@@ -64,7 +66,7 @@ class ApplicationContext
      */
     public function __construct($contextString)
     {
-        if (strpos($contextString, '/') === false) {
+        if (!str_contains($contextString, '/')) {
             $this->rootContextString = $contextString;
             $this->parentContext = null;
         } else {
@@ -124,7 +126,7 @@ class ApplicationContext
     /**
      * Returns the parent context object, if any
      *
-     * @return \TYPO3\CMS\Core\Core\ApplicationContext the parent context or NULL, if there is none
+     * @return \TYPO3\CMS\Core\Core\ApplicationContext|null the parent context or NULL, if there is none
      */
     public function getParent()
     {

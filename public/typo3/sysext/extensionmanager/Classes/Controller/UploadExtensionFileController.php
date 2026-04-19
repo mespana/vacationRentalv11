@@ -15,48 +15,28 @@
 
 namespace TYPO3\CMS\Extensionmanager\Controller;
 
+use Psr\Http\Message\ResponseInterface;
 use TYPO3\CMS\Core\Configuration\ExtensionConfiguration;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Messaging\FlashMessage;
 use TYPO3\CMS\Core\Security\BlockSerializationTrait;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Mvc\Exception\StopActionException;
-use TYPO3\CMS\Extensionmanager\Domain\Repository\ExtensionRepository;
-use TYPO3\CMS\Extensionmanager\Exception\DependencyConfigurationNotFoundException;
 use TYPO3\CMS\Extensionmanager\Exception\ExtensionManagerException;
 use TYPO3\CMS\Extensionmanager\Exception\InvalidFileException;
 use TYPO3\CMS\Extensionmanager\Service\ExtensionManagementService;
-use TYPO3\CMS\Extensionmanager\Utility\Connection\TerUtility;
 use TYPO3\CMS\Extensionmanager\Utility\FileHandlingUtility;
 
 /**
- * Controller for handling upload of a local extension file
- * Handles .t3x or .zip files
+ * Controller for handling upload of a .zip file which is then placed as an extension
  * @internal This class is a specific controller implementation and is not considered part of the Public TYPO3 API.
  */
 class UploadExtensionFileController extends AbstractController
 {
     use BlockSerializationTrait;
 
-    /**
-     * @var ExtensionRepository
-     */
-    protected $extensionRepository;
-
-    /**
-     * @var FileHandlingUtility
-     */
-    protected $fileHandlingUtility;
-
-    /**
-     * @var TerUtility
-     */
-    protected $terUtility;
-
-    /**
-     * @var ExtensionManagementService
-     */
-    protected $managementService;
+    protected FileHandlingUtility $fileHandlingUtility;
+    protected ExtensionManagementService $managementService;
 
     /**
      * @var string
@@ -68,35 +48,11 @@ class UploadExtensionFileController extends AbstractController
      */
     protected $removeFromOriginalPath = false;
 
-    /**
-     * @param ExtensionRepository $extensionRepository
-     */
-    public function injectExtensionRepository(ExtensionRepository $extensionRepository)
-    {
-        $this->extensionRepository = $extensionRepository;
-    }
-
-    /**
-     * @param FileHandlingUtility $fileHandlingUtility
-     */
-    public function injectFileHandlingUtility(FileHandlingUtility $fileHandlingUtility)
-    {
+    public function __construct(
+        FileHandlingUtility $fileHandlingUtility,
+        ExtensionManagementService $managementService
+    ) {
         $this->fileHandlingUtility = $fileHandlingUtility;
-    }
-
-    /**
-     * @param TerUtility $terUtility
-     */
-    public function injectTerUtility(TerUtility $terUtility)
-    {
-        $this->terUtility = $terUtility;
-    }
-
-    /**
-     * @param ExtensionManagementService $managementService
-     */
-    public function injectManagementService(ExtensionManagementService $managementService)
-    {
         $this->managementService = $managementService;
     }
 
@@ -111,7 +67,7 @@ class UploadExtensionFileController extends AbstractController
     /**
      * Render upload extension form
      */
-    public function formAction()
+    public function formAction(): ResponseInterface
     {
         if (Environment::isComposerMode()) {
             throw new ExtensionManagerException(
@@ -119,13 +75,15 @@ class UploadExtensionFileController extends AbstractController
                 1444725828
             );
         }
+
+        return $this->htmlResponse();
     }
 
     /**
      * Extract an uploaded file and install the matching extension
      *
      * @param bool $overwrite Overwrite existing extension if TRUE
-     * @throws \TYPO3\CMS\Extbase\Mvc\Exception\StopActionException
+     * @throws StopActionException @deprecated since v11, will be removed in v12
      */
     public function extractAction($overwrite = false)
     {
@@ -148,36 +106,47 @@ class UploadExtensionFileController extends AbstractController
                     1342864339
                 );
             }
-            $extensionData = $this->extractExtensionFromFile($tempFile, $fileName, $overwrite);
+            // Remove version and extension from filename to determine the extension key
+            $extensionKey = $this->getExtensionKeyFromFileName($fileName);
+            if (empty($extensionKey)) {
+                throw new ExtensionManagerException(
+                    'Could not extract extension key from uploaded file name. File name must be something like "my_extension_4.2.2.zip".',
+                    1603087515
+                );
+            }
+            $this->extractExtensionFromZipFile($tempFile, $extensionKey, (bool)$overwrite);
             $isAutomaticInstallationEnabled = (bool)GeneralUtility::makeInstance(ExtensionConfiguration::class)->get('extensionmanager', 'automaticInstallation');
             if (!$isAutomaticInstallationEnabled) {
                 $this->addFlashMessage(
-                    $this->translate('extensionList.uploadFlashMessage.message', [$extensionData['extKey']]),
+                    $this->translate('extensionList.uploadFlashMessage.message', [$extensionKey]),
                     $this->translate('extensionList.uploadFlashMessage.title'),
                     FlashMessage::OK
                 );
             } else {
-                if ($this->activateExtension($extensionData['extKey'])) {
+                if ($this->activateExtension($extensionKey)) {
                     $this->addFlashMessage(
-                        $this->translate('extensionList.installedFlashMessage.message', [$extensionData['extKey']]),
+                        $this->translate('extensionList.installedFlashMessage.message', [$extensionKey]),
                         '',
                         FlashMessage::OK
                     );
                 } else {
-                    $this->redirect('unresolvedDependencies', 'List', null, ['extensionKey' => $extensionData['extKey']]);
+                    // @deprecated since v11, change to return $this->redirect()
+                    $this->redirect('unresolvedDependencies', 'List', null, ['extensionKey' => $extensionKey]);
                 }
             }
         } catch (StopActionException $exception) {
+            // @deprecated since v11, will be removed in v12: redirect() will no longer throw in v12, drop this catch block
             throw $exception;
-        } catch (InvalidFileException|DependencyConfigurationNotFoundException $exception) {
+        } catch (InvalidFileException $exception) {
             $this->addFlashMessage($exception->getMessage(), '', FlashMessage::ERROR);
         } catch (\Exception $exception) {
             $this->removeExtensionAndRestoreFromBackup($fileName);
             $this->addFlashMessage($exception->getMessage(), '', FlashMessage::ERROR);
         }
+        // @deprecated since v11, change to return $this->redirect()
         $this->redirect('index', 'List', null, [
             self::TRIGGER_RefreshModuleMenu => true,
-            self::TRIGGER_RefreshTopbar => true
+            self::TRIGGER_RefreshTopbar => true,
         ]);
     }
 
@@ -187,44 +156,22 @@ class UploadExtensionFileController extends AbstractController
      * @param string $fileName
      * @throws InvalidFileException
      */
-    public function checkFileName($fileName)
+    protected function checkFileName($fileName)
     {
-        $extension = pathinfo($fileName, PATHINFO_EXTENSION);
         if (empty($fileName)) {
             throw new InvalidFileException('No file given.', 1342858852);
         }
-        if ($extension !== 't3x' && $extension !== 'zip') {
-            throw new InvalidFileException('Wrong file format "' . $extension . '" given. Allowed formats are t3x and zip.', 1342858853);
-        }
-    }
-
-    /**
-     * Extract a given t3x or zip file
-     *
-     * @param string $uploadPath Path to existing extension file
-     * @param string $fileName Filename of the uploaded file
-     * @param bool $overwrite If true, extension will be replaced
-     * @return array Extension data
-     * @throws ExtensionManagerException
-     * @throws DependencyConfigurationNotFoundException
-     */
-    public function extractExtensionFromFile($uploadPath, $fileName, $overwrite)
-    {
         $fileExtension = pathinfo($fileName, PATHINFO_EXTENSION);
-        if ($fileExtension === 't3x') {
-            $extensionData = $this->getExtensionFromT3xFile($uploadPath, $overwrite);
-        } else {
-            $extensionData = $this->getExtensionFromZipFile($uploadPath, $fileName, $overwrite);
+        if ($fileExtension !== 'zip') {
+            throw new InvalidFileException('Wrong file format "' . $fileExtension . '" given. Only .zip files are allowed.', 1342858853);
         }
-
-        return $extensionData;
     }
 
     /**
      * @param string $extensionKey
      * @return bool
      */
-    public function activateExtension($extensionKey)
+    protected function activateExtension($extensionKey)
     {
         $this->managementService->reloadPackageInformation($extensionKey);
         $extension = $this->managementService->getExtension($extensionKey);
@@ -232,62 +179,16 @@ class UploadExtensionFileController extends AbstractController
     }
 
     /**
-     * Extracts a given t3x file and installs the extension
-     *
-     * @param string $file Path to uploaded file
-     * @param bool $overwrite Overwrite existing extension if TRUE
-     * @throws ExtensionManagerException
-     * @throws DependencyConfigurationNotFoundException
-     * @return array
-     */
-    protected function getExtensionFromT3xFile($file, $overwrite = false)
-    {
-        $fileContent = file_get_contents($file);
-        if (!$fileContent) {
-            throw new ExtensionManagerException('File had no or wrong content.', 1342859339);
-        }
-        $extensionData = $this->terUtility->decodeExchangeData($fileContent);
-        if (empty($extensionData['extKey'])) {
-            throw new ExtensionManagerException('Decoding the file went wrong. No extension key found', 1342864309);
-        }
-        $isExtensionAvailable = $this->managementService->isAvailable($extensionData['extKey']);
-        if (!$overwrite && $isExtensionAvailable) {
-            throw new ExtensionManagerException($this->translate('extensionList.overwritingDisabled'), 1342864310);
-        }
-        if ($isExtensionAvailable) {
-            $this->copyExtensionFolderToTempFolder($extensionData['extKey']);
-        }
-        $this->removeFromOriginalPath = true;
-        $extension = $this->extensionRepository->findOneByExtensionKeyAndVersion($extensionData['extKey'], $extensionData['EM_CONF']['version']);
-        $this->fileHandlingUtility->unpackExtensionFromExtensionDataArray($extensionData, $extension);
-
-        if (empty($extension)
-            && empty($extensionData['EM_CONF']['constraints'])
-            && !isset($extensionData['FILES']['ext_emconf.php'])
-            && !isset($extensionData['FILES']['/ext_emconf.php'])
-        ) {
-            throw new DependencyConfigurationNotFoundException('Extension cannot be installed automatically because no dependencies could be found! Please check dependencies manually (on typo3.org) before installing the extension.', 1439587168);
-        }
-
-        return $extensionData;
-    }
-
-    /**
      * Extracts a given zip file and installs the extension
-     * As there is no information about the extension key in the zip
-     * we have to use the file name to get that information
-     * filename format is expected to be extensionkey_version.zip
      *
-     * @param string $file Path to uploaded file
-     * @param string $fileName Filename (basename) of uploaded file
+     * @param string $uploadedFile Path to uploaded file
+     * @param string $extensionKey
      * @param bool $overwrite Overwrite existing extension if TRUE
-     * @return array
+     * @return string
      * @throws ExtensionManagerException
      */
-    protected function getExtensionFromZipFile($file, $fileName, $overwrite = false)
+    protected function extractExtensionFromZipFile(string $uploadedFile, string $extensionKey, bool $overwrite = false): string
     {
-        // Remove version and extension from filename to determine the extension key
-        $extensionKey = $this->getExtensionKeyFromFileName($fileName);
         $isExtensionAvailable = $this->managementService->isAvailable($extensionKey);
         if (!$overwrite && $isExtensionAvailable) {
             throw new ExtensionManagerException('Extension is already available and overwriting is disabled.', 1342864311);
@@ -296,12 +197,15 @@ class UploadExtensionFileController extends AbstractController
             $this->copyExtensionFolderToTempFolder($extensionKey);
         }
         $this->removeFromOriginalPath = true;
-        $this->fileHandlingUtility->unzipExtensionFromFile($file, $extensionKey);
-
-        return ['extKey' => $extensionKey];
+        $this->fileHandlingUtility->unzipExtensionFromFile($uploadedFile, $extensionKey);
+        return $extensionKey;
     }
 
     /**
+     * As there is no information about the extension key in the zip
+     * we have to use the file name to get that information
+     * filename format is expected to be extensionkey_version.zip.
+     *
      * Removes version and file extension from filename to determine extension key
      *
      * @param string $fileName
@@ -309,7 +213,7 @@ class UploadExtensionFileController extends AbstractController
      */
     protected function getExtensionKeyFromFileName($fileName)
     {
-        return preg_replace('/_(\\d+)(\\.|\\-)(\\d+)(\\.|\\-)(\\d+).*/i', '', strtolower(substr($fileName, 0, -4)));
+        return (string)preg_replace('/_(\\d+)(\\.|\\-)(\\d+)(\\.|\\-)(\\d+).*/i', '', strtolower(substr($fileName, 0, -4)));
     }
 
     /**

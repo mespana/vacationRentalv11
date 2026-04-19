@@ -55,8 +55,8 @@ class CompileService
                 'tempDirectoryRelativeToRoot' => $this->tempDirectoryRelativeToRoot,
             ],
             'options' => [
-                'override' => $configuration['overrideParserVariables'] ? true: false,
-                'sourceMap' => $configuration['cssSourceMapping'] ? true : false,
+                'override' => (bool) ($configuration['overrideParserVariables'] ?? false),
+                'sourceMap' => (bool) ($configuration['cssSourceMapping'] ?? false),
                 'compress' => true
             ],
             'variables' => []
@@ -67,12 +67,13 @@ class CompileService
             && is_array($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['ext/bootstrap-package/css']['parser'])
         ) {
             foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['ext/bootstrap-package/css']['parser'] as $className) {
+                /** @var class-string<ParserInterface> $className */
                 $parser = GeneralUtility::makeInstance($className);
                 if ($parser instanceof ParserInterface
                     && isset($settings['file']['info']['extension'])
                     && $parser->supports($settings['file']['info']['extension'])
                 ) {
-                    if ($configuration['overrideParserVariables']) {
+                    if ((bool) ($configuration['overrideParserVariables'] ?? false)) {
                         $settings['variables'] = $this->getVariablesFromConstants($settings['file']['info']['extension']);
                     }
                     try {

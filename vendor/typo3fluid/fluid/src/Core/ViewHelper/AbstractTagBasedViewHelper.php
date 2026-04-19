@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\ViewHelper;
 
 /**
  * Tag based view helper.
@@ -15,11 +16,10 @@ namespace TYPO3Fluid\Fluid\Core\ViewHelper;
  */
 abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
 {
-
     /**
      * Disable escaping of tag based ViewHelpers so that the rendered tag is not htmlspecialchar'd
      *
-     * @var boolean
+     * @var bool
      */
     protected $escapeOutput = false;
 
@@ -28,7 +28,7 @@ abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
      *
      * @var array
      */
-    static private $tagAttributes = [];
+    private static $tagAttributes = [];
 
     /**
      * Tag builder instance
@@ -36,7 +36,7 @@ abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
      * @var TagBuilder
      * @api
      */
-    protected $tag = null;
+    protected $tag;
 
     /**
      * Name of the tag to be created by this view helper
@@ -64,7 +64,6 @@ abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
 
     /**
      * @param TagBuilder $tag
-     * @return void
      */
     public function setTagBuilder(TagBuilder $tag)
     {
@@ -79,9 +78,9 @@ abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
      */
     public function initializeArguments()
     {
-        $this->registerArgument('additionalAttributes', 'array', 'Additional tag attributes. They will be added directly to the resulting HTML tag.', false);
-        $this->registerArgument('data', 'array', 'Additional data-* attributes. They will each be added with a "data-" prefix.', false);
-        $this->registerArgument('aria', 'array', 'Additional aria-* attributes. They will each be added with a "aria-" prefix.', false);
+        $this->registerArgument('additionalAttributes', 'array', 'Additional tag attributes. They will be added directly to the resulting HTML tag.');
+        $this->registerArgument('data', 'array', 'Additional data-* attributes. They will each be added with a "data-" prefix.');
+        $this->registerArgument('aria', 'array', 'Additional aria-* attributes. They will each be added with a "aria-" prefix.');
     }
 
     /**
@@ -91,7 +90,6 @@ abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
      *
      * Will be invoked just before the render method.
      *
-     * @return void
      * @api
      */
     public function initialize()
@@ -117,8 +115,8 @@ abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
         }
 
         foreach ($this->additionalArguments as $argumentName => $argumentValue) {
-            if (strpos($argumentName, 'data-') === 0 || strpos($argumentName, 'aria-') === 0) {
-                $this->tag->addAttribute($argumentName, $argumentValue);
+            if ($argumentValue !== null && $argumentValue !== '') {
+                $this->tag->addAttribute($argumentName, (string)$argumentValue);
             }
         }
 
@@ -137,10 +135,10 @@ abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
      * @param string $name Name of tag attribute
      * @param string $type Type of the tag attribute
      * @param string $description Description of tag attribute
-     * @param boolean $required set to TRUE if tag attribute is required. Defaults to FALSE.
+     * @param bool $required set to true if tag attribute is required. Defaults to false.
      * @param mixed $defaultValue Optional, default value of attribute if one applies
-     * @return void
      * @api
+     * @deprecated Will log deprecation in v4, will be removed in v5. No longer necessary since arbitrary arguments are allowed.
      */
     protected function registerTagAttribute($name, $type, $description, $required = false, $defaultValue = null)
     {
@@ -152,8 +150,8 @@ abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
      * Registers all standard HTML universal attributes.
      * Should be used inside registerArguments();
      *
-     * @return void
      * @api
+     * @deprecated Will log deprecation in v4, will be removed in v5. No longer necessary since arbitrary arguments are allowed.
      */
     protected function registerUniversalTagAttributes()
     {
@@ -172,6 +170,11 @@ abstract class AbstractTagBasedViewHelper extends AbstractViewHelper
     {
         $this->additionalArguments = $arguments;
         parent::handleAdditionalArguments($arguments);
+    }
+
+    public function validateAdditionalArguments(array $arguments): void
+    {
+        // Skip validation of additional arguments since we want to pass all arguments to the tag
     }
 
     /**

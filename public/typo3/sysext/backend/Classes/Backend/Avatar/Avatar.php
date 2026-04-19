@@ -42,12 +42,12 @@ class Avatar
      * Renders an avatar based on a Fluid template which contains some base wrapper classes and does
      * a simple caching functionality, used in Avatar ViewHelper for instance
      *
-     * @param array $backendUser be_users record
+     * @param array|null $backendUser be_users record
      * @param int $size width and height of the image
      * @param bool $showIcon show the record icon
      * @return string
      */
-    public function render(array $backendUser = null, int $size = 32, bool $showIcon = false)
+    public function render(?array $backendUser = null, int $size = 32, bool $showIcon = false)
     {
         if (!is_array($backendUser)) {
             $backendUser = $this->getBackendUser()->user;
@@ -68,7 +68,7 @@ class Avatar
             $view->assignMultiple([
                 'image' => $this->getImgTag($backendUser, $size),
                 'showIcon' => $showIcon,
-                'backendUser' => $backendUser
+                'backendUser' => $backendUser,
             ]);
             $avatar = $view->render();
             $this->getCache()->set($cacheId, $avatar);
@@ -80,11 +80,11 @@ class Avatar
     /**
      * Returns an HTML <img> tag for the avatar
      *
-     * @param array $backendUser be_users record
+     * @param array|null $backendUser be_users record
      * @param int $size
      * @return string
      */
-    public function getImgTag(array $backendUser = null, $size = 32)
+    public function getImgTag(?array $backendUser = null, $size = 32)
     {
         if (!is_array($backendUser)) {
             $backendUser = $this->getBackendUser()->user;
@@ -98,12 +98,12 @@ class Avatar
         if (!$avatarImage) {
             $avatarImage = GeneralUtility::makeInstance(
                 Image::class,
-                PathUtility::stripPathSitePrefix(GeneralUtility::getFileAbsFileName('EXT:core/Resources/Public/Icons/T3Icons/svgs/avatar/avatar-default.svg')),
+                PathUtility::getPublicResourceWebPath('EXT:core/Resources/Public/Icons/T3Icons/svgs/avatar/avatar-default.svg'),
                 $size,
                 $size
             );
         }
-        $imageTag = '<img src="' . htmlspecialchars($avatarImage->getUrl(true)) . '" ' .
+        $imageTag = '<img src="' . htmlspecialchars($avatarImage->getUrl()) . '" ' .
             'width="' . (int)$avatarImage->getWidth() . '" ' .
             'height="' . (int)$avatarImage->getHeight() . '" />';
 
@@ -135,6 +135,7 @@ class Avatar
      */
     protected function validateSortAndInitiateAvatarProviders()
     {
+        /** @var array<string,array<mixed>> $providers */
         $providers = $GLOBALS['TYPO3_CONF_VARS']['EXTCONF']['backend']['avatarProviders'] ?? [];
         if (empty($providers)) {
             return;
@@ -161,7 +162,9 @@ class Avatar
 
         // Initializes providers
         foreach ($orderedProviders as $configuration) {
-            $this->avatarProviders[] = GeneralUtility::makeInstance($configuration['provider']);
+            /** @var AvatarProviderInterface $avatarProvider */
+            $avatarProvider = GeneralUtility::makeInstance($configuration['provider']);
+            $this->avatarProviders[] = $avatarProvider;
         }
     }
 
@@ -178,10 +181,10 @@ class Avatar
     /**
      * Returns a new standalone view, shorthand function
      *
-     * @param string $filename Which templateFile should be used.
+     * @param string|null $filename Which templateFile should be used.
      * @return StandaloneView
      */
-    protected function getFluidTemplateObject(string $filename = null): StandaloneView
+    protected function getFluidTemplateObject(?string $filename = null): StandaloneView
     {
         $view = GeneralUtility::makeInstance(StandaloneView::class);
         $view->setLayoutRootPaths([GeneralUtility::getFileAbsFileName('EXT:backend/Resources/Private/Layouts')]);

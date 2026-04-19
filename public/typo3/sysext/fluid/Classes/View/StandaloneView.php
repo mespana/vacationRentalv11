@@ -16,13 +16,10 @@
 namespace TYPO3\CMS\Fluid\View;
 
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface;
-use TYPO3\CMS\Extbase\Mvc\Controller\ControllerContext;
-use TYPO3\CMS\Extbase\Mvc\Web\Request;
-use TYPO3\CMS\Extbase\Mvc\Web\Routing\UriBuilder;
-use TYPO3\CMS\Extbase\Object\ObjectManager;
-use TYPO3\CMS\Extbase\Service\EnvironmentService;
+use TYPO3\CMS\Extbase\Configuration\ConfigurationManager;
+use TYPO3\CMS\Extbase\Mvc\Request;
 use TYPO3\CMS\Fluid\Core\Rendering\RenderingContext;
+use TYPO3\CMS\Fluid\Core\Rendering\RenderingContextFactory;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
 use TYPO3Fluid\Fluid\View\Exception\InvalidTemplateResourceException;
 
@@ -33,47 +30,26 @@ use TYPO3Fluid\Fluid\View\Exception\InvalidTemplateResourceException;
 class StandaloneView extends AbstractTemplateView
 {
     /**
-     * @var ObjectManager|null
-     */
-    protected $objectManager;
-
-    /**
      * Constructor
      *
-     * @param ContentObjectRenderer $contentObject The current cObject. If NULL a new instance will be created
+     * @param ContentObjectRenderer|null $contentObject @deprecated The current cObject. If NULL a new instance will be created
      * @throws \InvalidArgumentException
      * @throws \UnexpectedValueException
      */
-    public function __construct(ContentObjectRenderer $contentObject = null)
+    public function __construct(?ContentObjectRenderer $contentObject = null)
     {
-        $this->objectManager = GeneralUtility::makeInstance(ObjectManager::class);
-
-        /** @var ConfigurationManagerInterface $configurationManager */
-        $configurationManager = $this->objectManager->get(ConfigurationManagerInterface::class);
-        if ($contentObject === null) {
-            /** @var ContentObjectRenderer $contentObject */
+        // @deprecated since v11, will be removed with v12. Drop $contentObject argument and ConfigurationManager handling.
+        $configurationManager = GeneralUtility::getContainer()->get(ConfigurationManager::class);
+        if ($contentObject !== null) {
+            trigger_error('Argument $contentObject of class ' . __CLASS__ . ' is deprecated since v11, will be removed with v12.', E_USER_DEPRECATED);
+        } else {
             $contentObject = GeneralUtility::makeInstance(ContentObjectRenderer::class);
         }
         $configurationManager->setContentObject($contentObject);
 
-        $baseUri = GeneralUtility::getIndpEnv('TYPO3_SITE_URL');
-        if ($this->objectManager->get(EnvironmentService::class)->isEnvironmentInBackendMode()) {
-            $baseUri .= TYPO3_mainDir;
-        }
-
-        /** @var \TYPO3\CMS\Extbase\Mvc\Web\Request $request */
-        $request = $this->objectManager->get(Request::class);
-        $request->setRequestUri(GeneralUtility::getIndpEnv('TYPO3_REQUEST_URL'));
-        $request->setBaseUri($baseUri);
-        /** @var UriBuilder $uriBuilder */
-        $uriBuilder = $this->objectManager->get(UriBuilder::class);
-        $uriBuilder->setRequest($request);
-        /** @var ControllerContext $controllerContext */
-        $controllerContext = $this->objectManager->get(ControllerContext::class);
-        $controllerContext->setRequest($request);
-        $controllerContext->setUriBuilder($uriBuilder);
-        $renderingContext = $this->objectManager->get(RenderingContext::class, $this);
-        $renderingContext->setControllerContext($controllerContext);
+        $request = GeneralUtility::makeInstance(Request::class);
+        $renderingContext = GeneralUtility::makeInstance(RenderingContextFactory::class)->create();
+        $renderingContext->setRequest($request);
         parent::__construct($renderingContext);
     }
 
@@ -86,7 +62,7 @@ class StandaloneView extends AbstractTemplateView
     public function setFormat($format)
     {
         if ($this->baseRenderingContext instanceof RenderingContext) {
-            $this->baseRenderingContext->getControllerContext()->getRequest()->setFormat($format);
+            $this->baseRenderingContext->getRequest()->setFormat($format);
             $this->baseRenderingContext->getTemplatePaths()->setFormat($format);
         } else {
             throw new \RuntimeException('The rendering context must be of type ' . RenderingContext::class, 1482251886);
@@ -102,7 +78,7 @@ class StandaloneView extends AbstractTemplateView
     public function getFormat()
     {
         if ($this->baseRenderingContext instanceof RenderingContext) {
-            return $this->baseRenderingContext->getControllerContext()->getRequest()->getFormat();
+            return $this->baseRenderingContext->getRequest()->getFormat();
         }
         throw new \RuntimeException('The rendering context must be of type ' . RenderingContext::class, 1482251887);
     }
@@ -117,7 +93,7 @@ class StandaloneView extends AbstractTemplateView
     public function getRequest()
     {
         if ($this->baseRenderingContext instanceof RenderingContext) {
-            return $this->baseRenderingContext->getControllerContext()->getRequest();
+            return $this->baseRenderingContext->getRequest();
         }
         throw new \RuntimeException('The rendering context must be of type ' . RenderingContext::class, 1482251888);
     }

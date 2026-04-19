@@ -15,15 +15,20 @@
 
 namespace TYPO3\CMS\Backend\Http;
 
+use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Routing\Exception\InvalidRequestTokenException;
+use TYPO3\CMS\Backend\Routing\Exception\MissingRequestTokenException;
 use TYPO3\CMS\Backend\Routing\Route;
-use TYPO3\CMS\Backend\Routing\Router;
+use TYPO3\CMS\Backend\Routing\RouteRedirect;
+use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Configuration\Features;
+use TYPO3\CMS\Core\FormProtection\AbstractFormProtection;
 use TYPO3\CMS\Core\FormProtection\FormProtectionFactory;
 use TYPO3\CMS\Core\Http\Dispatcher;
+use TYPO3\CMS\Core\Http\RedirectResponse;
 use TYPO3\CMS\Core\Http\Security\ReferrerEnforcer;
 use TYPO3\CMS\Core\Type\Bitmask\Permission;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -34,42 +39,62 @@ use TYPO3\CMS\Core\Utility\MathUtility;
  */
 class RouteDispatcher extends Dispatcher
 {
+    private UriBuilder $uriBuilder;
+
+    public function __construct(ContainerInterface $container, UriBuilder $uriBuilder)
+    {
+        parent::__construct($container);
+        $this->uriBuilder = $uriBuilder;
+    }
+
     /**
-     * Main method to resolve the route and checks the target of the route, and tries to call it.
+     * Main method checks the target of the route, and tries to call it.
      *
      * @param ServerRequestInterface $request the current server request
      * @return ResponseInterface the filled response by the callable / controller/action
-     * @throws InvalidRequestTokenException if the route was not found
+     * @throws InvalidRequestTokenException if the route requested a token, but this token did not match
+     * @throws MissingRequestTokenException if the route requested a token, but there was none
      * @throws \InvalidArgumentException if the defined target for the route is invalid
      */
     public function dispatch(ServerRequestInterface $request): ResponseInterface
     {
-        $router = GeneralUtility::makeInstance(Router::class);
-        $route = $router->matchRequest($request);
-        $request = $request->withAttribute('route', $route);
-        $request = $request->withAttribute('target', $route->getOption('target'));
+        /** @var Route $route */
+        $route = $request->getAttribute('route');
 
-        $enforceReferrerResponse = $this->enforceReferrer($request);
+        $enforceReferrerResponse = $this->enforceReferrer($request, $route);
         if ($enforceReferrerResponse instanceof ResponseInterface) {
             return $enforceReferrerResponse;
         }
-        if (!$this->isValidRequest($request)) {
-            throw new InvalidRequestTokenException('Invalid request for route "' . $route->getPath() . '"', 1425389455);
-        }
+        // Ensure that a token exists, and the token is requested, if the route requires a valid token
+        $this->assertRequestToken($request, $route);
 
-        if ($route->getOption('module')) {
+        if ($route->hasOption('module')) {
             $this->addAndValidateModuleConfiguration($request, $route);
+
+            // This module request (which is usually opened inside the list_frame)
+            // has been issued from a toplevel browser window (e.g. a link was opened in a new tab).
+            // Redirect to open the module as frame inside the TYPO3 backend layout.
+            // HEADS UP: This header will only be available in secure connections (https:// or .localhost TLD)
+            if ($request->getHeaderLine('Sec-Fetch-Dest') === 'document') {
+                return new RedirectResponse(
+                    $this->uriBuilder->buildUriWithRedirect(
+                        'main',
+                        [],
+                        RouteRedirect::createFromRoute($route, $request->getQueryParams())
+                    )
+                );
+            }
         }
         $targetIdentifier = $route->getOption('target');
         $target = $this->getCallableFromTarget($targetIdentifier);
         $arguments = [$request];
-        return call_user_func_array($target, $arguments);
+        return $target(...$arguments);
     }
 
     /**
      * Wrapper method for static form protection utility
      *
-     * @return \TYPO3\CMS\Core\FormProtection\AbstractFormProtection
+     * @return AbstractFormProtection
      */
     protected function getFormProtection()
     {
@@ -82,22 +107,19 @@ class RouteDispatcher extends Dispatcher
      * see: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Referer
      *
      * @param ServerRequestInterface $request
+     * @param Route $route
      * @return ResponseInterface|null
      */
-    protected function enforceReferrer(ServerRequestInterface $request): ?ResponseInterface
+    protected function enforceReferrer(ServerRequestInterface $request, Route $route): ?ResponseInterface
     {
-        /** @var Features $features */
         $features = GeneralUtility::makeInstance(Features::class);
         if (!$features->isFeatureEnabled('security.backend.enforceReferrer')) {
             return null;
         }
-        /** @var Route $route */
-        $route = $request->getAttribute('route');
         $referrerFlags = GeneralUtility::trimExplode(',', $route->getOption('referrer') ?? '', true);
         if (!in_array('required', $referrerFlags, true)) {
             return null;
         }
-        /** @var ReferrerEnforcer $referrerEnforcer */
         $referrerEnforcer = GeneralUtility::makeInstance(ReferrerEnforcer::class, $request);
         return $referrerEnforcer->handle([
             'flags' => $referrerFlags,
@@ -110,21 +132,28 @@ class RouteDispatcher extends Dispatcher
      * created by the same instance. Should be called for all routes in the backend except
      * for the ones that don't require a login.
      *
-     * @param \Psr\Http\Message\ServerRequestInterface $request
-     * @return bool
-     * @see \TYPO3\CMS\Backend\Routing\UriBuilder where the token is generated.
+     * @param ServerRequestInterface $request
+     * @param Route $route
+     * @see UriBuilder where the token is generated.
      */
-    protected function isValidRequest($request)
+    protected function assertRequestToken(ServerRequestInterface $request, Route $route): void
     {
-        $route = $request->getAttribute('route');
         if ($route->getOption('access') === 'public') {
-            return true;
+            return;
         }
-        $token = (string)($request->getParsedBody()['token'] ?? $request->getQueryParams()['token']);
-        if ($token) {
-            return $this->getFormProtection()->validateToken($token, 'route', $route->getOption('_identifier'));
+        $token = (string)($request->getParsedBody()['token'] ?? $request->getQueryParams()['token'] ?? '');
+        if (empty($token)) {
+            throw new MissingRequestTokenException(
+                sprintf('Invalid request for route "%s"', $route->getPath()),
+                1627905246
+            );
         }
-        return false;
+        if (!$this->getFormProtection()->validateToken($token, 'route', $route->getOption('_identifier'))) {
+            throw new InvalidRequestTokenException(
+                sprintf('Invalid request for route "%s"', $route->getPath()),
+                1425389455
+            );
+        }
     }
 
     /**
@@ -145,7 +174,8 @@ class RouteDispatcher extends Dispatcher
 
         // Check permissions and exit if the user has no permission for entry
         $backendUserAuthentication->modAccess($moduleConfiguration);
-        $id = $request->getQueryParams()['id'] ?? $request->getParsedBody()['id'];
+        // '' for "no value found at all" to guarantee that the following if condition fails.
+        $id = $request->getQueryParams()['id'] ?? $request->getParsedBody()['id'] ?? '';
         if (MathUtility::canBeInterpretedAsInteger($id) && $id > 0) {
             $permClause = $backendUserAuthentication->getPagePermsClause(Permission::PAGE_SHOW);
             // Check page access
@@ -153,7 +183,7 @@ class RouteDispatcher extends Dispatcher
                 // Check if page has been deleted
                 $deleteField = $GLOBALS['TCA']['pages']['ctrl']['delete'];
                 $pageInfo = BackendUtility::getRecord('pages', $id, $deleteField, $permClause ? ' AND ' . $permClause : '', false);
-                if (!$pageInfo[$deleteField]) {
+                if (!($pageInfo[$deleteField] ?? false)) {
                     throw new \RuntimeException('You don\'t have access to this page', 1289917924);
                 }
             }

@@ -139,7 +139,8 @@ class Parser implements ParserInterface
     protected function process(string $from_text, string $to_text): void
     {
         // Lets get parsing
-        $delimiters     = $this->granularity[$this->stackpointer++] ?? '';
+        /** @var array<int, string> $delimiters */
+        $delimiters = $this->granularity[$this->stackpointer++] ?? [];
         $has_next_stage = $this->stackpointer < count($this->granularity);
 
         // Actually perform diff
@@ -173,13 +174,14 @@ class Parser implements ParserInterface
     /**
      * Core parsing function.
      *
+     * @param array<int, string> $delimiters
      * @return array<int, OperationInterface>
      */
-    protected function diff(string $from_text, string $to_text, string $delimiters): array
+    protected function diff(string $from_text, string $to_text, array $delimiters): array
     {
         // Empty delimiter means character-level diffing.
         // In such case, use code path optimized for character-level diffing.
-        if (empty($delimiters)) {
+        if (empty(implode('', $delimiters))) {
             return $this->charDiff($from_text, $to_text);
         }
 
@@ -262,7 +264,7 @@ class Parser implements ParserInterface
                     $fragment_index_offset = $from_base_fragment_length;
 
                     // iterate until no more match
-                    for (;;) {
+                    do {
                         $fragment_from_index = $from_base_fragment_index + $fragment_index_offset;
 
                         if ($fragment_from_index >= $from_segment_end) {
@@ -281,7 +283,7 @@ class Parser implements ParserInterface
 
                         $fragment_length = mb_strlen($from_fragments[$fragment_from_index]);
                         $fragment_index_offset += $fragment_length;
-                    }
+                    } while (true);
 
                     if ($fragment_index_offset > $best_copy_length) {
                         $best_copy_length = $fragment_index_offset;
@@ -408,29 +410,41 @@ class Parser implements ParserInterface
     }
 
     /**
-    * Efficiently fragment the text into an array according to specified delimiters.
-    *
-    * The array indices are the offset of the fragments into
-    * the input string. A sentinel empty fragment is always added at the end.
-    * Careful: No check is performed as to the validity of the delimiters.
+     * Efficiently fragment the text into an array according to specified delimiters.
      *
+     * The array indices are the offset of the fragments into
+     * the input string. A sentinel empty fragment is always added at the end.
+     * Careful: No check is performed as to the validity of the delimiters.
+     *
+     * @param array<int, string> $delimiters
      * @return array<int, string>
-    */
-    protected function extractFragments(string $text, string $delimiters)
+     */
+    protected function extractFragments(string $text, array $delimiters)
     {
+        $charCount = mb_strlen($text);
         $fragments = [];
-        $start     = 0;
-        $end       = 0;
-        for (;;) {
-            $end += strcspn($text, $delimiters, $end);
-            $end += strspn($text, $delimiters, $end);
-            if ($end === $start) {
-                break;
+        $currentFragmentString = '';
+        $fragmentStartPosition = 0;
+        $foundDelimiterInFragment = false;
+        $chars = mb_str_split($text, 1, 'UTF-8');
+        foreach ($chars as $currentPosition => $character) {
+            $isDelimiterCharacter = in_array($character, $delimiters, true);
+            if ($isDelimiterCharacter) {
+                $currentFragmentString .= $character;
+                $foundDelimiterInFragment = true;
+            } elseif ($foundDelimiterInFragment) {
+                $foundDelimiterInFragment = false;
+                $fragments[$fragmentStartPosition] = $currentFragmentString;
+                $fragmentStartPosition = $currentPosition;
+                $currentFragmentString = $character;
+            } else {
+                $currentFragmentString .= $character;
             }
-            $fragments[$start] = mb_substr($text, $start, $end - $start);
-            $start             = $end;
         }
-        $fragments[$start] = '';
+        if (mb_strlen($currentFragmentString) > 0) {
+            $fragments[$fragmentStartPosition] = $currentFragmentString;
+        }
+        $fragments[$charCount] = '';
         return $fragments;
     }
 }

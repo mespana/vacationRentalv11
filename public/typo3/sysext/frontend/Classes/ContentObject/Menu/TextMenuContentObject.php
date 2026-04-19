@@ -58,23 +58,26 @@ class TextMenuContentObject extends AbstractMenuContentObject
             return '';
         }
 
+        $frontendController = $this->getTypoScriptFrontendController();
         $this->WMresult = '';
         $this->WMmenuItems = count($this->result);
         $typoScriptService = GeneralUtility::makeInstance(TypoScriptService::class);
         $this->WMsubmenuObjSuffixes = $typoScriptService->explodeConfigurationForOptionSplit(['sOSuffix' => $this->mconf['submenuObjSuffixes'] ?? null], $this->WMmenuItems);
         foreach ($this->result as $key => $val) {
-            $GLOBALS['TSFE']->register['count_HMENU_MENUOBJ']++;
-            $GLOBALS['TSFE']->register['count_MENUOBJ']++;
+            $frontendController->register['count_HMENU_MENUOBJ']++;
+            $frontendController->register['count_MENUOBJ']++;
             // Initialize the cObj with the page record of the menu item
-            $this->WMcObj->start($this->menuArr[$key], 'pages');
+            $this->WMcObj->start($this->menuArr[$key], 'pages', $this->request);
             $this->I = [];
             $this->I['key'] = $key;
             $this->I['val'] = $val;
-            $this->I['title'] = isset($this->I['val']['stdWrap.']) ? $this->WMcObj->stdWrap($this->getPageTitle($this->menuArr[$key]['title'], $this->menuArr[$key]['nav_title']), $this->I['val']['stdWrap.']) : $this->getPageTitle($this->menuArr[$key]['title'], $this->menuArr[$key]['nav_title']);
-            $this->I['uid'] = $this->menuArr[$key]['uid'];
-            $this->I['mount_pid'] = $this->menuArr[$key]['mount_pid'];
-            $this->I['pid'] = $this->menuArr[$key]['pid'];
-            $this->I['spacer'] = $this->menuArr[$key]['isSpacer'];
+            $this->I['title'] = $this->getPageTitle(($this->menuArr[$key]['title'] ?? ''), ($this->menuArr[$key]['nav_title'] ?? ''));
+            $this->I['title.'] = $this->I['val']['stdWrap.'] ?? [];
+            $this->I['title'] = $this->WMcObj->stdWrapValue('title', $this->I ?? []);
+            $this->I['uid'] = $this->menuArr[$key]['uid'] ?? 0;
+            $this->I['mount_pid'] = $this->menuArr[$key]['mount_pid'] ?? 0;
+            $this->I['pid'] = $this->menuArr[$key]['pid'] ?? 0;
+            $this->I['spacer'] = $this->menuArr[$key]['isSpacer'] ?? false;
             // Set access key
             if ($this->mconf['accessKey'] ?? false) {
                 $this->I['accessKey'] = $this->accessKey((string)($this->I['title'] ?? ''));
@@ -83,23 +86,20 @@ class TextMenuContentObject extends AbstractMenuContentObject
             }
             // Make link tag
             $this->I['val']['ATagParams'] = $this->WMcObj->getATagParams($this->I['val']);
-            if (isset($this->I['val']['additionalParams.'])) {
-                $this->I['val']['additionalParams'] = $this->WMcObj->stdWrap($this->I['val']['additionalParams'], $this->I['val']['additionalParams.']);
-            }
-            $this->I['linkHREF'] = $this->link($key, $this->I['val']['altTarget'], $this->mconf['forceTypeValue']);
+            $this->I['val']['additionalParams'] = $this->WMcObj->stdWrapValue('additionalParams', $this->I['val']);
+            $this->I['linkHREF'] = $this->link((int)$key, (string)($this->I['val']['altTarget'] ?? ''), ($this->mconf['forceTypeValue'] ?? ''));
             if (empty($this->I['linkHREF'])) {
                 $this->I['val']['doNotLinkIt'] = 1;
             }
             // Title attribute of links:
-            $titleAttrValue = isset($this->I['val']['ATagTitle.']) ? $this->WMcObj->stdWrap($this->I['val']['ATagTitle'], $this->I['val']['ATagTitle.']) . $this->I['accessKey']['alt'] : $this->I['val']['ATagTitle'] . $this->I['accessKey']['alt'];
+            $titleAttrValue = $this->WMcObj->stdWrapValue('ATagTitle', $this->I['val']);
+            $titleAttrValue .= $this->I['accessKey']['alt'] ?? '';
             if ($titleAttrValue !== '') {
                 $this->I['linkHREF']['title'] = $titleAttrValue;
             }
 
             // stdWrap for doNotLinkIt
-            if (isset($this->I['val']['doNotLinkIt.'])) {
-                $this->I['val']['doNotLinkIt'] = $this->WMcObj->stdWrap($this->I['val']['doNotLinkIt'], $this->I['val']['doNotLinkIt.']);
-            }
+            $this->I['val']['doNotLinkIt'] = $this->WMcObj->stdWrapValue('doNotLinkIt', $this->I['val']);
             // Compile link tag
             if (!$this->I['val']['doNotLinkIt']) {
                 $this->I['val']['doNotLinkIt'] = 0;
@@ -112,26 +112,26 @@ class TextMenuContentObject extends AbstractMenuContentObject
             }
             // ATagBeforeWrap processing:
             if ($this->I['val']['ATagBeforeWrap'] ?? false) {
-                $wrapPartsBefore = explode('|', $this->I['val']['linkWrap']);
+                $wrapPartsBefore = explode('|', $this->I['val']['linkWrap'] ?? '');
                 $wrapPartsAfter = ['', ''];
             } else {
                 $wrapPartsBefore = ['', ''];
-                $wrapPartsAfter = explode('|', $this->I['val']['linkWrap'] ?? null);
+                $wrapPartsAfter = explode('|', $this->I['val']['linkWrap'] ?? '');
             }
             if (($this->I['val']['stdWrap2'] ?? false) || isset($this->I['val']['stdWrap2.'])) {
-                $stdWrap2 = isset($this->I['val']['stdWrap2.']) ? $this->WMcObj->stdWrap('|', $this->I['val']['stdWrap2.']) : '|';
-                $wrapPartsStdWrap = explode($this->I['val']['stdWrap2'] ?: '|', $stdWrap2);
+                $stdWrap2 = (string)(isset($this->I['val']['stdWrap2.']) ? $this->WMcObj->stdWrap('|', $this->I['val']['stdWrap2.']) : '|');
+                $stdWrap2Value = (string)($this->I['val']['stdWrap2'] ?? '|');
+                $stdWrap2Value = $stdWrap2Value !== '' ? $stdWrap2Value : '|';
+                $wrapPartsStdWrap = explode($stdWrap2Value, $stdWrap2);
             } else {
                 $wrapPartsStdWrap = ['', ''];
             }
             // Make before, middle and after parts
             $this->I['parts'] = [];
             $this->I['parts']['before'] = $this->getBeforeAfter('before');
-            $this->I['parts']['stdWrap2_begin'] = $wrapPartsStdWrap[0];
+            $this->I['parts']['stdWrap2_begin'] = $wrapPartsStdWrap[0] ?? '';
             // stdWrap for doNotShowLink
-            if (isset($this->I['val']['doNotShowLink.'])) {
-                $this->I['val']['doNotShowLink'] = $this->WMcObj->stdWrap($this->I['val']['doNotShowLink'], $this->I['val']['doNotShowLink.']);
-            }
+            $this->I['val']['doNotShowLink'] = $this->WMcObj->stdWrapValue('doNotShowLink', $this->I['val']);
             if (!$this->I['val']['doNotShowLink']) {
                 $this->I['parts']['notATagBeforeWrap_begin'] = $wrapPartsAfter[0] ?? '';
                 $this->I['parts']['ATag_begin'] = $this->I['A1'];
@@ -141,19 +141,19 @@ class TextMenuContentObject extends AbstractMenuContentObject
                 $this->I['parts']['ATag_end'] = $this->I['A2'];
                 $this->I['parts']['notATagBeforeWrap_end'] = $wrapPartsAfter[1] ?? '';
             }
-            $this->I['parts']['stdWrap2_end'] = $wrapPartsStdWrap[1];
+            $this->I['parts']['stdWrap2_end'] = $wrapPartsStdWrap[1] ?? '';
             $this->I['parts']['after'] = $this->getBeforeAfter('after');
             // Passing I to a user function
-            if ($this->mconf['IProcFunc']) {
+            if ($this->mconf['IProcFunc'] ?? false) {
                 $this->I = $this->userProcess('IProcFunc', $this->I);
             }
             // Merge parts + beforeAllWrap
             $this->I['theItem'] = implode('', $this->I['parts']);
             // allWrap:
-            $allWrap = isset($this->I['val']['allWrap.']) ? $this->WMcObj->stdWrap($this->I['val']['allWrap'], $this->I['val']['allWrap.']) : $this->I['val']['allWrap'];
+            $allWrap = $this->WMcObj->stdWrapValue('allWrap', $this->I['val']);
             $this->I['theItem'] = $this->WMcObj->wrap($this->I['theItem'], $allWrap);
             if ($this->I['val']['subst_elementUid'] ?? false) {
-                $this->I['theItem'] = str_replace('{elementUid}', $this->I['uid'], $this->I['theItem']);
+                $this->I['theItem'] = str_replace('{elementUid}', (string)$this->I['uid'], $this->I['theItem']);
             }
             // allStdWrap:
             if (is_array($this->I['val']['allStdWrap.'] ?? null)) {
@@ -178,7 +178,7 @@ class TextMenuContentObject extends AbstractMenuContentObject
      */
     protected function getBeforeAfter($pref)
     {
-        $processedPref = isset($this->I['val'][$pref . '.']) ? $this->WMcObj->stdWrap($this->I['val'][$pref], $this->I['val'][$pref . '.']) : $this->I['val'][$pref];
+        $processedPref = $this->WMcObj->stdWrapValue($pref, $this->I['val']);
         if (isset($this->I['val'][$pref . 'Wrap'])) {
             return $this->WMcObj->wrap($processedPref, $this->I['val'][$pref . 'Wrap']);
         }
@@ -194,11 +194,14 @@ class TextMenuContentObject extends AbstractMenuContentObject
      */
     protected function extProc_afterLinking($key)
     {
-        // Add part to the accumulated result + fetch submenus
-        if (!$this->I['spacer']) {
+        $explicitSpacerRenderingEnabled = ($this->mconf['SPC'] ?? false);
+        $isSpacerPage = $this->I['spacer'] ?? false;
+        // If rendering of SPACERs is enabled, also allow rendering submenus with Spacers
+        if (!$isSpacerPage || $explicitSpacerRenderingEnabled) {
+            // Add part to the accumulated result + fetch submenus
             $this->I['theItem'] .= $this->subMenu($this->I['uid'], $this->WMsubmenuObjSuffixes[$key]['sOSuffix'] ?? '');
         }
-        $part = isset($this->I['val']['wrapItemAndSub.']) ? $this->WMcObj->stdWrap($this->I['val']['wrapItemAndSub'], $this->I['val']['wrapItemAndSub.']) : $this->I['val']['wrapItemAndSub'];
+        $part = $this->WMcObj->stdWrapValue('wrapItemAndSub', $this->I['val']);
         $this->WMresult .= $part ? $this->WMcObj->wrap($this->I['theItem'], $part) : $this->I['theItem'];
     }
 
@@ -211,7 +214,7 @@ class TextMenuContentObject extends AbstractMenuContentObject
     protected function extProc_finish()
     {
         if (is_array($this->mconf['stdWrap.'] ?? null)) {
-            $this->WMresult = $this->WMcObj->stdWrap($this->WMresult, $this->mconf['stdWrap.']);
+            $this->WMresult = (string)$this->WMcObj->stdWrap($this->WMresult, $this->mconf['stdWrap.']);
         }
         return $this->WMcObj->wrap($this->WMresult, $this->mconf['wrap'] ?? '');
     }

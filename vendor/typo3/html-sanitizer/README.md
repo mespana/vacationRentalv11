@@ -1,3 +1,5 @@
+![tests](https://github.com/TYPO3/html-sanitizer/actions/workflows/tests.yml/badge.svg)
+
 # TYPO3 HTML Sanitizer
 
 > :information_source: Common safe HTML tags & attributes as given in
@@ -34,6 +36,7 @@ composer req typo3/html-sanitizer
 ```php
 <?php
 use TYPO3\HtmlSanitizer\Behavior;
+use TYPO3\HtmlSanitizer\Behavior\NodeInterface;
 use TYPO3\HtmlSanitizer\Sanitizer;
 use TYPO3\HtmlSanitizer\Visitor\CommonVisitor;
 
@@ -50,20 +53,41 @@ $hrefAttr = (new Behavior\Attr('href'))
 // attention: only `Behavior` implementation uses immutability
 // (invoking `withFlags()` or `withTags()` returns new instance)
 $behavior = (new Behavior())
-    ->withFlags(Behavior::ENCODE_INVALID_TAG)
+    ->withFlags(Behavior::ENCODE_INVALID_TAG | Behavior::ENCODE_INVALID_COMMENT)
+    ->withoutNodes(new Behavior\Comment())
+    ->withNodes(new Behavior\CdataSection())
     ->withTags(
         (new Behavior\Tag('div', Behavior\Tag::ALLOW_CHILDREN))
             ->addAttrs(...$commonAttrs),
         (new Behavior\Tag('a', Behavior\Tag::ALLOW_CHILDREN))
-            ->addAttrs($hrefAttr, ...$commonAttrs),
+            ->addAttrs(...$commonAttrs)
+            ->addAttrs($hrefAttr->withFlags(Behavior\Attr::MANDATORY)),
         (new Behavior\Tag('br'))
+    )
+    ->withNodes(
+        (new Behavior\NodeHandler(
+            new Behavior\Tag('typo3'),
+            new Behavior\Handler\ClosureHandler(
+                static function (NodeInterface $node, ?DOMNode $domNode): ?DOMNode {
+                    return $domNode === null
+                        ? null
+                        : new DOMText(sprintf('%s says: "%s"',
+                            strtoupper($domNode->nodeName),
+                            $domNode->textContent
+                        ));
+                }
+            )
+        ))
     );
 
 $visitors = [new CommonVisitor($behavior)];
-$sanitizer = new Sanitizer(...$visitors);
+$sanitizer = new Sanitizer($behavior, ...$visitors);
 
 $html = <<< EOH
 <div id="main">
+    <typo3>Inspiring People To Share</typo3>
+    <!-- will be encoded, due to Behavior::ENCODE_INVALID_COMMENT -->
+    <a class="no-href">invalidated, due to missing mandatory `href` attr</a>
     <a href="https://typo3.org/" data-type="url" wrong-attr="is-removed">TYPO3</a><br>
     (the <span>SPAN, SPAN, SPAN</span> tag shall be encoded to HTML entities)
 </div>
@@ -76,15 +100,30 @@ will result in the following sanitized output
 
 ```html
 <div id="main">
+    TYPO3 says: "Inspiring People To Share"
+    &lt;!-- will be encoded, due to Behavior::ENCODE_INVALID_COMMENT --&gt;
+    &lt;a class="no-href"&gt;invalidated, due to missing mandatory `href` attr&lt;/a&gt;
     <a href="https://typo3.org/" data-type="url">TYPO3</a><br>
     (the &lt;span&gt;SPAN, SPAN, SPAN&lt;/span&gt; tag shall be encoded to HTML entities)
 </div>
 ```
 
+### :information_source: Changes
+
+* since `v2.1.0` newly introduced nodes `Behavior\Comment` and  `Behavior\CdataSection` are enabled per
+  default for backward compatibility reasons, use e.g. `$behavior->withoutNodes(new Behavior\Comment())`
+  to remove them (later versions of this package won't have this fallback anymore)
+* since `v2.1.0` it is suggested to provide a `\TYPO3\HtmlSanitizer\Behavior` when creating a
+  new instance of `\TYPO3\HtmlSanitizer\Sanitizer`, e.g. `new Sanitizer($behavior, ...$visitors)`
+
+Find more details on all changes in [UPGRADING.md](UPGRADING.md).
+
 ### `Behavior` flags
 
 * `Behavior::ENCODE_INVALID_TAG` keeps invalid tags, but "disarms" them (see `<span>` in example)
 * `Behavior::ENCODE_INVALID_ATTR` keeps invalid attributes, but "disarms" the whole(!) tag
+* `Behavior::ENCODE_INVALID_COMMENT` "disarms" unexpected HTML comments by completely encoding them
+* `Behavior::ENCODE_INVALID_CDATA_SECTION` "disarms" unexpected HTML CDATA sections by completely encoding them
 * `Behavior::REMOVE_UNEXPECTED_CHILDREN` removes children for `Tag` entities that were created
   without explicitly using `Tag::ALLOW_CHILDREN`, but actually contained child nodes
 * `Behavior::ALLOW_CUSTOM_ELEMENTS` allow using custom elements (having a hyphen `-`) - however,
@@ -97,7 +136,13 @@ In general the TYPO3 core is released under the GNU General Public License versi
 incompatibilities this package is licenced under the MIT License. In case  you
 duplicate or modify source code, credits are not required but really appreciated.
 
+## Local Testing
+
+Composer project [oliverhader/html-sanitizer-demo](https://github.com/ohader/html-sanitizer-demo)
+offers a local development server to ease manual testing for potentially vulnerable XSS payloads.
+
 ## Security Contact
 
-In case of finding additional security issues in the TYPO3 project or in this package  in particular,
-please get in touch with the [TYPO3 Security Team](mailto:security@typo3.org).
+In case of finding additional security issues in the TYPO3 project or in this package in particular,
+please get in touch with the [TYPO3 Security Team](mailto:security@typo3.org), or directly
+[report a vulnerability via GitHub](https://github.com/TYPO3/html-sanitizer/security/advisories/new).

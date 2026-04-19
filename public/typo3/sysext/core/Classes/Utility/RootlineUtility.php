@@ -15,14 +15,13 @@
 
 namespace TYPO3\CMS\Core\Utility;
 
-use Doctrine\DBAL\DBALException;
-use Doctrine\DBAL\FetchMode;
 use TYPO3\CMS\Core\Cache\CacheManager;
+use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
 use TYPO3\CMS\Core\Context\Context;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
-use TYPO3\CMS\Core\Database\Query\Restriction\HiddenRestriction;
 use TYPO3\CMS\Core\Database\RelationHandler;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
 use TYPO3\CMS\Core\Exception\Page\BrokenRootLineException;
@@ -63,7 +62,7 @@ class RootlineUtility
     protected $workspaceUid = 0;
 
     /**
-     * @var \TYPO3\CMS\Core\Cache\Frontend\FrontendInterface
+     * @var FrontendInterface
      */
     protected static $cache;
 
@@ -99,7 +98,7 @@ class RootlineUtility
         'mount_pid',
         'mount_pid_ol',
         'fe_login_mode',
-        'backend_layout_next_level'
+        'backend_layout_next_level',
     ];
 
     /**
@@ -134,7 +133,7 @@ class RootlineUtility
      */
     public function __construct($uid, $mountPointParameter = '', $context = null)
     {
-        $this->mountPointParameter = trim($mountPointParameter);
+        $this->mountPointParameter = $this->sanitizeMountPointParameter((string)$mountPointParameter);
         if (!($context instanceof Context)) {
             $context = GeneralUtility::makeInstance(Context::class);
         }
@@ -142,7 +141,7 @@ class RootlineUtility
         $this->pageRepository = GeneralUtility::makeInstance(PageRepository::class, $context);
 
         $this->languageUid = $this->context->getPropertyFromAspect('language', 'id', 0);
-        $this->workspaceUid = $this->context->getPropertyFromAspect('workspace', 'id', 0);
+        $this->workspaceUid = (int)$this->context->getPropertyFromAspect('workspace', 'id', 0);
         if ($this->mountPointParameter !== '') {
             if (!$GLOBALS['TYPO3_CONF_VARS']['FE']['enable_mount_pids']) {
                 throw new MountPointsDisabledException('Mount-Point Pages are disabled for this installation. Cannot resolve a Rootline for a page with Mount-Points', 1343462896);
@@ -150,11 +149,7 @@ class RootlineUtility
             $this->parseMountPointParameter();
         }
 
-        $this->pageUid = $this->resolvePageId(
-            (int)$uid,
-            (int)$this->workspaceUid
-        );
-
+        $this->pageUid = $this->resolvePageId((int)$uid);
         if (self::$cache === null) {
             self::$cache = GeneralUtility::makeInstance(CacheManager::class)->getCache('rootline');
         }
@@ -184,7 +179,7 @@ class RootlineUtility
     public function getCacheIdentifier($otherUid = null)
     {
         $mountPointParameter = (string)$this->mountPointParameter;
-        if ($mountPointParameter !== '' && strpos($mountPointParameter, ',') !== false) {
+        if ($mountPointParameter !== '' && str_contains($mountPointParameter, ',')) {
             $mountPointParameter = str_replace(',', '__', $mountPointParameter);
         }
 
@@ -192,7 +187,8 @@ class RootlineUtility
             $otherUid !== null ? (int)$otherUid : $this->pageUid,
             $mountPointParameter,
             $this->languageUid,
-            $this->workspaceUid
+            $this->workspaceUid,
+            $this->context->getAspect('visibility')->includeHiddenContent() ? '1' : '0',
         ]);
     }
 
@@ -250,15 +246,15 @@ class RootlineUtility
             $row = $queryBuilder->select(...self::$rootlineFields)
                 ->from('pages')
                 ->where(
-                    $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT))
+                    $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)),
+                    $queryBuilder->expr()->in('t3ver_wsid', $queryBuilder->createNamedParameter([0, $this->workspaceUid], Connection::PARAM_INT_ARRAY))
                 )
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
             if (empty($row)) {
                 throw new PageNotFoundException('Could not fetch page data for uid ' . $uid . '.', 1343589451);
             }
             $this->pageRepository->versionOL('pages', $row, false, true);
-            $this->pageRepository->fixVersioningPid('pages', $row);
             if (is_array($row)) {
                 if ($this->languageUid > 0) {
                     $row = $this->pageRepository->getPageOverlay($row, $this->languageUid);
@@ -267,7 +263,7 @@ class RootlineUtility
                 self::$pageRecordCache[$currentCacheIdentifier] = $row;
             }
         }
-        if (!is_array(self::$pageRecordCache[$currentCacheIdentifier])) {
+        if (!is_array(self::$pageRecordCache[$currentCacheIdentifier] ?? false)) {
             throw new PageNotFoundException('Broken rootline. Could not resolve page with uid ' . $uid . '.', 1343464101);
         }
         return self::$pageRecordCache[$currentCacheIdentifier];
@@ -287,79 +283,29 @@ class RootlineUtility
             return $pageRecord;
         }
 
-        $connectionPool = GeneralUtility::makeInstance(ConnectionPool::class);
-
-        // @todo Remove this special interpretation of relations by consequently using RelationHandler
         foreach ($GLOBALS['TCA']['pages']['columns'] as $column => $configuration) {
             // Ensure that only fields defined in $rootlineFields (and "addRootLineFields") are actually evaluated
             if (array_key_exists($column, $pageRecord) && $this->columnHasRelationToResolve($configuration)) {
-                $configuration = $configuration['config'];
-                if ($configuration['MM']) {
-                    /** @var \TYPO3\CMS\Core\Database\RelationHandler $loadDBGroup */
-                    $loadDBGroup = GeneralUtility::makeInstance(RelationHandler::class);
-                    $loadDBGroup->start(
+                $fieldConfig = $configuration['config'];
+                $relatedUids = [];
+                if (($fieldConfig['MM'] ?? false) || (!empty($fieldConfig['foreign_table'] ?? $fieldConfig['allowed'] ?? ''))) {
+                    $relationHandler = GeneralUtility::makeInstance(RelationHandler::class);
+                    // do not include hidden relational fields
+                    $relationalTable = $fieldConfig['foreign_table'] ?? $fieldConfig['allowed'];
+                    $hiddenFieldName = $GLOBALS['TCA'][$relationalTable]['ctrl']['enablecolumns']['disabled'] ?? null;
+                    if (!$this->context->getAspect('visibility')->includeHiddenContent() && $hiddenFieldName) {
+                        $fieldConfig['foreign_match_fields'][$hiddenFieldName] = 0;
+                    }
+                    $relationHandler->setWorkspaceId($this->workspaceUid);
+                    $relationHandler->start(
                         $pageRecord[$column],
-                        // @todo That depends on the type (group, select, inline)
-                        $configuration['allowed'] ?? $configuration['foreign_table'],
-                        $configuration['MM'],
+                        $fieldConfig['foreign_table'] ?? $fieldConfig['allowed'],
+                        $fieldConfig['MM'] ?? '',
                         $uid,
                         'pages',
-                        $configuration
+                        $fieldConfig
                     );
-                    $relatedUids = $loadDBGroup->tableArray[$configuration['foreign_table']] ?? [];
-                } else {
-                    // @todo The assumption is wrong, since group can be used without "MM", but having "allowed"
-                    $table = $configuration['foreign_table'];
-
-                    $queryBuilder = $connectionPool->getQueryBuilderForTable($table);
-                    $queryBuilder->getRestrictions()->removeAll()
-                        ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-                        ->add(GeneralUtility::makeInstance(HiddenRestriction::class));
-                    $queryBuilder->select('uid')
-                        ->from($table)
-                        ->where(
-                            $queryBuilder->expr()->eq(
-                                $configuration['foreign_field'],
-                                $queryBuilder->createNamedParameter(
-                                    $uid,
-                                    \PDO::PARAM_INT
-                                )
-                            )
-                        );
-
-                    if (isset($configuration['foreign_match_fields']) && is_array($configuration['foreign_match_fields'])) {
-                        foreach ($configuration['foreign_match_fields'] as $field => $value) {
-                            $queryBuilder->andWhere(
-                                $queryBuilder->expr()->eq(
-                                    $field,
-                                    $queryBuilder->createNamedParameter($value, \PDO::PARAM_STR)
-                                )
-                            );
-                        }
-                    }
-                    if (isset($configuration['foreign_table_field'])) {
-                        $queryBuilder->andWhere(
-                            $queryBuilder->expr()->eq(
-                                trim($configuration['foreign_table_field']),
-                                $queryBuilder->createNamedParameter(
-                                    'pages',
-                                    \PDO::PARAM_STR
-                                )
-                            )
-                        );
-                    }
-                    if (isset($configuration['foreign_sortby'])) {
-                        $queryBuilder->orderBy($configuration['foreign_sortby']);
-                    }
-                    try {
-                        $statement = $queryBuilder->execute();
-                    } catch (DBALException $e) {
-                        throw new PagePropertyRelationNotFoundException('Could to resolve related records for page ' . $uid . ' and foreign_table ' . htmlspecialchars($table), 1343589452);
-                    }
-                    $relatedUids = [];
-                    while ($row = $statement->fetch()) {
-                        $relatedUids[] = $row['uid'];
-                    }
+                    $relatedUids = $relationHandler->getValueArray();
                 }
                 $pageRecord[$column] = implode(',', $relatedUids);
             }
@@ -376,11 +322,14 @@ class RootlineUtility
      */
     protected function columnHasRelationToResolve(array $configuration)
     {
-        $configuration = $configuration['config'] ?? null;
+        $configuration = $configuration['config'] ?? [];
         if (!empty($configuration['MM']) && !empty($configuration['type']) && in_array($configuration['type'], ['select', 'inline', 'group'])) {
             return true;
         }
         if (!empty($configuration['foreign_field']) && !empty($configuration['type']) && in_array($configuration['type'], ['select', 'inline'])) {
+            return true;
+        }
+        if (($configuration['type'] ?? '') === 'category' && ($configuration['relationship'] ?? '') === 'manyToMany') {
             return true;
         }
         return false;
@@ -408,7 +357,8 @@ class RootlineUtility
         if ($parentUid > 0) {
             // Get rootline of (and including) parent page
             $mountPointParameter = !empty($this->parsedMountPointParameters) ? $this->mountPointParameter : '';
-            $rootline = GeneralUtility::makeInstance(self::class, $parentUid, $mountPointParameter, $this->context)->get();
+            $rootlineUtility = GeneralUtility::makeInstance(self::class, $parentUid, $mountPointParameter, $this->context);
+            $rootline = $rootlineUtility->get();
             // retrieve cache tags of parent rootline
             foreach ($rootline as $entry) {
                 $cacheTags[] = 'pageId_' . $entry['uid'];
@@ -458,7 +408,7 @@ class RootlineUtility
             $mountedPageData['_MOUNT_PAGE'] = [
                 'uid' => $mountUid,
                 'pid' => $mountPointPageData['pid'] ?? null,
-                'title' => $mountPointPageData['title'] ?? null
+                'title' => $mountPointPageData['title'] ?? null,
             ];
         } else {
             // The mount-page is not replaced, the mount-page itself has to be used
@@ -467,6 +417,27 @@ class RootlineUtility
         $mountedPageData['_MOUNTED_FROM'] = $this->pageUid;
         $mountedPageData['_MP_PARAM'] = $this->pageUid . '-' . $mountUid;
         return $mountedPageData;
+    }
+
+    /**
+     * Sanitize the MountPoint Parameter
+     * Splits the MP-Param via "," and removes mountpoints
+     * that don't have the format \d+-\d+
+     */
+    protected function sanitizeMountPointParameter(string $mountPointParameter): string
+    {
+        $mountPointParameter = trim($mountPointParameter);
+        if ($mountPointParameter === '') {
+            return '';
+        }
+        $mountPoints = GeneralUtility::trimExplode(',', $mountPointParameter);
+        foreach ($mountPoints as $key => $mP) {
+            // If MP has incorrect format, discard it
+            if (!preg_match('/^\d+-\d+$/', $mP)) {
+                unset($mountPoints[$key]);
+            }
+        }
+        return implode(',', $mountPoints);
     }
 
     /**
@@ -484,43 +455,32 @@ class RootlineUtility
     }
 
     /**
+     * Fetches the UID of the page, but if the page was moved in a workspace, actually returns the UID
+     * of the moved version in the workspace.
+     *
      * @param int $pageId
-     * @param int $workspaceId
      * @return int
      */
-    protected function resolvePageId(int $pageId, int $workspaceId): int
+    protected function resolvePageId(int $pageId): int
     {
-        if ($pageId === 0 || $workspaceId === 0) {
+        if ($pageId === 0 || $this->workspaceUid === 0) {
             return $pageId;
         }
 
-        $page = $this->resolvePageRecord(
-            $pageId,
-            ['uid', 't3ver_oid', 't3ver_state']
-        );
-        if (!VersionState::cast($page['t3ver_state'])
-            ->equals(VersionState::MOVE_POINTER)) {
+        $page = $this->resolvePageRecord($pageId);
+        if (!isset($page['t3ver_state']) || !VersionState::cast($page['t3ver_state'])->equals(VersionState::MOVE_POINTER)) {
             return $pageId;
         }
 
-        $movePlaceholder = $this->resolveMovePlaceHolder(
-            (int)$page['t3ver_oid'],
-            ['uid'],
-            $workspaceId
-        );
-        if (empty($movePlaceholder['uid'])) {
-            return $pageId;
-        }
-
-        return (int)$movePlaceholder['uid'];
+        $movePointerId = $this->resolveMovePointerId((int)$page['t3ver_oid']);
+        return $movePointerId ?: $pageId;
     }
 
     /**
      * @param int $pageId
-     * @param array $fieldNames
      * @return array|null
      */
-    protected function resolvePageRecord(int $pageId, array $fieldNames): ?array
+    protected function resolvePageRecord(int $pageId): ?array
     {
         $queryBuilder = $this->createQueryBuilder('pages');
         $queryBuilder->getRestrictions()->removeAll()
@@ -528,27 +488,27 @@ class RootlineUtility
 
         $statement = $queryBuilder
             ->from('pages')
-            ->select(...$fieldNames)
+            ->select('uid', 't3ver_oid', 't3ver_state')
             ->where(
                 $queryBuilder->expr()->eq(
                     'uid',
-                    $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                 )
             )
             ->setMaxResults(1)
-            ->execute();
+            ->executeQuery();
 
-        $record = $statement->fetch(FetchMode::ASSOCIATIVE);
+        $record = $statement->fetchAssociative();
         return $record ?: null;
     }
 
     /**
+     * Fetched the UID of the versioned record if the live record has been moved in a workspace.
+     *
      * @param int $liveId
-     * @param array $fieldNames
-     * @param int $workspaceId
-     * @return array|null
+     * @return int|null
      */
-    protected function resolveMovePlaceHolder(int $liveId, array $fieldNames, int $workspaceId): ?array
+    protected function resolveMovePointerId(int $liveId): ?int
     {
         $queryBuilder = $this->createQueryBuilder('pages');
         $queryBuilder->getRestrictions()->removeAll()
@@ -556,26 +516,26 @@ class RootlineUtility
 
         $statement = $queryBuilder
             ->from('pages')
-            ->select(...$fieldNames)
+            ->select('uid')
             ->setMaxResults(1)
             ->where(
                 $queryBuilder->expr()->eq(
                     't3ver_wsid',
-                    $queryBuilder->createNamedParameter($workspaceId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->workspaceUid, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     't3ver_state',
-                    $queryBuilder->createNamedParameter(VersionState::MOVE_PLACEHOLDER, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(VersionState::MOVE_POINTER, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
-                    't3ver_move_id',
-                    $queryBuilder->createNamedParameter($liveId, \PDO::PARAM_INT)
+                    't3ver_oid',
+                    $queryBuilder->createNamedParameter($liveId, Connection::PARAM_INT)
                 )
             )
-            ->execute();
+            ->executeQuery();
 
-        $record = $statement->fetch(FetchMode::ASSOCIATIVE);
-        return $record ?: null;
+        $movePointerId = $statement->fetchOne();
+        return $movePointerId ? (int)$movePointerId : null;
     }
 
     /**

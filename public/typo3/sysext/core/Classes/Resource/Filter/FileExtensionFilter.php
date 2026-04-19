@@ -50,10 +50,10 @@ class FileExtensionFilter
     public function filterInlineChildren(array $parameters, DataHandler $dataHandler)
     {
         $values = $parameters['values'];
-        if ($parameters['allowedFileExtensions']) {
+        if ($parameters['allowedFileExtensions'] ?? false) {
             $this->setAllowedFileExtensions($parameters['allowedFileExtensions']);
         }
-        if ($parameters['disallowedFileExtensions']) {
+        if ($parameters['disallowedFileExtensions'] ?? false) {
             $this->setDisallowedFileExtensions($parameters['disallowedFileExtensions']);
         }
         $cleanValues = [];
@@ -84,8 +84,8 @@ class FileExtensionFilter
     /**
      * Entry method for use as filelist filter.
      *
-     * We have to use -1 as the „don't include“ return value, as call_user_func() will return FALSE
-     * if calling the method failed and thus we can't use that as a return value.
+     * We use -1 as the "don't include“ return value, for historic reasons,
+     * as call_user_func() used to return FALSE if calling the method failed.
      *
      * @param string $itemName
      * @param string $itemIdentifier
@@ -120,8 +120,9 @@ class FileExtensionFilter
      *
      * @param string $fileExt
      * @return bool
+     * @internal this is used internally for TYPO3 core only
      */
-    protected function isAllowed($fileExt)
+    public function isAllowed($fileExt)
     {
         $fileExt = strtolower($fileExt);
         $result = true;

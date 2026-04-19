@@ -23,12 +23,17 @@ use TYPO3\CMS\Backend\Template\Components\Buttons\ButtonInterface;
 use TYPO3\CMS\Backend\Template\ModuleTemplate;
 use TYPO3\CMS\Backend\ViewHelpers\ModuleLayoutViewHelper;
 use TYPO3\CMS\Core\Imaging\Icon;
+use TYPO3\CMS\Core\Imaging\IconFactory;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3Fluid\Fluid\Core\Rendering\RenderingContextInterface;
 use TYPO3Fluid\Fluid\Core\ViewHelper\AbstractViewHelper;
 use TYPO3Fluid\Fluid\Core\ViewHelper\Traits\CompileWithRenderStatic;
 use TYPO3Fluid\Fluid\Core\ViewHelper\ViewHelperVariableContainer;
 use TYPO3Fluid\Fluid\View\Exception;
 
+/**
+ * @deprecated since TYPO3 v11.3, will be removed in TYPO3 v12.0.
+ */
 abstract class AbstractButtonViewHelper extends AbstractViewHelper
 {
     use CompileWithRenderStatic;
@@ -60,6 +65,7 @@ abstract class AbstractButtonViewHelper extends AbstractViewHelper
         \Closure $renderChildrenClosure,
         RenderingContextInterface $renderingContext
     ): void {
+        trigger_error(__CLASS__ . ' will be removed in TYPO3 v12.', E_USER_DEPRECATED);
         $viewHelperVariableContainer = $renderingContext->getViewHelperVariableContainer();
         self::ensureProperNesting($viewHelperVariableContainer);
 
@@ -95,8 +101,6 @@ abstract class AbstractButtonViewHelper extends AbstractViewHelper
         if (isset($arguments['title'])) {
             $button->setTitle($arguments['title']);
         }
-        /** @var ModuleTemplate $moduleTemplate */
-        $moduleTemplate = $renderingContext->getViewHelperVariableContainer()->get(ModuleLayoutViewHelper::class, ModuleTemplate::class);
-        $button->setIcon($moduleTemplate->getIconFactory()->getIcon($arguments['icon'], Icon::SIZE_SMALL));
+        $button->setIcon(GeneralUtility::makeInstance(IconFactory::class)->getIcon($arguments['icon'], Icon::SIZE_SMALL));
     }
 }

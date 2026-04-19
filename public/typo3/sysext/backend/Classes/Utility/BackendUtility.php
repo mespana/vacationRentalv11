@@ -15,14 +15,17 @@
 
 namespace TYPO3\CMS\Backend\Utility;
 
-use Psr\EventDispatcher\EventDispatcherInterface;
+use Doctrine\DBAL\Statement;
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerInterface;
+use TYPO3\CMS\Backend\Configuration\TranslationConfigurationProvider;
 use TYPO3\CMS\Backend\Configuration\TypoScript\ConditionMatching\ConditionMatcher;
+use TYPO3\CMS\Backend\Domain\Model\Element\ImmediateActionElement;
+use TYPO3\CMS\Backend\Routing\Route;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Cache\CacheManager;
 use TYPO3\CMS\Core\Cache\Frontend\FrontendInterface;
-use TYPO3\CMS\Core\Configuration\Event\ModifyLoadedPageTsConfigEvent;
 use TYPO3\CMS\Core\Configuration\Loader\PageTsConfigLoader;
 use TYPO3\CMS\Core\Configuration\Parser\PageTsConfigParser;
 use TYPO3\CMS\Core\Context\Context;
@@ -30,20 +33,21 @@ use TYPO3\CMS\Core\Context\DateTimeAspect;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Database\Platform\PlatformInformation;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\QueryHelper;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\HiddenRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
 use TYPO3\CMS\Core\Database\RelationHandler;
+use TYPO3\CMS\Core\DataHandling\SoftReference\SoftReferenceParserFactory;
+use TYPO3\CMS\Core\DataHandling\SoftReference\SoftReferenceParserInterface;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
 use TYPO3\CMS\Core\Exception\SiteNotFoundException;
-use TYPO3\CMS\Core\Http\Uri;
 use TYPO3\CMS\Core\Imaging\Icon;
 use TYPO3\CMS\Core\Imaging\IconFactory;
 use TYPO3\CMS\Core\Imaging\ImageDimension;
 use TYPO3\CMS\Core\Imaging\ImageManipulation\CropVariantCollection;
-use TYPO3\CMS\Core\Information\Typo3Information;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Log\LogManager;
 use TYPO3\CMS\Core\Resource\Exception\FileDoesNotExistException;
@@ -61,6 +65,7 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\HttpUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
+use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\CMS\Core\Versioning\VersionState;
 
 /**
@@ -86,13 +91,13 @@ class BackendUtility
      * $table must be found in $GLOBALS['TCA']
      *
      * @param string $table Table name present in $GLOBALS['TCA']
-     * @param int $uid UID of record
+     * @param int|string $uid UID of record
      * @param string $fields List of fields to select
      * @param string $where Additional WHERE clause, eg. ' AND some_field = 0'
      * @param bool $useDeleteClause Use the deleteClause to check if a record is deleted (default TRUE)
      * @return array|null Returns the row if found, otherwise NULL
      */
-    public static function getRecord($table, $uid, $fields = '*', $where = '', $useDeleteClause = true)
+    public static function getRecord($table, $uid, $fields = '*', $where = '', $useDeleteClause = true): ?array
     {
         // Ensure we have a valid uid (not 0 and not NEWxxxx) and a valid TCA
         if ((int)$uid && !empty($GLOBALS['TCA'][$table])) {
@@ -110,14 +115,14 @@ class BackendUtility
             $queryBuilder
                 ->select(...GeneralUtility::trimExplode(',', $fields, true))
                 ->from($table)
-                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter((int)$uid, \PDO::PARAM_INT)));
+                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter((int)$uid, Connection::PARAM_INT)));
 
             // add custom where clause
             if ($where) {
                 $queryBuilder->andWhere(QueryHelper::stripLogicalOperatorPrefix($where));
             }
 
-            $row = $queryBuilder->execute()->fetch();
+            $row = $queryBuilder->executeQuery()->fetchAssociative();
             if ($row) {
                 return $row;
             }
@@ -134,7 +139,7 @@ class BackendUtility
      * @param string $where Additional WHERE clause, eg. ' AND some_field = 0'
      * @param bool $useDeleteClause Use the deleteClause to check if a record is deleted (default TRUE)
      * @param bool $unsetMovePointers If TRUE the function does not return a "pointer" row for moved records in a workspace
-     * @return array Returns the row if found, otherwise nothing
+     * @return array|null Returns the row if found, else NULL
      */
     public static function getRecordWSOL(
         $table,
@@ -143,9 +148,9 @@ class BackendUtility
         $where = '',
         $useDeleteClause = true,
         $unsetMovePointers = false
-    ) {
+    ): ?array {
         if ($fields !== '*') {
-            $internalFields = GeneralUtility::uniqueList($fields . ',uid,pid');
+            $internalFields = StringUtility::uniqueList($fields . ',uid,pid');
             $row = self::getRecord($table, $uid, $internalFields, $where, $useDeleteClause);
             self::workspaceOL($table, $row, -99, $unsetMovePointers);
             if (is_array($row)) {
@@ -173,7 +178,7 @@ class BackendUtility
     {
         return array_filter(
             $record,
-            function (string $propertyName): bool {
+            static function (string $propertyName): bool {
                 return $propertyName[0] !== '_';
             },
             ARRAY_FILTER_USE_KEY
@@ -191,7 +196,7 @@ class BackendUtility
     {
         return array_filter(
             $propertyNames,
-            function (string $propertyName): bool {
+            static function (string $propertyName): bool {
                 return $propertyName[0] !== '_';
             }
         );
@@ -207,7 +212,9 @@ class BackendUtility
      */
     public static function splitTable_Uid($str)
     {
-        [$uid, $table] = explode('_', strrev($str), 2);
+        $split = explode('_', strrev($str), 2);
+        $uid = $split[0];
+        $table = $split[1] ?? '';
         return [strrev($table), strrev($uid)];
     }
 
@@ -224,45 +231,47 @@ class BackendUtility
      */
     public static function BEenableFields($table, $inv = false)
     {
-        $ctrl = $GLOBALS['TCA'][$table]['ctrl'];
+        $ctrl = $GLOBALS['TCA'][$table]['ctrl'] ?? [];
         $expressionBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getConnectionForTable($table)
             ->getExpressionBuilder();
         $query = $expressionBuilder->andX();
         $invQuery = $expressionBuilder->orX();
 
+        $ctrl += [
+            'enablecolumns' => [],
+        ];
+
         if (is_array($ctrl)) {
-            if (is_array($ctrl['enablecolumns'])) {
-                if ($ctrl['enablecolumns']['disabled'] ?? false) {
-                    $field = $table . '.' . $ctrl['enablecolumns']['disabled'];
-                    $query->add($expressionBuilder->eq($field, 0));
-                    $invQuery->add($expressionBuilder->neq($field, 0));
-                }
-                if ($ctrl['enablecolumns']['starttime'] ?? false) {
-                    $field = $table . '.' . $ctrl['enablecolumns']['starttime'];
-                    $query->add($expressionBuilder->lte($field, (int)$GLOBALS['SIM_ACCESS_TIME']));
-                    $invQuery->add(
-                        $expressionBuilder->andX(
-                            $expressionBuilder->neq($field, 0),
-                            $expressionBuilder->gt($field, (int)$GLOBALS['SIM_ACCESS_TIME'])
-                        )
-                    );
-                }
-                if ($ctrl['enablecolumns']['endtime'] ?? false) {
-                    $field = $table . '.' . $ctrl['enablecolumns']['endtime'];
-                    $query->add(
-                        $expressionBuilder->orX(
-                            $expressionBuilder->eq($field, 0),
-                            $expressionBuilder->gt($field, (int)$GLOBALS['SIM_ACCESS_TIME'])
-                        )
-                    );
-                    $invQuery->add(
-                        $expressionBuilder->andX(
-                            $expressionBuilder->neq($field, 0),
-                            $expressionBuilder->lte($field, (int)$GLOBALS['SIM_ACCESS_TIME'])
-                        )
-                    );
-                }
+            if ($ctrl['enablecolumns']['disabled'] ?? false) {
+                $field = $table . '.' . $ctrl['enablecolumns']['disabled'];
+                $query->add($expressionBuilder->eq($field, 0));
+                $invQuery->add($expressionBuilder->neq($field, 0));
+            }
+            if ($ctrl['enablecolumns']['starttime'] ?? false) {
+                $field = $table . '.' . $ctrl['enablecolumns']['starttime'];
+                $query->add($expressionBuilder->lte($field, (int)$GLOBALS['SIM_ACCESS_TIME']));
+                $invQuery->add(
+                    $expressionBuilder->andX(
+                        $expressionBuilder->neq($field, 0),
+                        $expressionBuilder->gt($field, (int)$GLOBALS['SIM_ACCESS_TIME'])
+                    )
+                );
+            }
+            if ($ctrl['enablecolumns']['endtime'] ?? false) {
+                $field = $table . '.' . $ctrl['enablecolumns']['endtime'];
+                $query->add(
+                    $expressionBuilder->orX(
+                        $expressionBuilder->eq($field, 0),
+                        $expressionBuilder->gt($field, (int)$GLOBALS['SIM_ACCESS_TIME'])
+                    )
+                );
+                $invQuery->add(
+                    $expressionBuilder->andX(
+                        $expressionBuilder->neq($field, 0),
+                        $expressionBuilder->lte($field, (int)$GLOBALS['SIM_ACCESS_TIME'])
+                    )
+                );
             }
         }
 
@@ -301,11 +310,11 @@ class BackendUtility
                 ->where(
                     $queryBuilder->expr()->eq(
                         $tcaCtrl['translationSource'] ?? $tcaCtrl['transOrigPointerField'],
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->eq(
                         $tcaCtrl['languageField'],
-                        $queryBuilder->createNamedParameter((int)$language, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter((int)$language, Connection::PARAM_INT)
                     )
                 )
                 ->setMaxResults(1);
@@ -314,7 +323,7 @@ class BackendUtility
                 $queryBuilder->andWhere(QueryHelper::stripLogicalOperatorPrefix($andWhereClause));
             }
 
-            $recordLocalization = $queryBuilder->execute()->fetchAll();
+            $recordLocalization = $queryBuilder->executeQuery()->fetchAllAssociative();
         }
 
         return $recordLocalization;
@@ -383,7 +392,7 @@ class BackendUtility
                 'nav_hide',
                 'content_from_pid',
                 'module',
-                'extendToSubpages'
+                'extendToSubpages',
             ];
             $fields = array_merge($fields, $additionalFields);
             $rootPage = array_fill_keys($fields, null);
@@ -424,6 +433,7 @@ class BackendUtility
         if (is_array($pageForRootlineCache[$ident] ?? false)) {
             $row = $pageForRootlineCache[$ident];
         } else {
+            /** @var Statement $statement */
             $statement = $runtimeCache->get('getPageForRootlineStatement-' . $statementCacheIdent);
             if (!$statement) {
                 $queryBuilder = static::getQueryBuilderForTable('pages');
@@ -458,35 +468,25 @@ class BackendUtility
                     )
                     ->from('pages')
                     ->where(
-                        $queryBuilder->expr()->eq('uid', $queryBuilder->createPositionalParameter($uid, \PDO::PARAM_INT)),
+                        $queryBuilder->expr()->eq('uid', $queryBuilder->createPositionalParameter($uid, Connection::PARAM_INT)),
                         QueryHelper::stripLogicalOperatorPrefix($clause)
                     );
-                $statement = $queryBuilder->execute();
-                if (class_exists(\Doctrine\DBAL\ForwardCompatibility\Result::class) && $statement instanceof \Doctrine\DBAL\ForwardCompatibility\Result) {
-                    $statement = $statement->getIterator();
-                }
+                $statement = $queryBuilder->prepare();
                 $runtimeCache->set('getPageForRootlineStatement-' . $statementCacheIdent, $statement);
-            } else {
-                $statement->bindValue(1, (int)$uid);
-                $statement->execute();
             }
-            $row = $statement->fetch();
-            $statement->closeCursor();
+            $row = $statement->fetchAssociative();
+            $statement->free();
+
+            $statement->bindValue(1, (int)$uid, Connection::PARAM_INT);
+            $result = $statement->executeQuery();
+            $row = $result->fetchAssociative();
+            $result->free();
 
             if ($row) {
-                $newLocation = false;
                 if ($workspaceOL) {
                     self::workspaceOL('pages', $row);
-                    if (is_array($row) && (int)$row['t3ver_state'] === VersionState::MOVE_POINTER) {
-                        $newLocation = self::getMovePlaceholder('pages', $row['uid'], 'pid');
-                    }
                 }
                 if (is_array($row)) {
-                    if ($newLocation !== false) {
-                        $row['pid'] = $newLocation['pid'];
-                    } else {
-                        self::fixVersioningPid('pages', $row);
-                    }
                     $pageForRootlineCache[$ident] = $row;
                     $runtimeCache->set('backendUtilityPageForRootLine', $pageForRootlineCache);
                 }
@@ -509,7 +509,7 @@ class BackendUtility
         if ($clearExpansion) {
             $expandedPages = [];
         } else {
-            $expandedPages = $beUser->uc['BackendComponents']['States']['Pagetree']['stateHash'];
+            $expandedPages = $beUser->uc['BackendComponents']['States']['Pagetree']['stateHash'] ?? [];
         }
         // Get rootline:
         $rL = self::BEgetRootLine($pid);
@@ -604,10 +604,9 @@ class BackendUtility
                 }
             } else {
                 $pageinfo = self::getRecord('pages', $id, '*', $perms_clause);
-                if ($pageinfo['uid'] && static::getBackendUserAuthentication()->isInWebMount($pageinfo, $perms_clause)) {
+                if (($pageinfo['uid'] ?? false) && static::getBackendUserAuthentication()->isInWebMount($pageinfo, $perms_clause)) {
                     self::workspaceOL('pages', $pageinfo);
                     if (is_array($pageinfo)) {
-                        self::fixVersioningPid('pages', $pageinfo);
                         [$pageinfo['_thePath'], $pageinfo['_thePathFull']] = self::getRecordPath((int)$pageinfo['uid'], $perms_clause, 15, 1000);
                         return $pageinfo;
                     }
@@ -636,21 +635,25 @@ class BackendUtility
     public static function getTCAtypeValue($table, $row)
     {
         $typeNum = 0;
-        if ($GLOBALS['TCA'][$table]) {
-            $field = $GLOBALS['TCA'][$table]['ctrl']['type'];
-            if (strpos($field, ':') !== false) {
+        if ($GLOBALS['TCA'][$table] ?? false) {
+            $field = $GLOBALS['TCA'][$table]['ctrl']['type'] ?? '';
+            if (str_contains($field, ':')) {
                 [$pointerField, $foreignTableTypeField] = explode(':', $field);
-                // Get field value from database if field is not in the $row array
-                if (!isset($row[$pointerField])) {
-                    $localRow = self::getRecord($table, $row['uid'], $pointerField);
-                    $foreignUid = $localRow[$pointerField];
-                } else {
-                    $foreignUid = $row[$pointerField];
+                // Check if the record has been persisted already
+                $foreignUid = 0;
+                if (isset($row['uid'])) {
+                    // Get field value from database if field is not in the $row array
+                    if (!isset($row[$pointerField])) {
+                        $localRow = self::getRecord($table, $row['uid'], $pointerField);
+                        $foreignUid = $localRow[$pointerField] ?? 0;
+                    } else {
+                        $foreignUid = $row[$pointerField];
+                    }
                 }
                 if ($foreignUid) {
                     $fieldConfig = $GLOBALS['TCA'][$table]['columns'][$pointerField]['config'];
                     $relationType = $fieldConfig['type'];
-                    if ($relationType === 'select') {
+                    if ($relationType === 'select' || $relationType === 'category') {
                         $foreignTable = $fieldConfig['foreign_table'];
                     } elseif ($relationType === 'group') {
                         $allowedTables = explode(',', $fieldConfig['allowed']);
@@ -662,12 +665,12 @@ class BackendUtility
                         );
                     }
                     $foreignRow = self::getRecord($foreignTable, $foreignUid, $foreignTableTypeField);
-                    if ($foreignRow[$foreignTableTypeField]) {
+                    if ($foreignRow[$foreignTableTypeField] ?? false) {
                         $typeNum = $foreignRow[$foreignTableTypeField];
                     }
                 }
             } else {
-                $typeNum = $row[$field];
+                $typeNum = $row[$field] ?? 0;
             }
             // If that value is an empty string, set it to "0" (zero)
             if (empty($typeNum)) {
@@ -750,57 +753,6 @@ class BackendUtility
         return $tsConfig;
     }
 
-    /**
-     * Returns the non-parsed Page TSconfig for page with id, $id
-     *
-     * @param int $id Page uid for which to create Page TSconfig
-     * @param array $rootLine If $rootLine is an array, that is used as rootline, otherwise rootline is just calculated
-     * @return array Non-parsed Page TSconfig
-     */
-    public static function getRawPagesTSconfig($id, array $rootLine = null)
-    {
-        trigger_error('BackendUtility::getRawPagesTSconfig will be removed in TYPO3 v11.0. Use PageTsConfigLoader instead.', E_USER_DEPRECATED);
-        if (!is_array($rootLine)) {
-            $rootLine = self::BEgetRootLine($id, '', true);
-        }
-
-        // Order correctly
-        ksort($rootLine);
-        $tsDataArray = [];
-        // Setting default configuration
-        $tsDataArray['defaultPageTSconfig'] = $GLOBALS['TYPO3_CONF_VARS']['BE']['defaultPageTSconfig'];
-        foreach ($rootLine as $k => $v) {
-            if (trim($v['tsconfig_includes'])) {
-                $includeTsConfigFileList = GeneralUtility::trimExplode(',', $v['tsconfig_includes'], true);
-                // Traversing list
-                foreach ($includeTsConfigFileList as $key => $includeTsConfigFile) {
-                    if (strpos($includeTsConfigFile, 'EXT:') === 0) {
-                        [$includeTsConfigFileExtensionKey, $includeTsConfigFilename] = explode(
-                            '/',
-                            substr($includeTsConfigFile, 4),
-                            2
-                        );
-                        if ((string)$includeTsConfigFileExtensionKey !== ''
-                            && ExtensionManagementUtility::isLoaded($includeTsConfigFileExtensionKey)
-                            && (string)$includeTsConfigFilename !== ''
-                        ) {
-                            $extensionPath = ExtensionManagementUtility::extPath($includeTsConfigFileExtensionKey);
-                            $includeTsConfigFileAndPath = PathUtility::getCanonicalPath($extensionPath . $includeTsConfigFilename);
-                            if (strpos($includeTsConfigFileAndPath, $extensionPath) === 0 && file_exists($includeTsConfigFileAndPath)) {
-                                $tsDataArray['uid_' . $v['uid'] . '_static_' . $key] = file_get_contents($includeTsConfigFileAndPath);
-                            }
-                        }
-                    }
-                }
-            }
-            $tsDataArray['uid_' . $v['uid']] = $v['TSconfig'];
-        }
-
-        $eventDispatcher = GeneralUtility::getContainer()->get(EventDispatcherInterface::class);
-        $event = $eventDispatcher->dispatch(new ModifyLoadedPageTsConfigEvent($tsDataArray, $rootLine));
-        return TypoScriptParser::checkIncludeLines_array($event->getTsConfig());
-    }
-
     /*******************************************
      *
      * Users / Groups related
@@ -810,12 +762,12 @@ class BackendUtility
      * Returns an array with be_users records of all user NOT DELETED sorted by their username
      * Keys in the array is the be_users uid
      *
-     * @param string $fields Optional $fields list (default: username,usergroup,usergroup_cached_list,uid) can be used to set the selected fields
+     * @param string $fields Optional $fields list (default: username,usergroup,uid) can be used to set the selected fields
      * @param string $where Optional $where clause (fx. "AND username='pete'") can be used to limit query
      * @return array
      * @internal should only be used from within TYPO3 Core, use a direct SQL query instead to ensure proper DBAL where statements
      */
-    public static function getUserNames($fields = 'username,usergroup,usergroup_cached_list,uid', $where = '')
+    public static function getUserNames($fields = 'username,usergroup,uid', $where = '')
     {
         return self::getRecordsSortedByTitle(
             GeneralUtility::trimExplode(',', $fields, true),
@@ -871,9 +823,9 @@ class BackendUtility
             ->select('*')
             ->from($table)
             ->where(QueryHelper::stripLogicalOperatorPrefix($where))
-            ->execute();
+            ->executeQuery();
 
-        while ($record = $res->fetch()) {
+        while ($record = $res->fetchAssociative()) {
             // store the uid, because it might be unset if it's not among the requested $fields
             $recordId = $record['uid'];
             $record[$titleField] = self::getRecordTitle($table, $record);
@@ -885,71 +837,6 @@ class BackendUtility
         // sort records by $sortField. This is not done in the query because the title might have been overwritten by
         // self::getRecordTitle();
         return ArrayUtility::sortArraysByKey($result, $titleField);
-    }
-
-    /**
-     * Returns the array $usernames with the names of all users NOT IN $groupArray changed to the uid (hides the usernames!).
-     * If $excludeBlindedFlag is set, then these records are unset from the array $usernames
-     * Takes $usernames (array made by \TYPO3\CMS\Backend\Utility\BackendUtility::getUserNames()) and a $groupArray (array with the groups a certain user is member of) as input
-     *
-     * @param array $usernames User names
-     * @param array $groupArray Group names
-     * @param bool $excludeBlindedFlag If $excludeBlindedFlag is set, then these records are unset from the array $usernames
-     * @return array User names, blinded
-     * @internal
-     */
-    public static function blindUserNames($usernames, $groupArray, $excludeBlindedFlag = false)
-    {
-        if (is_array($usernames) && is_array($groupArray)) {
-            foreach ($usernames as $uid => $row) {
-                $userN = $uid;
-                $set = 0;
-                if ($row['uid'] != static::getBackendUserAuthentication()->user['uid']) {
-                    foreach ($groupArray as $v) {
-                        if ($v && GeneralUtility::inList($row['usergroup_cached_list'], $v)) {
-                            $userN = $row['username'];
-                            $set = 1;
-                        }
-                    }
-                } else {
-                    $userN = $row['username'];
-                    $set = 1;
-                }
-                $usernames[$uid]['username'] = $userN;
-                if ($excludeBlindedFlag && !$set) {
-                    unset($usernames[$uid]);
-                }
-            }
-        }
-        return $usernames;
-    }
-
-    /**
-     * Corresponds to blindUserNames but works for groups instead
-     *
-     * @param array $groups Group names
-     * @param array $groupArray Group names (reference)
-     * @param bool $excludeBlindedFlag If $excludeBlindedFlag is set, then these records are unset from the array $usernames
-     * @return array
-     * @internal
-     */
-    public static function blindGroupNames($groups, $groupArray, $excludeBlindedFlag = false)
-    {
-        if (is_array($groups) && is_array($groupArray)) {
-            foreach ($groups as $uid => $row) {
-                $groupN = $uid;
-                $set = 0;
-                if (in_array($uid, $groupArray, false)) {
-                    $groupN = $row['title'];
-                    $set = 1;
-                }
-                $groups[$uid]['title'] = $groupN;
-                if ($excludeBlindedFlag && !$set) {
-                    unset($groups[$uid]);
-                }
-            }
-        }
-        return $groups;
     }
 
     /*******************************************
@@ -1076,7 +963,6 @@ class BackendUtility
         }
 
         $fileReferences = [];
-        /** @var RelationHandler $relationHandler */
         $relationHandler = GeneralUtility::makeInstance(RelationHandler::class);
         if ($workspaceId !== null) {
             $relationHandler->setWorkspaceId($workspaceId);
@@ -1110,7 +996,12 @@ class BackendUtility
                  * The storage does not exist anymore
                  * Log the exception message for admins as they maybe can restore the storage
                  */
-                self::getLogger()->error($e->getMessage(), ['table' => $tableName, 'fieldName' => $fieldName, 'referenceUid' => $referenceUid, 'exception' => $e]);
+                self::getLogger()->error($e->getMessage(), [
+                    'table' => $tableName,
+                    'fieldName' => $fieldName,
+                    'referenceUid' => $referenceUid,
+                    'exception' => $e,
+                ]);
             }
         }
 
@@ -1171,7 +1062,7 @@ class BackendUtility
 
                 // Preview web image or media elements
                 if ($GLOBALS['TYPO3_CONF_VARS']['GFX']['thumbnails']
-                    && $fileReferenceObject->getOriginalFile()->isImage()
+                    && ($fileReferenceObject->getOriginalFile()->isImage() || $fileReferenceObject->getOriginalFile()->isMediaFile())
                 ) {
                     $cropVariantCollection = CropVariantCollection::create((string)$fileReferenceObject->getProperty('crop'));
                     $cropArea = $cropVariantCollection->getCropArea();
@@ -1190,7 +1081,7 @@ class BackendUtility
                     }
                     $processedImage = $fileObject->process($taskType, $processingConfiguration);
                     $attributes = [
-                        'src' => $processedImage->getPublicUrl(true),
+                        'src' => $processedImage->getPublicUrl() ?? '',
                         'width' => $processedImage->getProperty('width'),
                         'height' => $processedImage->getProperty('height'),
                         'alt' => $fileReferenceObject->getName(),
@@ -1243,6 +1134,9 @@ class BackendUtility
      */
     public static function titleAttribForPages($row, $perms_clause = '', $includeAttrib = true)
     {
+        if (!isset($row['uid'])) {
+            return '';
+        }
         $lang = static::getLanguageService();
         $parts = [];
         $parts[] = 'id=' . $row['uid'];
@@ -1251,33 +1145,27 @@ class BackendUtility
             return $includeAttrib ? 'title="' . $out . '"' : $out;
         }
         switch (VersionState::cast($row['t3ver_state'])) {
-            case new VersionState(VersionState::NEW_PLACEHOLDER):
-                $parts[] = 'PLH WSID#' . $row['t3ver_wsid'];
-                break;
             case new VersionState(VersionState::DELETE_PLACEHOLDER):
                 $parts[] = 'Deleted element!';
-                break;
-            case new VersionState(VersionState::MOVE_PLACEHOLDER):
-                $parts[] = 'OLD LOCATION (Move Placeholder) WSID#' . $row['t3ver_wsid'];
                 break;
             case new VersionState(VersionState::MOVE_POINTER):
                 $parts[] = 'NEW LOCATION (Move-to Pointer) WSID#' . $row['t3ver_wsid'];
                 break;
-            case new VersionState(VersionState::NEW_PLACEHOLDER_VERSION):
+            case new VersionState(VersionState::NEW_PLACEHOLDER):
                 $parts[] = 'New element!';
                 break;
         }
         if ($row['doktype'] == PageRepository::DOKTYPE_LINK) {
-            $parts[] = $lang->sL($GLOBALS['TCA']['pages']['columns']['url']['label']) . ' ' . $row['url'];
+            $parts[] = $lang->sL($GLOBALS['TCA']['pages']['columns']['url']['label'] ?? '') . ' ' . ($row['url'] ?? '');
         } elseif ($row['doktype'] == PageRepository::DOKTYPE_SHORTCUT) {
             if ($perms_clause) {
-                $label = self::getRecordPath((int)$row['shortcut'], $perms_clause, 20);
+                $label = self::getRecordPath((int)($row['shortcut'] ?? 0), $perms_clause, 20);
             } else {
-                $row['shortcut'] = (int)$row['shortcut'];
+                $row['shortcut'] = (int)($row['shortcut'] ?? 0);
                 $lRec = self::getRecordWSOL('pages', $row['shortcut'], 'title');
-                $label = $lRec['title'] . ' (id=' . $row['shortcut'] . ')';
+                $label = ($lRec['title'] ?? '') . ' (id=' . $row['shortcut'] . ')';
             }
-            if ($row['shortcut_mode'] != PageRepository::SHORTCUT_MODE_NONE) {
+            if (($row['shortcut_mode'] ?? 0) != PageRepository::SHORTCUT_MODE_NONE) {
                 $label .= ', ' . $lang->sL($GLOBALS['TCA']['pages']['columns']['shortcut_mode']['label']) . ' '
                     . $lang->sL(self::getLabelFromItemlist('pages', 'shortcut_mode', $row['shortcut_mode']));
             }
@@ -1288,10 +1176,10 @@ class BackendUtility
                     $label = self::getRecordPath((int)$row['mount_pid'], $perms_clause, 20);
                 } else {
                     $lRec = self::getRecordWSOL('pages', (int)$row['mount_pid'], 'title');
-                    $label = $lRec['title'] . ' (id=' . $row['mount_pid'] . ')';
+                    $label = ($lRec['title'] ?? '') . ' (id=' . $row['mount_pid'] . ')';
                 }
                 $parts[] = $lang->sL($GLOBALS['TCA']['pages']['columns']['mount_pid']['label']) . ' ' . $label;
-                if ($row['mount_pid_ol']) {
+                if ($row['mount_pid_ol'] ?? 0) {
                     $parts[] = $lang->sL($GLOBALS['TCA']['pages']['columns']['mount_pid_ol']['label']);
                 }
             } else {
@@ -1319,7 +1207,9 @@ class BackendUtility
                     $fe_groups[] = $lang->sL(self::getLabelFromItemlist('pages', 'fe_group', (string)$fe_group));
                 } else {
                     $lRec = self::getRecordWSOL('fe_groups', $fe_group, 'title');
-                    $fe_groups[] = $lRec['title'];
+                    if (is_array($lRec)) {
+                        $fe_groups[] = $lRec['title'] ?? '';
+                    }
                 }
             }
             $label = implode(', ', $fe_groups);
@@ -1339,9 +1229,9 @@ class BackendUtility
     public static function getRecordToolTip(array $row, $table = 'pages')
     {
         $toolTipText = self::getRecordIconAltText($row, $table);
-        $toolTipCode = 'data-toggle="tooltip" data-title=" '
+        $toolTipCode = 'data-bs-toggle="tooltip" title=" '
             . str_replace(' - ', '<br>', $toolTipText)
-            . '" data-html="true" data-placement="right"';
+            . '" data-bs-html="true" data-bs-placement="right"';
         return $toolTipCode;
     }
 
@@ -1359,40 +1249,34 @@ class BackendUtility
         if ($table === 'pages') {
             $out = self::titleAttribForPages($row, '', false);
         } else {
-            $out = !empty(trim($GLOBALS['TCA'][$table]['ctrl']['descriptionColumn'])) ? $row[$GLOBALS['TCA'][$table]['ctrl']['descriptionColumn']] . ' ' : '';
-            $ctrl = $GLOBALS['TCA'][$table]['ctrl']['enablecolumns'];
+            $out = !empty(trim($GLOBALS['TCA'][$table]['ctrl']['descriptionColumn'] ?? ''))
+                ? ($row[$GLOBALS['TCA'][$table]['ctrl']['descriptionColumn']] ?? '') . ' '
+                : '';
+            $ctrl = $GLOBALS['TCA'][$table]['ctrl']['enablecolumns'] ?? [];
             // Uid is added
-            $out .= 'id=' . $row['uid'];
+            $out .= 'id=' . ($row['uid'] ?? 0);
             if (static::isTableWorkspaceEnabled($table)) {
-                switch (VersionState::cast($row['t3ver_state'])) {
-                    case new VersionState(VersionState::NEW_PLACEHOLDER):
-                        $out .= ' - PLH WSID#' . $row['t3ver_wsid'];
-                        break;
+                switch (VersionState::cast($row['t3ver_state'] ?? null)) {
                     case new VersionState(VersionState::DELETE_PLACEHOLDER):
                         $out .= ' - Deleted element!';
-                        break;
-                    case new VersionState(VersionState::MOVE_PLACEHOLDER):
-                        $out .= ' - OLD LOCATION (Move Placeholder) WSID#' . $row['t3ver_wsid'];
                         break;
                     case new VersionState(VersionState::MOVE_POINTER):
                         $out .= ' - NEW LOCATION (Move-to Pointer) WSID#' . $row['t3ver_wsid'];
                         break;
-                    case new VersionState(VersionState::NEW_PLACEHOLDER_VERSION):
+                    case new VersionState(VersionState::NEW_PLACEHOLDER):
                         $out .= ' - New element!';
                         break;
                 }
             }
             // Hidden
             $lang = static::getLanguageService();
-            if ($ctrl['disabled']) {
-                $out .= $row[$ctrl['disabled']] ? ' - ' . $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.hidden') : '';
+            if ($ctrl['disabled'] ?? false) {
+                $out .= ($row[$ctrl['disabled']] ?? false) ? ' - ' . $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.hidden') : '';
             }
-            if ($ctrl['starttime']) {
-                if ($row[$ctrl['starttime']] > $GLOBALS['EXEC_TIME']) {
-                    $out .= ' - ' . $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.starttime') . ':' . self::date($row[$ctrl['starttime']]) . ' (' . self::daysUntil($row[$ctrl['starttime']]) . ' ' . $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.days') . ')';
-                }
+            if (($ctrl['starttime'] ?? false) && ($row[$ctrl['starttime']] ?? 0) > $GLOBALS['EXEC_TIME']) {
+                $out .= ' - ' . $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.starttime') . ':' . self::date($row[$ctrl['starttime']]) . ' (' . self::daysUntil($row[$ctrl['starttime']]) . ' ' . $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.days') . ')';
             }
-            if ($row[$ctrl['endtime']]) {
+            if (($ctrl['endtime'] ?? false) && ($row[$ctrl['endtime']] ?? false)) {
                 $out .= ' - ' . $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.endtime') . ': ' . self::date($row[$ctrl['endtime']]) . ' (' . self::daysUntil($row[$ctrl['endtime']]) . ' ' . $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.days') . ')';
             }
         }
@@ -1436,15 +1320,15 @@ class BackendUtility
         $pageTsConfig = static::getPagesTSconfig($pageId);
         $label = '';
         if (isset($pageTsConfig['TCEFORM.'])
-            && \is_array($pageTsConfig['TCEFORM.'])
-            && \is_array($pageTsConfig['TCEFORM.'][$table . '.'])
-            && \is_array($pageTsConfig['TCEFORM.'][$table . '.'][$column . '.'])
+            && is_array($pageTsConfig['TCEFORM.'] ?? null)
+            && is_array($pageTsConfig['TCEFORM.'][$table . '.'] ?? null)
+            && is_array($pageTsConfig['TCEFORM.'][$table . '.'][$column . '.'] ?? null)
         ) {
-            if (\is_array($pageTsConfig['TCEFORM.'][$table . '.'][$column . '.']['addItems.'])
+            if (is_array($pageTsConfig['TCEFORM.'][$table . '.'][$column . '.']['addItems.'] ?? null)
                 && isset($pageTsConfig['TCEFORM.'][$table . '.'][$column . '.']['addItems.'][$key])
             ) {
                 $label = $pageTsConfig['TCEFORM.'][$table . '.'][$column . '.']['addItems.'][$key];
-            } elseif (\is_array($pageTsConfig['TCEFORM.'][$table . '.'][$column . '.']['altLabels.'])
+            } elseif (is_array($pageTsConfig['TCEFORM.'][$table . '.'][$column . '.']['altLabels.'] ?? null)
                 && isset($pageTsConfig['TCEFORM.'][$table . '.'][$column . '.']['altLabels.'][$key])
             ) {
                 $label = $pageTsConfig['TCEFORM.'][$table . '.'][$column . '.']['altLabels.'][$key];
@@ -1520,12 +1404,7 @@ class BackendUtility
      */
     public static function getItemLabel($table, $col)
     {
-        // Check if column exists
-        if (is_array($GLOBALS['TCA'][$table]) && is_array($GLOBALS['TCA'][$table]['columns'][$col])) {
-            return $GLOBALS['TCA'][$table]['columns'][$col]['label'];
-        }
-
-        return null;
+        return $GLOBALS['TCA'][$table]['columns'][$col]['label'] ?? null;
     }
 
     /**
@@ -1553,21 +1432,23 @@ class BackendUtility
                 // Create NULL-reference
                 $null = null;
                 GeneralUtility::callUserFunction($GLOBALS['TCA'][$table]['ctrl']['label_userFunc'], $params, $null);
-                $recordTitle = $params['title'];
+                // Ensure that result of called userFunc still have title set, and it is a string.
+                $recordTitle = (string)($params['title'] ?? '');
             } else {
                 // No userFunc: Build label
+                $ctrlLabel = $GLOBALS['TCA'][$table]['ctrl']['label'] ?? '';
                 $recordTitle = self::getProcessedValue(
                     $table,
-                    $GLOBALS['TCA'][$table]['ctrl']['label'],
-                    $row[$GLOBALS['TCA'][$table]['ctrl']['label']],
+                    $ctrlLabel,
+                    (string)($row[$ctrlLabel] ?? ''),
                     0,
                     false,
                     false,
-                    $row['uid'],
+                    $row['uid'] ?? null,
                     $forceResult
                 ) ?? '';
                 if (!empty($GLOBALS['TCA'][$table]['ctrl']['label_alt'])
-                    && (!empty($GLOBALS['TCA'][$table]['ctrl']['label_alt_force']) || (string)$recordTitle === '')
+                    && (!empty($GLOBALS['TCA'][$table]['ctrl']['label_alt_force']) || $recordTitle === '')
                 ) {
                     $altFields = GeneralUtility::trimExplode(',', $GLOBALS['TCA'][$table]['ctrl']['label_alt'], true);
                     $tA = [];
@@ -1575,16 +1456,16 @@ class BackendUtility
                         $tA[] = $recordTitle;
                     }
                     foreach ($altFields as $fN) {
-                        $recordTitle = trim(strip_tags($row[$fN]));
-                        if ((string)$recordTitle !== '') {
-                            $recordTitle = self::getProcessedValue($table, $fN, $recordTitle, 0, false, false, $row['uid']);
-                            if (!$GLOBALS['TCA'][$table]['ctrl']['label_alt_force']) {
+                        $recordTitle = trim(strip_tags((string)($row[$fN] ?? '')));
+                        if ($recordTitle !== '') {
+                            $recordTitle = self::getProcessedValue($table, $fN, $recordTitle, 0, false, false, $row['uid'] ?? 0);
+                            if (!($GLOBALS['TCA'][$table]['ctrl']['label_alt_force'] ?? false)) {
                                 break;
                             }
                             $tA[] = $recordTitle;
                         }
                     }
-                    if ($GLOBALS['TCA'][$table]['ctrl']['label_alt_force']) {
+                    if ($GLOBALS['TCA'][$table]['ctrl']['label_alt_force'] ?? false) {
                         $recordTitle = implode(', ', $tA);
                     }
                 }
@@ -1651,7 +1532,7 @@ class BackendUtility
      *
      * @param string $table Table name, present in TCA
      * @param string $col Field name, present in TCA
-     * @param string $value The value of that field from a selected record
+     * @param mixed $value The value of that field from a selected record
      * @param int $fixed_lgd_chars The max amount of characters the value may occupy
      * @param bool $defaultPassthrough Flag means that values for columns that has no conversion will just be pass through directly (otherwise cropped to 200 chars or returned as "N/A")
      * @param bool $noRecordLookup If set, no records will be looked up, UIDs are just shown.
@@ -1702,77 +1583,19 @@ class BackendUtility
                 $l = $lang->sL($l);
                 break;
             case 'inline':
+                if ($uid) {
+                    $finalValues = static::resolveRelationLabels($theColConf, $table, $uid, $value, $noRecordLookup);
+                    $l = implode(', ', $finalValues);
+                } else {
+                    $l = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:notAvailableAbbreviation');
+                }
+                break;
             case 'select':
+            case 'category':
                 if (!empty($theColConf['MM'])) {
                     if ($uid) {
-                        // Display the title of MM related records in lists
-                        if ($noRecordLookup) {
-                            $MMfields = [];
-                            $MMfields[] = $theColConf['foreign_table'] . '.uid';
-                        } else {
-                            $MMfields = [$theColConf['foreign_table'] . '.' . $GLOBALS['TCA'][$theColConf['foreign_table']]['ctrl']['label']];
-                            if (isset($GLOBALS['TCA'][$theColConf['foreign_table']]['ctrl']['label_alt'])) {
-                                foreach (GeneralUtility::trimExplode(
-                                    ',',
-                                    $GLOBALS['TCA'][$theColConf['foreign_table']]['ctrl']['label_alt'],
-                                    true
-                                ) as $f) {
-                                    $MMfields[] = $theColConf['foreign_table'] . '.' . $f;
-                                }
-                            }
-                        }
-                        /** @var RelationHandler $dbGroup */
-                        $dbGroup = GeneralUtility::makeInstance(RelationHandler::class);
-                        $dbGroup->start(
-                            $value,
-                            $theColConf['foreign_table'],
-                            $theColConf['MM'],
-                            $uid,
-                            $table,
-                            $theColConf
-                        );
-                        $selectUids = $dbGroup->tableArray[$theColConf['foreign_table']];
-                        if (is_array($selectUids) && !empty($selectUids)) {
-                            $queryBuilder = static::getQueryBuilderForTable($theColConf['foreign_table']);
-                            $queryBuilder->getRestrictions()
-                                ->removeAll()
-                                ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-
-                            $result = $queryBuilder
-                                ->select('uid', ...$MMfields)
-                                ->from($theColConf['foreign_table'])
-                                ->where(
-                                    $queryBuilder->expr()->in(
-                                        'uid',
-                                        $queryBuilder->createNamedParameter($selectUids, Connection::PARAM_INT_ARRAY)
-                                    )
-                                )
-                                ->execute();
-
-                            $mmlA = [];
-                            while ($MMrow = $result->fetch()) {
-                                // Keep sorting of $selectUids
-                                $selectedUid = array_search($MMrow['uid'], $selectUids);
-                                $mmlA[$selectedUid] = $MMrow['uid'];
-                                if (!$noRecordLookup) {
-                                    $mmlA[$selectedUid] = static::getRecordTitle(
-                                        $theColConf['foreign_table'],
-                                        $MMrow,
-                                        false,
-                                        $forceResult
-                                    );
-                                }
-                            }
-
-                            if (!empty($mmlA)) {
-                                ksort($mmlA);
-                                $l = implode('; ', $mmlA);
-                            } else {
-                                $l = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:notAvailableAbbreviation');
-                            }
-                        } else {
-                            $l = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:notAvailableAbbreviation');
-                        }
+                        $finalValues = static::resolveRelationLabels($theColConf, $table, $uid, $value, $noRecordLookup);
+                        $l = implode(', ', $finalValues);
                     } else {
                         $l = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:notAvailableAbbreviation');
                     }
@@ -1789,65 +1612,11 @@ class BackendUtility
                         if ($noRecordLookup) {
                             $l = $value;
                         } else {
-                            $rParts = [];
-                            if ($uid && isset($theColConf['foreign_field']) && $theColConf['foreign_field'] !== '') {
-                                $queryBuilder = static::getQueryBuilderForTable($theColConf['foreign_table']);
-                                $queryBuilder->getRestrictions()
-                                    ->removeAll()
-                                    ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-                                    ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, static::getBackendUserAuthentication()->workspace));
-                                $constraints = [
-                                    $queryBuilder->expr()->eq(
-                                        $theColConf['foreign_field'],
-                                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
-                                    )
-                                ];
-
-                                if (!empty($theColConf['foreign_table_field'])) {
-                                    $constraints[] = $queryBuilder->expr()->eq(
-                                        $theColConf['foreign_table_field'],
-                                        $queryBuilder->createNamedParameter($table, \PDO::PARAM_STR)
-                                    );
-                                }
-
-                                // Add additional where clause if foreign_match_fields are defined
-                                $foreignMatchFields = [];
-                                if (is_array($theColConf['foreign_match_fields'])) {
-                                    $foreignMatchFields = $theColConf['foreign_match_fields'];
-                                }
-
-                                foreach ($foreignMatchFields as $matchField => $matchValue) {
-                                    $constraints[] = $queryBuilder->expr()->eq(
-                                        $matchField,
-                                        $queryBuilder->createNamedParameter($matchValue)
-                                    );
-                                }
-
-                                $result = $queryBuilder
-                                    ->select('*')
-                                    ->from($theColConf['foreign_table'])
-                                    ->where(...$constraints)
-                                    ->execute();
-
-                                while ($record = $result->fetch()) {
-                                    $rParts[] = $record['uid'];
-                                }
+                            $finalValues = [];
+                            if ($uid) {
+                                $finalValues = static::resolveRelationLabels($theColConf, $table, $uid, $value, $noRecordLookup);
                             }
-                            if (empty($rParts)) {
-                                $rParts = GeneralUtility::trimExplode(',', $value, true);
-                            }
-                            $lA = [];
-                            foreach ($rParts as $rVal) {
-                                $rVal = (int)$rVal;
-                                $r = self::getRecordWSOL($theColConf['foreign_table'], $rVal);
-                                if (is_array($r)) {
-                                    $lA[] = $lang->sL($theColConf['foreign_table_prefix'])
-                                        . self::getRecordTitle($theColConf['foreign_table'], $r, false, $forceResult);
-                                } else {
-                                    $lA[] = $rVal ? '[' . $rVal . '!]' : '';
-                                }
-                            }
-                            $l = implode(', ', $lA);
+                            $l = implode(', ', $finalValues);
                         }
                     }
                     if (empty($l) && !empty($value)) {
@@ -1857,108 +1626,20 @@ class BackendUtility
                 }
                 break;
             case 'group':
-                // resolve the titles for DB records
-                if (isset($theColConf['internal_type']) && $theColConf['internal_type'] === 'db') {
-                    if (isset($theColConf['MM']) && $theColConf['MM']) {
-                        if ($uid) {
-                            // Display the title of MM related records in lists
-                            if ($noRecordLookup) {
-                                $MMfields = [];
-                                $MMfields[] = $theColConf['foreign_table'] . '.uid';
-                            } else {
-                                $MMfields = [$theColConf['foreign_table'] . '.' . $GLOBALS['TCA'][$theColConf['foreign_table']]['ctrl']['label']];
-                                $altLabelFields = explode(
-                                    ',',
-                                    $GLOBALS['TCA'][$theColConf['foreign_table']]['ctrl']['label_alt']
-                                );
-                                foreach ($altLabelFields as $f) {
-                                    $f = trim($f);
-                                    if ($f !== '') {
-                                        $MMfields[] = $theColConf['foreign_table'] . '.' . $f;
-                                    }
-                                }
-                            }
-                            /** @var RelationHandler $dbGroup */
-                            $dbGroup = GeneralUtility::makeInstance(RelationHandler::class);
-                            $dbGroup->start(
-                                $value,
-                                $theColConf['foreign_table'],
-                                $theColConf['MM'],
-                                $uid,
-                                $table,
-                                $theColConf
-                            );
-                            $selectUids = $dbGroup->tableArray[$theColConf['foreign_table']];
-                            if (!empty($selectUids) && is_array($selectUids)) {
-                                $queryBuilder = static::getQueryBuilderForTable($theColConf['foreign_table']);
-                                $queryBuilder->getRestrictions()
-                                    ->removeAll()
-                                    ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-
-                                $result = $queryBuilder
-                                    ->select('uid', ...$MMfields)
-                                    ->from($theColConf['foreign_table'])
-                                    ->where(
-                                        $queryBuilder->expr()->in(
-                                            'uid',
-                                            $queryBuilder->createNamedParameter(
-                                                $selectUids,
-                                                Connection::PARAM_INT_ARRAY
-                                            )
-                                        )
-                                    )
-                                    ->execute();
-
-                                $mmlA = [];
-                                while ($MMrow = $result->fetch()) {
-                                    // Keep sorting of $selectUids
-                                    $selectedUid = array_search($MMrow['uid'], $selectUids);
-                                    $mmlA[$selectedUid] = $MMrow['uid'];
-                                    if (!$noRecordLookup) {
-                                        $mmlA[$selectedUid] = static::getRecordTitle(
-                                            $theColConf['foreign_table'],
-                                            $MMrow,
-                                            false,
-                                            $forceResult
-                                        );
-                                    }
-                                }
-
-                                if (!empty($mmlA)) {
-                                    ksort($mmlA);
-                                    $l = implode('; ', $mmlA);
-                                } else {
-                                    $l = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:notAvailableAbbreviation');
-                                }
-                            } else {
-                                $l = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:notAvailableAbbreviation');
-                            }
-                        } else {
-                            $l = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:notAvailableAbbreviation');
-                        }
-                    } else {
-                        $finalValues = [];
-                        $relationTableName = $theColConf['allowed'];
-                        $explodedValues = GeneralUtility::trimExplode(',', $value, true);
-
-                        foreach ($explodedValues as $explodedValue) {
-                            if (MathUtility::canBeInterpretedAsInteger($explodedValue)) {
-                                $relationTableNameForField = $relationTableName;
-                            } else {
-                                [$relationTableNameForField, $explodedValue] = self::splitTable_Uid($explodedValue);
-                            }
-
-                            $relationRecord = static::getRecordWSOL($relationTableNameForField, $explodedValue);
-                            $finalValues[] = static::getRecordTitle($relationTableNameForField, $relationRecord);
-                        }
-                        $l = implode(', ', $finalValues);
-                    }
-                } else {
+                if (($theColConf['internal_type'] ?? '') === 'folder') {
                     $l = implode(', ', GeneralUtility::trimExplode(',', $value, true));
+                } else {
+                    // resolve titles of DB records
+                    $finalValues = static::resolveRelationLabels($theColConf, $table, $uid, $value, $noRecordLookup);
+                    if ($finalValues !== []) {
+                        $l = implode(', ', $finalValues);
+                    } else {
+                        $l = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:notAvailableAbbreviation');
+                    }
                 }
                 break;
             case 'check':
-                if (!is_array($theColConf['items'])) {
+                if (!is_array($theColConf['items'] ?? null)) {
                     $l = $value ? $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:yes') : $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:no');
                 } elseif (count($theColConf['items']) === 1) {
                     reset($theColConf['items']);
@@ -1970,7 +1651,7 @@ class BackendUtility
                 } else {
                     $lA = [];
                     foreach ($theColConf['items'] as $key => $val) {
-                        if ($value & 2 ** $key) {
+                        if ((int)$value & 2 ** $key) {
                             $lA[] = $lang->sL($val[0]);
                         }
                     }
@@ -1988,7 +1669,7 @@ class BackendUtility
                     if (GeneralUtility::inList($theColConf['eval'] ?? '', 'date')) {
                         // Handle native date field
                         if (isset($theColConf['dbType']) && $theColConf['dbType'] === 'date') {
-                            $value = $value === $dateTimeFormats['date']['empty'] ? 0 : (int)strtotime($value);
+                            $value = $value === $dateTimeFormats['date']['empty'] ? 0 : (int)strtotime((string)$value);
                         } else {
                             $value = (int)$value;
                         }
@@ -2035,7 +1716,7 @@ class BackendUtility
                     } elseif (GeneralUtility::inList($theColConf['eval'] ?? '', 'datetime')) {
                         // Handle native datetime field
                         if (isset($theColConf['dbType']) && $theColConf['dbType'] === 'datetime') {
-                            $value = $value === $dateTimeFormats['datetime']['empty'] ? 0 : (int)strtotime($value);
+                            $value = $value === $dateTimeFormats['datetime']['empty'] ? 0 : (int)strtotime((string)$value);
                         } else {
                             $value = (int)$value;
                         }
@@ -2048,7 +1729,20 @@ class BackendUtility
                 }
                 break;
             case 'flex':
-                $l = strip_tags($value);
+                if (is_string($value)) {
+                    $l = strip_tags($value);
+                }
+                break;
+            case 'language':
+                $l = $value;
+                if ($uid) {
+                    $pageId = (int)($table === 'pages' ? $uid : (static::getRecordWSOL($table, (int)$uid, 'pid')['pid'] ?? 0));
+                    $languageTitle = GeneralUtility::makeInstance(TranslationConfigurationProvider::class)
+                        ->getSystemLanguages($pageId)[(int)$value]['title'] ?? '';
+                    if ($languageTitle !== '') {
+                        $l = $languageTitle;
+                    }
+                }
                 break;
             default:
                 if ($defaultPassthrough) {
@@ -2074,14 +1768,61 @@ class BackendUtility
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_befunc.php']['postProcessValue'] ?? [] as $_funcRef) {
             $params = [
                 'value' => $l,
-                'colConf' => $theColConf
+                'colConf' => $theColConf,
             ];
             $l = GeneralUtility::callUserFunction($_funcRef, $params, $null);
         }
-        if ($fixed_lgd_chars) {
-            return GeneralUtility::fixed_lgd_cs($l, $fixed_lgd_chars);
+        if ($fixed_lgd_chars && $l) {
+            return GeneralUtility::fixed_lgd_cs((string)$l, $fixed_lgd_chars);
         }
         return $l;
+    }
+
+    /**
+     * Helper method to fetch all labels for all relations of processed Values.
+     *
+     * @param array $theColConf
+     * @param string $table
+     * @param string|int|null $recordId
+     * @param string|int $value
+     * @param bool $noRecordLookup
+     * @return array
+     */
+    protected static function resolveRelationLabels(array $theColConf, string $table, $recordId, $value, bool $noRecordLookup): array
+    {
+        $finalValues = [];
+
+        $relationHandler = GeneralUtility::makeInstance(RelationHandler::class);
+        $relationHandler->registerNonTableValues = (bool)($theColConf['allowNonIdValues'] ?? false);
+        $relationHandler->start(
+            $value,
+            $theColConf['allowed'] ?? $theColConf['foreign_table'] ?? '',
+            $theColConf['MM'] ?? '',
+            $recordId,
+            $table,
+            $theColConf
+        );
+
+        if ($noRecordLookup) {
+            $finalValues = array_column($relationHandler->itemArray, 'id');
+        } else {
+            $relationHandler->getFromDB();
+            foreach ($relationHandler->getResolvedItemArray() as $item) {
+                $relationRecord = $item['record'];
+                static::workspaceOL($item['table'], $relationRecord);
+                if (!is_array($relationRecord)) {
+                    $finalValues[] = '[' . $item['uid'] . ']';
+                } else {
+                    $title = static::getRecordTitle($item['table'], $relationRecord);
+                    if ($theColConf['foreign_table_prefix'] ?? null) {
+                        $title = static::getLanguageService()->sL($theColConf['foreign_table_prefix']) . $title;
+                    }
+                    $finalValues[] = $title;
+                }
+            }
+        }
+
+        return $finalValues;
     }
 
     /**
@@ -2109,7 +1850,7 @@ class BackendUtility
         $fVnew = self::getProcessedValue($table, $fN, $fV, $fixed_lgd_chars, true, false, $uid, $forceResult, $pid);
         if (!isset($fVnew)) {
             if (is_array($GLOBALS['TCA'][$table])) {
-                if ($fN == $GLOBALS['TCA'][$table]['ctrl']['tstamp'] || $fN == $GLOBALS['TCA'][$table]['ctrl']['crdate']) {
+                if ($fN == ($GLOBALS['TCA'][$table]['ctrl']['tstamp'] ?? 0) || $fN == ($GLOBALS['TCA'][$table]['ctrl']['crdate'] ?? 0)) {
                     $fVnew = self::datetime((int)$fV);
                 } elseif ($fN === 'pid') {
                     // Fetches the path with no regard to the users permissions to select pages.
@@ -2132,10 +1873,14 @@ class BackendUtility
      * @param array $fields Preset fields (must include prefix if that is used)
      * @return string List of fields.
      * @internal should only be used from within TYPO3 Core
+     * @todo: Consider dropping this method: It is used only twice and may select not actually needed fields.
+     *        Also, the CSV string return is unfortunate. Consuming callers know better what they actually need,
+     *        this method should be inlined to consumers instead.
      */
     public static function getCommonSelectFields($table, $prefix = '', $fields = [])
     {
         $fields[] = $prefix . 'uid';
+        $fields[] = $prefix . 'pid';
         if (isset($GLOBALS['TCA'][$table]['ctrl']['label']) && $GLOBALS['TCA'][$table]['ctrl']['label'] != '') {
             $fields[] = $prefix . $GLOBALS['TCA'][$table]['ctrl']['label'];
         }
@@ -2148,7 +1893,6 @@ class BackendUtility
         if (static::isTableWorkspaceEnabled($table)) {
             $fields[] = $prefix . 't3ver_state';
             $fields[] = $prefix . 't3ver_wsid';
-            $fields[] = $prefix . 't3ver_count';
         }
         if (!empty($GLOBALS['TCA'][$table]['ctrl']['selicon_field'])) {
             $fields[] = $prefix . $GLOBALS['TCA'][$table]['ctrl']['selicon_field'];
@@ -2193,22 +1937,24 @@ class BackendUtility
         $output = [
             'description' => null,
             'title' => null,
-            'moreInfo' => false
+            'moreInfo' => false,
         ];
         if (isset($GLOBALS['TCA_DESCR'][$table]['columns'][$field]) && is_array($GLOBALS['TCA_DESCR'][$table]['columns'][$field])) {
             $data = $GLOBALS['TCA_DESCR'][$table]['columns'][$field];
             // Add alternative title, if defined
-            if ($data['alttitle']) {
+            if ($data['alttitle'] ?? false) {
                 $output['title'] = $data['alttitle'];
             }
             // If we have more information to show and access to the cshmanual
-            if (($data['image_descr'] || $data['seeAlso'] || $data['details'] || $data['syntax'])
+            // This is effectively a long list of ORs, but also allows for any to be unset. The first one set and truthy
+            // will evaluate the whole chain to true.
+            if (($data['image_descr'] ?? $data['seeAlso'] ?? $data['details'] ?? $data['syntax'] ?? false)
                 && static::getBackendUserAuthentication()->check('modules', 'help_cshmanual')
             ) {
                 $output['moreInfo'] = true;
             }
             // Add description
-            if ($data['description']) {
+            if ($data['description'] ?? null) {
                 $output['description'] = $data['description'];
             }
         }
@@ -2235,13 +1981,12 @@ class BackendUtility
         }
         // Add see also arrow if we have more info
         if ($helpTextArray['moreInfo']) {
-            /** @var IconFactory $iconFactory */
             $iconFactory = GeneralUtility::makeInstance(IconFactory::class);
             $arrow = $iconFactory->getIcon('actions-view-go-forward', Icon::SIZE_SMALL)->render();
         }
         // Wrap description and arrow in p tag
         if ($helpTextArray['description'] !== null || $arrow) {
-            $output .= '<p class="help-short">' . nl2br(htmlspecialchars($helpTextArray['description'])) . $arrow . '</p>';
+            $output .= '<p class="help-short">' . nl2br(htmlspecialchars((string)$helpTextArray['description'])) . $arrow . '</p>';
         }
         return $output;
     }
@@ -2276,7 +2021,7 @@ class BackendUtility
                 $abbrClassAdd = ' help-teaser-icon';
             }
             $text = '<abbr class="help-teaser' . $abbrClassAdd . '">' . $text . '</abbr>';
-            $wrappedText = '<span class="help-link" data-table="' . $table . '" data-field="' . $field . '"';
+            $wrappedText = '<span class="help-link" data-table="' . $table . '" data-field="' . $field . '" data-bs-content="<p></p>"';
             // The overload array may provide a title and a description
             // If either one is defined, add them to the "data" attributes
             if ($hasHelpTextOverload) {
@@ -2306,8 +2051,8 @@ class BackendUtility
     public static function cshItem($table, $field, $_ = '', $wrap = '')
     {
         static::getLanguageService()->loadSingleTableDescription($table);
-        if (is_array($GLOBALS['TCA_DESCR'][$table])
-            && is_array($GLOBALS['TCA_DESCR'][$table]['columns'][$field])
+        if (is_array($GLOBALS['TCA_DESCR'][$table] ?? null)
+            && is_array($GLOBALS['TCA_DESCR'][$table]['columns'][$field] ?? null)
         ) {
             // Creating short description
             $output = self::wrapInHelp($table, $field);
@@ -2318,29 +2063,6 @@ class BackendUtility
             return $output;
         }
         return '';
-    }
-
-    /**
-     * Returns a JavaScript string (for an onClick handler) which will load the EditDocumentController script that shows the form for editing of the record(s) you have send as params.
-     * REMEMBER to always htmlspecialchar() content in href-properties to ampersands get converted to entities (XHTML requirement and XSS precaution)
-     *
-     * @param string $params Parameters sent along to EditDocumentController. This requires a much more details description which you must seek in Inside TYPO3s documentation of the FormEngine API. And example could be '&edit[pages][123] = edit' which will show edit form for page record 123.
-     * @param string $_ (unused)
-     * @param string $requestUri An optional returnUrl you can set - automatically set to REQUEST_URI.
-     *
-     * @return string
-     * @deprecated will be removed in TYPO3 v11.
-     */
-    public static function editOnClick($params, $_ = '', $requestUri = '')
-    {
-        trigger_error(__METHOD__ . ' has been marked as deprecated and will be removed in TYPO3 v11. Consider using regular links and use the UriBuilder API instead.', E_USER_DEPRECATED);
-        if ($requestUri == -1) {
-            $returnUrl = 'T3_THIS_LOCATION';
-        } else {
-            $returnUrl = GeneralUtility::quoteJSvalue(rawurlencode($requestUri ?: GeneralUtility::getIndpEnv('REQUEST_URI')));
-        }
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        return 'window.location.href=' . GeneralUtility::quoteJSvalue((string)$uriBuilder->buildUriFromRoute('record_edit') . $params . '&returnUrl=') . '+' . $returnUrl . '; return false;';
     }
 
     /**
@@ -2355,6 +2077,7 @@ class BackendUtility
      * @param string $additionalGetVars Additional GET variables.
      * @param bool $switchFocus If TRUE, then the preview window will gain the focus.
      * @return string
+     * @deprecated Use TYPO3\CMS\Backend\Routing\PreviewUriBuilder instead, will be removed in TYPO3 v12.0
      */
     public static function viewOnClick(
         $pageUid,
@@ -2365,6 +2088,10 @@ class BackendUtility
         $additionalGetVars = '',
         $switchFocus = true
     ) {
+        trigger_error(
+            'Using BackendUtility::viewOnClick() is deprecated, use TYPO3\CMS\Backend\Routing\PreviewUriBuilder instead.',
+            E_USER_DEPRECATED
+        );
         try {
             $previewUrl = self::getPreviewUrl(
                 $pageUid,
@@ -2463,7 +2190,7 @@ class BackendUtility
                     RouterInterface::ABSOLUTE_URL
                 );
             } catch (\InvalidArgumentException | InvalidRouteArgumentsException $e) {
-                throw new UnableToLinkToPageException('The page ' . $pageUid . ' had no proper connection to a site, no link could be built.', 1559794914);
+                throw new UnableToLinkToPageException(sprintf('The link to the page with ID "%d" could not be generated: %s', $pageUid, $e->getMessage()), 1559794914, $e);
             }
         }
 
@@ -2500,12 +2227,12 @@ class BackendUtility
      * @param int|string $uid If icon is for database record this is the UID for the
      * record from $table or identifier for sys_file record
      * @param string $context Set tree if menu is called from tree view
-     * @param string $_addParams NOT IN USE
-     * @param string $_enDisItems NOT IN USE
+     * @param string $_addParams NOT IN USE Deprecated since TYPO3 11, will be removed in TYPO3 12.
+     * @param string $_enDisItems NOT IN USE Deprecated since TYPO3 11, will be removed in TYPO3 12.
      * @param bool $returnTagParameters If set, will return only the onclick
-     * JavaScript, not the whole link.
+     * JavaScript, not the whole link. Deprecated since TYPO3 11, will be removed in TYPO3 12.
      *
-     * @return string The link wrapped input string.
+     * @return string|array The link wrapped input string.
      */
     public static function wrapClickMenuOnIcon(
         $content,
@@ -2516,78 +2243,57 @@ class BackendUtility
         $_enDisItems = '',
         $returnTagParameters = false
     ) {
-        $tagParameters = [
-            'class' => 't3js-contextmenutrigger',
-            'data-table' => $table,
-            'data-uid' => (string)$uid,
-            'data-context' => $context
-        ];
+        $tagParameters = self::getClickMenuOnIconTagParameters((string)$table, $uid, (string)$context);
 
+        if ($_addParams !== '') {
+            trigger_error('Calling BackendUtility::wrapClickMenuOnIcon() with unused 5th parameter is deprecated and will be removed in v12.', E_USER_DEPRECATED);
+        }
+        if ($_enDisItems !== '') {
+            trigger_error('Calling BackendUtility::wrapClickMenuOnIcon() with unused 6th parameter is deprecated and will be removed in v12.', E_USER_DEPRECATED);
+        }
         if ($returnTagParameters) {
+            trigger_error('Calling BackendUtility::wrapClickMenuOnIcon() with 7th parameter set to true is deprecated and will be removed in v12. Please use BackendUtility::getClickMenuOnIconTagParameters() instead.', E_USER_DEPRECATED);
             return $tagParameters;
         }
         return '<a href="#" ' . GeneralUtility::implodeAttributes($tagParameters, true) . '>' . $content . '</a>';
     }
 
     /**
+     * @param string $table Table name/File path. If the icon is for a database
+     * record, enter the tablename from $GLOBALS['TCA']. If a file then enter
+     * the absolute filepath
+     * @param int|string $uid If icon is for database record this is the UID for the
+     * record from $table or identifier for sys_file record
+     * @param string $context Set tree if menu is called from tree view
+     * @return array
+     */
+    public static function getClickMenuOnIconTagParameters(string $table, $uid = 0, string $context = ''): array
+    {
+        return [
+            'class' => 't3js-contextmenutrigger',
+            'data-table' => $table,
+            'data-uid' => (string)$uid,
+            'data-context' => $context,
+        ];
+    }
+
+    /**
      * Returns a URL with a command to TYPO3 Datahandler
      *
      * @param string $parameters Set of GET params to send. Example: "&cmd[tt_content][123][move]=456" or "&data[tt_content][123][hidden]=1&data[tt_content][123][title]=Hello%20World
-     * @param string|int $redirectUrl Redirect URL, default is to use GeneralUtility::getIndpEnv('REQUEST_URI'), -1 means to generate an URL for JavaScript using T3_THIS_LOCATION
+     * @param string $redirectUrl Redirect URL, default is to use $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri()
      * @return string
      */
     public static function getLinkToDataHandlerAction($parameters, $redirectUrl = '')
     {
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         $url = (string)$uriBuilder->buildUriFromRoute('tce_db') . $parameters . '&redirect=';
-        if ((int)$redirectUrl === -1) {
-            trigger_error('Generating URLs to DataHandler for JavaScript click handlers is deprecated. Consider using the href attribute instead.', E_USER_DEPRECATED);
-            $url = GeneralUtility::quoteJSvalue($url) . '+T3_THIS_LOCATION';
-        } else {
-            $url .= rawurlencode((string)($redirectUrl ?: GeneralUtility::getIndpEnv('REQUEST_URI')));
-        }
+        $url .= rawurlencode($redirectUrl ?: $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getRequestUri());
         return $url;
     }
 
     /**
-     * Builds the frontend view domain for a given page ID with a given root
-     * line.
-     *
-     * @param int $pageId The page ID to use, must be > 0
-     * @param array|null $rootLine The root line structure to use
-     * @return string The full domain including the protocol http:// or https://, but without the trailing '/'
-     * @deprecated since TYPO3 v10.0, will be removed in TYPO3 v11.0. Use PageRouter instead.
-     */
-    public static function getViewDomain($pageId, $rootLine = null)
-    {
-        trigger_error('BackendUtility::getViewDomain() will be removed in TYPO3 v11.0. Use a Site and its PageRouter to link to a page directly', E_USER_DEPRECATED);
-        $domain = rtrim(GeneralUtility::getIndpEnv('TYPO3_SITE_URL'), '/');
-        if (!is_array($rootLine)) {
-            $rootLine = self::BEgetRootLine($pageId);
-        }
-        // Checks alternate domains
-        if (!empty($rootLine)) {
-            try {
-                $site = GeneralUtility::makeInstance(SiteFinder::class)
-                    ->getSiteByPageId((int)$pageId, $rootLine);
-                $uri = $site->getBase();
-            } catch (SiteNotFoundException $e) {
-                // Just use the current domain
-                $uri = new Uri($domain);
-                // Append port number if lockSSLPort is not the standard port 443
-                $portNumber = (int)$GLOBALS['TYPO3_CONF_VARS']['BE']['lockSSLPort'];
-                if ($portNumber > 0 && $portNumber !== 443 && $portNumber < 65536 && $uri->getScheme() === 'https') {
-                    $uri = $uri->withPort((int)$portNumber);
-                }
-            }
-            return (string)$uri;
-        }
-        return $domain;
-    }
-
-    /**
      * Returns a selector box "function menu" for a module
-     * See Inside TYPO3 for details about how to use / make Function menus
      *
      * @param mixed $mainParams The "&id=" parameter value to be sent to the module, but it can be also a parameter array which will be passed instead of the &id=...
      * @param string $elementName The form elements name, probably something like "SET[...]
@@ -2604,7 +2310,7 @@ class BackendUtility
         $menuItems,
         $script = '',
         $addParams = ''
-    ) {
+    ): string {
         if (!is_array($menuItems) || count($menuItems) <= 1) {
             return '';
         }
@@ -2623,7 +2329,7 @@ class BackendUtility
             // relies on module 'TYPO3/CMS/Backend/ActionDispatcher'
             $attributes = GeneralUtility::implodeAttributes([
                 'name' => $elementName,
-                'class' => 'form-control',
+                'class' => 'form-select mb-3',
                 'data-menu-identifier' => $dataMenuIdentifier,
                 'data-global-event' => 'change',
                 'data-action-navigate' => '$data=~s/$value/',
@@ -2683,9 +2389,9 @@ class BackendUtility
                 'data-navigate-value' => $scriptUrl . '&' . $elementName . '=${value}',
             ], true);
             return '
-			<div class="form-group">
+			<div class="input-group">
 				<!-- Function Menu of module -->
-				<select class="form-control input-sm" ' . $attributes . '>
+				<select class="form-select" ' . $attributes . '>
 					' . implode(LF, $options) . '
 				</select>
 			</div>
@@ -2700,7 +2406,7 @@ class BackendUtility
      *
      * @param mixed $mainParams $id is the "&id=" parameter value to be sent to the module, but it can be also a parameter array which will be passed instead of the &id=...
      * @param string $elementName The form elements name, probably something like "SET[...]
-     * @param string $currentValue The value to be selected currently.
+     * @param string|bool $currentValue The value to be selected currently.
      * @param string $script The script to send the &id to, if empty it's automatically found
      * @param string $addParams Additional parameters to pass to the script.
      * @param string $tagParams Additional attributes for the checkbox input tag
@@ -2719,7 +2425,7 @@ class BackendUtility
         $scriptUrl = self::buildScriptUrl($mainParams, $addParams, $script);
         $attributes = GeneralUtility::implodeAttributes([
             'type' => 'checkbox',
-            'class' => 'checkbox',
+            'class' => 'form-check-input',
             'name' => $elementName,
             'value' => '1',
             'data-global-event' => 'change',
@@ -2746,6 +2452,7 @@ class BackendUtility
      * @param string $addParams Additional parameters to pass to the script.
      * @return string HTML code for input text field.
      * @see getFuncMenu()
+     * @todo not used at least since TYPO3 v9, drop in TYPO3 v12.0
      */
     public static function getFuncInput(
         $mainParams,
@@ -2767,21 +2474,24 @@ class BackendUtility
      * @param string $addParams Additional parameters to pass to the script.
      * @param string $script The script to send the &id to, if empty it's automatically found
      * @return string The complete script URL
+     * @todo Check if this can be removed or replaced by routing
      */
     protected static function buildScriptUrl($mainParams, $addParams, $script = '')
     {
         if (!is_array($mainParams)) {
             $mainParams = ['id' => $mainParams];
         }
-        if (!$script) {
-            $script = PathUtility::basename(Environment::getCurrentScript());
-        }
 
-        if ($routePath = GeneralUtility::_GP('route')) {
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ($route = $GLOBALS['TYPO3_REQUEST']->getAttribute('route')) instanceof Route
+        ) {
             $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-            $scriptUrl = (string)$uriBuilder->buildUriFromRoutePath($routePath, $mainParams);
+            $scriptUrl = (string)$uriBuilder->buildUriFromRoute($route->getOption('_identifier'), $mainParams);
             $scriptUrl .= $addParams;
         } else {
+            if (!$script) {
+                $script = PathUtility::basename(Environment::getCurrentScript());
+            }
             $scriptUrl = $script . HttpUtility::buildQueryString($mainParams, '?') . $addParams;
         }
 
@@ -2794,25 +2504,30 @@ class BackendUtility
      *
      * @param string $set Key to set the update signal. When setting, this value contains strings telling WHAT to set. At this point it seems that the value "updatePageTree" is the only one it makes sense to set. If empty, all update signals will be removed.
      * @param mixed $params Additional information for the update signal, used to only refresh a branch of the tree
-     * @see BackendUtility::getUpdateSignalCode()
+     * @see BackendUtility::getUpdateSignalDetails()
      */
     public static function setUpdateSignal($set = '', $params = '')
     {
+        // A CLI use does not need to update the pagetree or anything else
+        // Otherwise DataHandler hook in EXT:redirects in SlugService will throw an error
+        if (Environment::isCli()) {
+            return;
+        }
         $beUser = static::getBackendUserAuthentication();
         $modData = $beUser->getModuleData(
-            \TYPO3\CMS\Backend\Utility\BackendUtility::class . '::getUpdateSignal',
+            BackendUtility::class . '::getUpdateSignal',
             'ses'
         );
         if ($set) {
             $modData[$set] = [
                 'set' => $set,
-                'parameter' => $params
+                'parameter' => $params,
             ];
         } else {
             // clear the module data
             $modData = [];
         }
-        $beUser->pushModuleData(\TYPO3\CMS\Backend\Utility\BackendUtility::class . '::getUpdateSignal', $modData);
+        $beUser->pushModuleData(BackendUtility::class . '::getUpdateSignal', $modData);
     }
 
     /**
@@ -2821,12 +2536,13 @@ class BackendUtility
      *
      * @return string HTML javascript code
      * @see BackendUtility::setUpdateSignal()
+     * @internal use getUpdateSignalDetails() instead, will be deprecated in TYPO3 v12.0
      */
     public static function getUpdateSignalCode()
     {
         $signals = [];
         $modData = static::getBackendUserAuthentication()->getModuleData(
-            \TYPO3\CMS\Backend\Utility\BackendUtility::class . '::getUpdateSignal',
+            BackendUtility::class . '::getUpdateSignal',
             'ses'
         );
         if (empty($modData)) {
@@ -2845,15 +2561,14 @@ class BackendUtility
                 switch ($set) {
                     case 'updatePageTree':
                         $signals[] = '
-								if (top && top.TYPO3.Backend && top.TYPO3.Backend.NavigationContainer.PageTree) {
-									top.TYPO3.Backend.NavigationContainer.PageTree.refreshTree();
-								}
-							';
+								if (top) {
+									top.document.dispatchEvent(new CustomEvent("typo3:pagetree:refresh"));
+								}';
                         break;
                     case 'updateFolderTree':
                         $signals[] = '
-								if (top && top.nav_frame && top.nav_frame.location) {
-									top.nav_frame.location.reload(true);
+								if (top) {
+									top.document.dispatchEvent(new CustomEvent("typo3:filestoragetree:refresh"));
 								}';
                         break;
                     case 'updateModuleMenu':
@@ -2878,10 +2593,79 @@ class BackendUtility
     }
 
     /**
+     * Gets instructions for update signals (e.g. page tree shall be refreshed,
+     * since some page title has been modified during the current HTTP request).
+     *
+     * @return array{html: list<string>, script: list<string>}
+     * @see BackendUtility::setUpdateSignal()
+     */
+    public static function getUpdateSignalDetails(): array
+    {
+        $details = [
+            'html' => [],
+            // @todo deprecate inline JavaScript in TYPO3 v12.0
+            'script' => [],
+        ];
+        $modData = static::getBackendUserAuthentication()->getModuleData(
+            BackendUtility::class . '::getUpdateSignal',
+            'ses'
+        );
+        if (empty($modData)) {
+            return $details;
+        }
+        // Hook: Allows to let TYPO3 execute your JS code
+        $updateSignals = $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_befunc.php']['updateSignalHook'] ?? [];
+        // Loop through all setUpdateSignals and get the JS code
+        foreach ($modData as $set => $val) {
+            if (isset($updateSignals[$set])) {
+                $params = ['set' => $set, 'parameter' => $val['parameter'], 'JScode' => '', 'html' => ''];
+                $ref = null;
+                GeneralUtility::callUserFunction($updateSignals[$set], $params, $ref);
+                // @todo verify and adjust documentation
+                if (!empty($params['html'])) {
+                    $details['html'][] = $params['html'];
+                } elseif (!empty($params['JScode'])) {
+                    // @todo deprecate in TYPO3 v12.0, avoid inline JavaScript
+                    $details['script'][] = $params['JScode'];
+                }
+            } else {
+                switch ($set) {
+                    case 'updatePageTree':
+                        $details['html'][] = ImmediateActionElement::dispatchCustomEvent(
+                            'typo3:pagetree:refresh',
+                            null,
+                            true
+                        );
+                        break;
+                    case 'updateFolderTree':
+                        $details['html'][] = ImmediateActionElement::dispatchCustomEvent(
+                            'typo3:filestoragetree:refresh',
+                            null,
+                            true
+                        );
+                        break;
+                    case 'updateModuleMenu':
+                        $details['html'][] = ImmediateActionElement::forAction(
+                            'TYPO3.ModuleMenu.App.refreshMenu',
+                        );
+                        break;
+                    case 'updateTopbar':
+                        $details['html'][] = ImmediateActionElement::forAction(
+                            'TYPO3.Backend.Topbar.refresh'
+                        );
+                        break;
+                }
+            }
+        }
+        // reset update signals
+        self::setUpdateSignal();
+        return $details;
+    }
+
+    /**
      * Returns an array which is most backend modules becomes MOD_SETTINGS containing values from function menus etc. determining the function of the module.
      * This is kind of session variable management framework for the backend users.
      * If a key from MOD_MENU is set in the CHANGED_SETTINGS array (eg. a value is passed to the script from the outside), this value is put into the settings-array
-     * Ultimately, see Inside TYPO3 for how to use this function in relation to your modules.
      *
      * @param array $MOD_MENU MOD_MENU is an array that defines the options in menus.
      * @param array $CHANGED_SETTINGS CHANGED_SETTINGS represents the array used when passing values to the script from the menus.
@@ -2907,7 +2691,11 @@ class BackendUtility
             $changed = 0;
             if (!is_array($settings)) {
                 $changed = 1;
-                $settings = [];
+                $settings = [
+                    'function' => null,
+                    'language' => null,
+                    'constant_editor_cat' => null,
+                ];
             }
             if (is_array($MOD_MENU)) {
                 foreach ($MOD_MENU as $key => $var) {
@@ -2920,7 +2708,7 @@ class BackendUtility
                                 $changed = 1;
                             }
                         } else {
-                            if ((string)$settings[$key] !== (string)$CHANGED_SETTINGS[$key]) {
+                            if ((string)($settings[$key] ?? '') !== (string)($CHANGED_SETTINGS[$key] ?? '')) {
                                 $settings[$key] = $CHANGED_SETTINGS[$key];
                                 $changed = 1;
                             }
@@ -2929,7 +2717,7 @@ class BackendUtility
                     // If the $var is an array, which denotes the existence of a menu, we check if the value is permitted
                     if (is_array($var) && (!$dontValidateList || !GeneralUtility::inList($dontValidateList, $key))) {
                         // If the setting is an array or not present in the menu-array, MOD_MENU, then the default value is inserted.
-                        if (is_array($settings[$key]) || !isset($MOD_MENU[$key][$settings[$key]])) {
+                        if (is_array($settings[$key] ?? null) || !isset($MOD_MENU[$key][$settings[$key] ?? null])) {
                             $settings[$key] = (string)key($var);
                             $changed = 1;
                         }
@@ -2979,7 +2767,7 @@ class BackendUtility
                     'record_table' => $table,
                     'record_uid' => $uid,
                     'username' => $beUser->user['username'],
-                    'record_pid' => $pid
+                    'record_pid' => $pid,
                 ];
                 GeneralUtility::makeInstance(ConnectionPool::class)
                     ->getConnectionForTable('sys_lockedrecords')
@@ -3029,21 +2817,30 @@ class BackendUtility
                         'sys_lockedrecords.userid',
                         $queryBuilder->createNamedParameter(
                             static::getBackendUserAuthentication()->user['uid'],
-                            \PDO::PARAM_INT
+                            Connection::PARAM_INT
                         )
                     ),
                     $queryBuilder->expr()->gt(
                         'sys_lockedrecords.tstamp',
                         $queryBuilder->createNamedParameter(
                             $GLOBALS['EXEC_TIME'] - 2 * 3600,
-                            \PDO::PARAM_INT
+                            Connection::PARAM_INT
                         )
                     )
                 )
-                ->execute();
+                ->executeQuery();
 
             $lang = static::getLanguageService();
-            while ($row = $result->fetch()) {
+            while ($row = $result->fetchAssociative()) {
+                $row += [
+                    'userid' => 0,
+                    'record_pid' => 0,
+                    'feuserid' => 0,
+                    'username' => '',
+                    'record_table' => '',
+                    'record_uid' => 0,
+
+                ];
                 // Get the type of the user that locked this record:
                 if ($row['userid']) {
                     $userTypeLabel = 'beUser';
@@ -3054,11 +2851,8 @@ class BackendUtility
                 }
                 $userType = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.' . $userTypeLabel);
                 // Get the username (if available):
-                if ($row['username']) {
-                    $userName = $row['username'];
-                } else {
-                    $userName = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.unknownUser');
-                }
+                $userName = ($row['username'] ?? '') ?: $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.unknownUser');
+
                 $lockedRecords[$row['record_table'] . ':' . $row['record_uid']] = $row;
                 $lockedRecords[$row['record_table'] . ':' . $row['record_uid']]['msg'] = sprintf(
                     $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.lockedRecordUser'),
@@ -3070,7 +2864,7 @@ class BackendUtility
                     )
                 );
                 if ($row['record_pid'] && !isset($lockedRecords[$row['record_table'] . ':' . $row['record_pid']])) {
-                    $lockedRecords['pages:' . $row['record_pid']]['msg'] = sprintf(
+                    $lockedRecords['pages:' . ($row['record_pid'] ?? '')]['msg'] = sprintf(
                         $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.lockedRecordUser_content'),
                         $userType,
                         $userName,
@@ -3097,10 +2891,9 @@ class BackendUtility
      */
     public static function getTCEFORM_TSconfig($table, $row)
     {
-        self::fixVersioningPid($table, $row);
         $res = [];
         // Get main config for the table
-        [$TScID, $cPid] = self::getTSCpid($table, $row['uid'], $row['pid']);
+        [$TScID, $cPid] = self::getTSCpid($table, $row['uid'] ?? 0, $row['pid'] ?? 0);
         if ($TScID >= 0) {
             $tsConfig = static::getPagesTSconfig($TScID)['TCEFORM.'][$table . '.'] ?? [];
             $typeVal = self::getTCAtypeValue($table, $row);
@@ -3109,14 +2902,14 @@ class BackendUtility
                     $fieldN = substr($key, 0, -1);
                     $res[$fieldN] = $val;
                     unset($res[$fieldN]['types.']);
-                    if ((string)$typeVal !== '' && is_array($val['types.'][$typeVal . '.'])) {
+                    if ((string)$typeVal !== '' && is_array($val['types.'][$typeVal . '.'] ?? false)) {
                         ArrayUtility::mergeRecursiveWithOverrule($res[$fieldN], $val['types.'][$typeVal . '.']);
                     }
                 }
             }
         }
         $res['_CURRENT_PID'] = $cPid;
-        $res['_THIS_UID'] = $row['uid'];
+        $res['_THIS_UID'] = $row['uid'] ?? 0;
         // So the row will be passed to foreign_table_where_query()
         $res['_THIS_ROW'] = $row;
         return $res;
@@ -3125,13 +2918,11 @@ class BackendUtility
     /**
      * Find the real PID of the record (with $uid from $table).
      * This MAY be impossible if the pid is set as a reference to the former record or a page (if two records are created at one time).
-     * NOTICE: Make sure that the input PID is never negative because the record was an offline version!
-     * Therefore, you should always use BackendUtility::fixVersioningPid($table,$row); on the data you input before calling this function!
      *
      * @param string $table Table name
      * @param int $uid Record uid
      * @param int|string $pid Record pid, could be negative then pointing to a record from same table whose pid to find and return
-     * @return int
+     * @return int|null
      * @internal
      * @see \TYPO3\CMS\Core\DataHandling\DataHandler::copyRecord()
      * @see \TYPO3\CMS\Backend\Utility\BackendUtility::getTSCpid()
@@ -3223,12 +3014,47 @@ class BackendUtility
      * @param string $spKey softRef parser key
      * @return mixed If available, returns Soft link parser object, otherwise false.
      * @internal should only be used from within TYPO3 Core
+     * @deprecated will be removed in TYPO3 v12.0. Use SoftReferenceParserFactory->getSoftReferenceParser instead.
      */
     public static function softRefParserObj($spKey)
     {
+        trigger_error(
+            'BackendUtility::softRefParserObj will be removed in TYPO3 v12.0, use TYPO3\CMS\Core\DataHandling\SoftReference\SoftReferenceParserFactory->getSoftReferenceParser instead.',
+            E_USER_DEPRECATED
+        );
+
         $className = $GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['GLOBAL']['softRefParser'][$spKey] ?? false;
+        $obj = null;
         if ($className) {
-            return GeneralUtility::makeInstance($className);
+            $obj = GeneralUtility::makeInstance($className);
+        }
+        if (!$obj) {
+            try {
+                $obj = GeneralUtility::makeInstance(SoftReferenceParserFactory::class)->getSoftReferenceParser($spKey);
+            } catch (\OutOfBoundsException|\InvalidArgumentException $e) {
+                return false;
+            }
+        }
+        // Build a wrapper to call the API with the legacy findRef() call.
+        if ($obj) {
+            if ($obj instanceof SoftReferenceParserInterface && !method_exists($obj, 'findRef')) {
+                // Build a temporary class acting as a wrapper to call findRef() with the new API.
+                return new class ($obj) {
+                    private SoftReferenceParserInterface $parser;
+
+                    public function __construct(SoftReferenceParserInterface $obj)
+                    {
+                        $this->parser = $obj;
+                    }
+
+                    public function findRef($table, $field, $uid, $content, $parserKey, $spParams, $structurePath)
+                    {
+                        $this->parser->setParserKey($parserKey, $spParams);
+                        return $this->parser->parse($table, $field, $uid, $content, $structurePath)->toNullableArray();
+                    }
+                };
+            }
+            return $obj;
         }
         return false;
     }
@@ -3250,9 +3076,15 @@ class BackendUtility
      * @return array|bool Array where the parser key is the key and the value is the parameter string, FALSE if no parsers were found
      * @throws \InvalidArgumentException
      * @internal should only be used from within TYPO3 Core
+     * @deprecated will be removed in TYPO3 v12.0. Use SoftReferenceParserFactory->getParsersBySoftRefParserList instead.
      */
     public static function explodeSoftRefParserList($parserList)
     {
+        trigger_error(
+            'BackendUtility::explodeSoftRefParserList will be removed in TYPO3 v12.0, use TYPO3\CMS\Core\DataHandling\SoftReference\SoftReferenceParserFactory->getParsersBySoftRefParserList instead.',
+            E_USER_DEPRECATED
+        );
+
         // Return immediately if list is blank:
         if ((string)$parserList === '') {
             return false;
@@ -3313,37 +3145,35 @@ class BackendUtility
     public static function referenceCount($table, $ref, $msg = '', $count = null)
     {
         if ($count === null) {
-
             // Build base query
             $queryBuilder = static::getQueryBuilderForTable('sys_refindex');
             $queryBuilder
                 ->count('*')
                 ->from('sys_refindex')
                 ->where(
-                    $queryBuilder->expr()->eq('ref_table', $queryBuilder->createNamedParameter($table, \PDO::PARAM_STR)),
-                    $queryBuilder->expr()->eq('deleted', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT))
+                    $queryBuilder->expr()->eq('ref_table', $queryBuilder->createNamedParameter($table, Connection::PARAM_STR))
                 );
 
             // Look up the path:
             if ($table === '_FILE') {
-                if (!GeneralUtility::isFirstPartOfStr($ref, Environment::getPublicPath())) {
+                if (!str_starts_with($ref, Environment::getPublicPath())) {
                     return '';
                 }
 
                 $ref = PathUtility::stripPathSitePrefix($ref);
                 $queryBuilder->andWhere(
-                    $queryBuilder->expr()->eq('ref_string', $queryBuilder->createNamedParameter($ref, \PDO::PARAM_STR))
+                    $queryBuilder->expr()->eq('ref_string', $queryBuilder->createNamedParameter($ref, Connection::PARAM_STR))
                 );
             } else {
                 $queryBuilder->andWhere(
-                    $queryBuilder->expr()->eq('ref_uid', $queryBuilder->createNamedParameter($ref, \PDO::PARAM_INT))
+                    $queryBuilder->expr()->eq('ref_uid', $queryBuilder->createNamedParameter($ref, Connection::PARAM_INT))
                 );
                 if ($table === 'sys_file') {
                     $queryBuilder->andWhere($queryBuilder->expr()->neq('tablename', $queryBuilder->quote('sys_file_metadata')));
                 }
             }
 
-            $count = $queryBuilder->execute()->fetchColumn(0);
+            $count = $queryBuilder->executeQuery()->fetchOne();
         }
 
         if ($count) {
@@ -3362,9 +3192,9 @@ class BackendUtility
      */
     public static function translationCount($table, $ref, $msg = '')
     {
-        $count = null;
-        if ($GLOBALS['TCA'][$table]['ctrl']['languageField']
-            && $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField']
+        $count = 0;
+        if (($GLOBALS['TCA'][$table]['ctrl']['languageField'] ?? null)
+            && ($GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'] ?? null)
         ) {
             $queryBuilder = static::getQueryBuilderForTable($table);
             $queryBuilder->getRestrictions()
@@ -3377,25 +3207,21 @@ class BackendUtility
                 ->where(
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA'][$table]['ctrl']['transOrigPointerField'],
-                        $queryBuilder->createNamedParameter($ref, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($ref, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->neq(
                         $GLOBALS['TCA'][$table]['ctrl']['languageField'],
-                        $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                     )
                 )
-                ->execute()
-                ->fetchColumn(0);
+                ->executeQuery()
+                ->fetchOne();
         }
 
-        if ($count && $msg) {
-            return sprintf($msg, $count);
+        if ($count > 0) {
+            return $msg ? sprintf($msg, $count) : (string)$count;
         }
-
-        if ($count) {
-            return $msg ? sprintf($msg, $count) : $count;
-        }
-        return $msg ? '' : 0;
+        return $msg ? '' : '0';
     }
 
     /*******************************************
@@ -3423,95 +3249,88 @@ class BackendUtility
         $includeDeletedRecords = false,
         $row = null
     ) {
-        $realPid = 0;
-        $outputRows = [];
-        if (static::isTableWorkspaceEnabled($table)) {
-            if (is_array($row) && !$includeDeletedRecords) {
-                $row['_CURRENT_VERSION'] = true;
-                $realPid = $row['pid'];
-                $outputRows[] = $row;
-            } else {
-                // Select UID version:
-                $row = self::getRecord($table, $uid, $fields, '', !$includeDeletedRecords);
-                // Add rows to output array:
-                if ($row) {
-                    $row['_CURRENT_VERSION'] = true;
-                    $realPid = $row['pid'];
-                    $outputRows[] = $row;
-                }
-            }
-
-            $queryBuilder = static::getQueryBuilderForTable($table);
-            $queryBuilder->getRestrictions()->removeAll();
-
-            // build fields to select
-            $queryBuilder->select(...GeneralUtility::trimExplode(',', $fields));
-
-            $queryBuilder
-                ->from($table)
-                ->where(
-                    $queryBuilder->expr()->neq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)),
-                    $queryBuilder->expr()->eq('t3ver_oid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT))
-                )
-                ->orderBy('uid', 'DESC');
-
-            if (!$includeDeletedRecords) {
-                $queryBuilder->getRestrictions()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-            }
-
-            if ($workspace === 0) {
-                // Only in Live WS
-                $queryBuilder->andWhere(
-                    $queryBuilder->expr()->eq(
-                        't3ver_wsid',
-                        $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
-                    )
-                );
-            } elseif ($workspace !== null) {
-                // In Live WS and Workspace with given ID
-                $queryBuilder->andWhere(
-                    $queryBuilder->expr()->in(
-                        't3ver_wsid',
-                        $queryBuilder->createNamedParameter([0, (int)$workspace], Connection::PARAM_INT_ARRAY)
-                    )
-                );
-            }
-
-            $rows = $queryBuilder->execute()->fetchAll();
-
-            // Add rows to output array:
-            if (is_array($rows)) {
-                $outputRows = array_merge($outputRows, $rows);
-            }
-            // Set real-pid:
-            foreach ($outputRows as $idx => $oRow) {
-                $outputRows[$idx]['_REAL_PID'] = $realPid;
-            }
-            return $outputRows;
+        if (!static::isTableWorkspaceEnabled($table)) {
+            return null;
         }
-        return null;
+
+        $outputRows = [];
+        if (is_array($row) && !$includeDeletedRecords) {
+            $row['_CURRENT_VERSION'] = true;
+            $outputRows[] = $row;
+        } else {
+            // Select UID version:
+            $row = self::getRecord($table, $uid, $fields, '', !$includeDeletedRecords);
+            // Add rows to output array:
+            if ($row) {
+                $row['_CURRENT_VERSION'] = true;
+                $outputRows[] = $row;
+            }
+        }
+
+        $queryBuilder = static::getQueryBuilderForTable($table);
+        $queryBuilder->getRestrictions()->removeAll();
+
+        // build fields to select
+        $queryBuilder->select(...GeneralUtility::trimExplode(',', $fields));
+
+        $queryBuilder
+            ->from($table)
+            ->where(
+                $queryBuilder->expr()->neq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)),
+                $queryBuilder->expr()->eq('t3ver_oid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT))
+            )
+            ->orderBy('uid', 'DESC');
+
+        if (!$includeDeletedRecords) {
+            $queryBuilder->getRestrictions()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
+        }
+
+        if ($workspace === 0) {
+            // Only in Live WS
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->eq(
+                    't3ver_wsid',
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
+                )
+            );
+        } elseif ($workspace !== null) {
+            // In Live WS and Workspace with given ID
+            $queryBuilder->andWhere(
+                $queryBuilder->expr()->in(
+                    't3ver_wsid',
+                    $queryBuilder->createNamedParameter([0, (int)$workspace], Connection::PARAM_INT_ARRAY)
+                )
+            );
+        }
+
+        $rows = $queryBuilder->executeQuery()->fetchAllAssociative();
+
+        // Add rows to output array:
+        if (is_array($rows)) {
+            $outputRows = array_merge($outputRows, $rows);
+        }
+        return $outputRows;
     }
 
     /**
      * Find page-tree PID for versionized record
-     * Will look if the "pid" value of the input record is -1 and if the table supports versioning - if so,
-     * it will translate the -1 PID into the PID of the original record
      * Used whenever you are tracking something back, like making the root line.
      * Will only translate if the workspace of the input record matches that of the current user (unless flag set)
      * Principle; Record offline! => Find online?
      *
-     * If the record had its pid corrected to the online versions pid, then "_ORIG_pid" is set
-     * to the original pid value (-1 of course). The field "_ORIG_pid" is used by various other functions
-     * to detect if a record was in fact in a versionized branch.
+     * If the record had its pid corrected to the online versions pid,
+     * then "_ORIG_pid" is set for moved records to the PID of the moved location.
      *
      * @param string $table Table name
      * @param array $rr Record array passed by reference. As minimum, "pid" and "uid" fields must exist! "t3ver_oid", "t3ver_state" and "t3ver_wsid" is nice and will save you a DB query.
      * @param bool $ignoreWorkspaceMatch Ignore workspace match
      * @see PageRepository::fixVersioningPid()
      * @internal should only be used from within TYPO3 Core
+     * @deprecated will be removed in TYPO3 v12, use workspaceOL() or getRecordWSOL() directly to achieve the same result.
      */
     public static function fixVersioningPid($table, &$rr, $ignoreWorkspaceMatch = false)
     {
+        trigger_error('BackendUtility::fixVersioningPid() will be removed in TYPO3 v12, use BackendUtility::workspaceOL() or BackendUtility::getRecordWSOL() directly.', E_USER_DEPRECATED);
         if (!ExtensionManagementUtility::isLoaded('workspaces')) {
             return;
         }
@@ -3543,18 +3362,6 @@ class BackendUtility
             }
         }
         if ($oid && ($ignoreWorkspaceMatch || (static::getBackendUserAuthentication() instanceof BackendUserAuthentication && $workspaceId === (int)static::getBackendUserAuthentication()->workspace))) {
-            if ($incomingPid === null) {
-                // This can be removed, as this is the same for all versioned records
-                $onlineRecord = self::getRecord($table, $oid, 'pid');
-                if (is_array($onlineRecord)) {
-                    $rr['_ORIG_pid'] = $onlineRecord['pid'];
-                    $rr['pid'] = $onlineRecord['pid'];
-                }
-            } else {
-                // This can be removed, as this is the same for all versioned records (clearly obvious here)
-                $rr['_ORIG_pid'] = $incomingPid;
-                $rr['pid'] = $incomingPid;
-            }
             // Use moved PID in case of move pointer
             if ($versionState === VersionState::MOVE_POINTER) {
                 if ($incomingPid !== null) {
@@ -3570,129 +3377,86 @@ class BackendUtility
     }
 
     /**
-     * Workspace Preview Overlay
+     * Workspace Preview Overlay.
+     *
      * Generally ALWAYS used when records are selected based on uid or pid.
-     * If records are selected on other fields than uid or pid (eg. "email = ....")
-     * then usage might produce undesired results and that should be evaluated on individual basis.
      * Principle; Record online! => Find offline?
-     * Recently, this function has been modified so it MAY set $row to FALSE.
-     * This happens if a version overlay with the move-id pointer is found in which case we would like a backend preview.
-     * In other words, you should check if the input record is still an array afterwards when using this function.
+     * The function MAY set $row to FALSE. This happens if a moved record is given and
+     * $unsetMovePointers is set to true. In other words, you should check if the input record
+     * is still an array afterwards when using this function.
+     *
+     * If the versioned record is a moved record the "pid" value will then contain the newly moved location
+     * and "ORIG_pid" will contain the live pid.
      *
      * @param string $table Table name
-     * @param array $row Record array passed by reference. As minimum, the "uid" and  "pid" fields must exist! Fake fields cannot exist since the fields in the array is used as field names in the SQL look up. It would be nice to have fields like "t3ver_state" and "t3ver_mode_id" as well to avoid a new lookup inside movePlhOL().
+     * @param array $row Record by reference. At least "uid", "pid", "t3ver_oid" and "t3ver_state" must be set. Keys not prefixed with '_' are used as field names in SQL.
      * @param int $wsid Workspace ID, if not specified will use static::getBackendUserAuthentication()->workspace
      * @param bool $unsetMovePointers If TRUE the function does not return a "pointer" row for moved records in a workspace
      * @see fixVersioningPid()
      */
     public static function workspaceOL($table, &$row, $wsid = -99, $unsetMovePointers = false)
     {
-        if (!ExtensionManagementUtility::isLoaded('workspaces')) {
+        if (!ExtensionManagementUtility::isLoaded('workspaces') || !is_array($row) || !static::isTableWorkspaceEnabled($table)) {
             return;
         }
-        // If this is FALSE the placeholder is shown raw in the backend.
-        // I don't know if this move can be useful for users to toggle. Technically it can help debugging.
-        $previewMovePlaceholders = true;
+
         // Initialize workspace ID
-        if ($wsid == -99 && static::getBackendUserAuthentication() instanceof BackendUserAuthentication) {
-            $wsid = static::getBackendUserAuthentication()->workspace;
+        $wsid = (int)$wsid;
+        if ($wsid === -99 && static::getBackendUserAuthentication() instanceof BackendUserAuthentication) {
+            $wsid = (int)static::getBackendUserAuthentication()->workspace;
         }
-        // Check if workspace is different from zero and record is set:
-        if ($wsid !== 0 && is_array($row)) {
-            // Check if input record is a move-placeholder and if so, find the pointed-to live record:
-            $movePldSwap = null;
-            $orig_uid = 0;
-            $orig_pid = 0;
-            if ($previewMovePlaceholders) {
-                $orig_uid = $row['uid'];
-                $orig_pid = $row['pid'];
-                $movePldSwap = self::movePlhOL($table, $row);
+        if ($wsid === 0) {
+            // Return early if in live workspace
+            return;
+        }
+
+        // Check if input record is a moved record
+        $incomingRecordIsAMoveVersion = false;
+        if (isset($row['t3ver_oid'], $row['t3ver_state'])
+            && $row['t3ver_oid'] > 0
+            && (int)$row['t3ver_state'] === VersionState::MOVE_POINTER
+        ) {
+            // @todo: This handling needs a review, together with the 4th param $unsetMovePointers
+            $incomingRecordIsAMoveVersion = true;
+        }
+
+        $wsAlt = self::getWorkspaceVersionOfRecord(
+            $wsid,
+            $table,
+            $row['uid'],
+            implode(',', static::purgeComputedPropertyNames(array_keys($row)))
+        );
+
+        // If version was found, swap the default record with that one.
+        if (is_array($wsAlt)) {
+            // If t3ver_state is not found, then find it... (but we like best if it is here...)
+            if (!isset($wsAlt['t3ver_state'])) {
+                $stateRec = self::getRecord($table, $wsAlt['uid'], 't3ver_state');
+                $versionState = VersionState::cast($stateRec['t3ver_state']);
+            } else {
+                $versionState = VersionState::cast($wsAlt['t3ver_state']);
             }
-            $wsAlt = self::getWorkspaceVersionOfRecord(
-                $wsid,
-                $table,
-                $row['uid'],
-                implode(',', static::purgeComputedPropertyNames(array_keys($row)))
-            );
-            // If version was found, swap the default record with that one.
-            if (is_array($wsAlt)) {
-                // Check if this is in move-state:
-                if ($previewMovePlaceholders && !$movePldSwap && static::isTableWorkspaceEnabled($table) && $unsetMovePointers) {
-                    // Only for WS ver 2... (moving)
-                    // If t3ver_state is not found, then find it... (but we like best if it is here...)
-                    if (!isset($wsAlt['t3ver_state'])) {
-                        $stateRec = self::getRecord($table, $wsAlt['uid'], 't3ver_state');
-                        $versionState = VersionState::cast($stateRec['t3ver_state']);
-                    } else {
-                        $versionState = VersionState::cast($wsAlt['t3ver_state']);
-                    }
-                    if ($versionState->equals(VersionState::MOVE_POINTER)) {
-                        // @todo Same problem as frontend in versionOL(). See TODO point there.
-                        $row = false;
-                        return;
-                    }
+            // Check if this is in move-state
+            if ($versionState->equals(VersionState::MOVE_POINTER)) {
+                // @todo Same problem as frontend in versionOL(). See TODO point there and todo above.
+                if (!$incomingRecordIsAMoveVersion && $unsetMovePointers) {
+                    $row = false;
+                    return;
                 }
-                // Always correct PID from -1 to what it should be
-                if (isset($wsAlt['pid'])) {
-                    // Keep the old (-1) - indicates it was a version.
-                    $wsAlt['_ORIG_pid'] = $wsAlt['pid'];
-                    // Set in the online versions PID.
-                    $wsAlt['pid'] = $row['pid'];
-                }
-                // For versions of single elements or page+content, swap UID and PID
+                // When a moved record is found the "PID" value contains the newly moved location
+                // Whereas the _ORIG_pid field contains the PID of the live version
+                $wsAlt['_ORIG_pid'] = $row['pid'];
+            }
+            // Swap UID
+            if (!$versionState->equals(VersionState::NEW_PLACEHOLDER)) {
                 $wsAlt['_ORIG_uid'] = $wsAlt['uid'];
                 $wsAlt['uid'] = $row['uid'];
-                // Backend css class:
-                $wsAlt['_CSSCLASS'] = 'ver-element';
-                // Changing input record to the workspace version alternative:
-                $row = $wsAlt;
             }
-            // If the original record was a move placeholder, the uid and pid of that is preserved here:
-            if ($movePldSwap) {
-                $row['_MOVE_PLH'] = true;
-                $row['_MOVE_PLH_uid'] = $orig_uid;
-                $row['_MOVE_PLH_pid'] = $orig_pid;
-                // For display; To make the icon right for the placeholder vs. the original
-                $row['t3ver_state'] = (string)new VersionState(VersionState::MOVE_PLACEHOLDER);
-            }
+            // Backend css class:
+            $wsAlt['_CSSCLASS'] = 'ver-element';
+            // Changing input record to the workspace version alternative:
+            $row = $wsAlt;
         }
-    }
-
-    /**
-     * Checks if record is a move-placeholder (t3ver_state==VersionState::MOVE_PLACEHOLDER) and if so
-     * it will set $row to be the pointed-to live record (and return TRUE)
-     *
-     * @param string $table Table name
-     * @param array $row Row (passed by reference) - must be online record!
-     * @return bool TRUE if overlay is made.
-     * @see PageRepository::movePlhOl()
-     * @internal should only be used from within TYPO3 Core
-     */
-    public static function movePlhOL($table, &$row)
-    {
-        if (static::isTableWorkspaceEnabled($table)) {
-            // If t3ver_move_id or t3ver_state is not found, then find it... (but we like best if it is here...)
-            if (!isset($row['t3ver_move_id']) || !isset($row['t3ver_state'])) {
-                $moveIDRec = self::getRecord($table, $row['uid'], 't3ver_move_id, t3ver_state');
-                $moveID = $moveIDRec['t3ver_move_id'];
-                $versionState = VersionState::cast($moveIDRec['t3ver_state']);
-            } else {
-                $moveID = $row['t3ver_move_id'];
-                $versionState = VersionState::cast($row['t3ver_state']);
-            }
-            // Find pointed-to record.
-            if ($versionState->equals(VersionState::MOVE_PLACEHOLDER) && $moveID) {
-                if ($origRow = self::getRecord(
-                    $table,
-                    $moveID,
-                    implode(',', static::purgeComputedPropertyNames(array_keys($row)))
-                )) {
-                    $row = $origRow;
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     /**
@@ -3708,7 +3472,6 @@ class BackendUtility
     {
         if (ExtensionManagementUtility::isLoaded('workspaces')) {
             if ($workspace !== 0 && self::isTableWorkspaceEnabled($table)) {
-
                 // Select workspace version of record:
                 $queryBuilder = static::getQueryBuilderForTable($table);
                 $queryBuilder->getRestrictions()
@@ -3722,16 +3485,29 @@ class BackendUtility
                     ->from($table)
                     ->where(
                         $queryBuilder->expr()->eq(
-                            't3ver_oid',
-                            $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
-                        ),
-                        $queryBuilder->expr()->eq(
                             't3ver_wsid',
-                            $queryBuilder->createNamedParameter($workspace, \PDO::PARAM_INT)
+                            $queryBuilder->createNamedParameter($workspace, Connection::PARAM_INT)
+                        ),
+                        $queryBuilder->expr()->orX(
+                            // t3ver_state=1 does not contain a t3ver_oid, and returns itself
+                            $queryBuilder->expr()->andX(
+                                $queryBuilder->expr()->eq(
+                                    'uid',
+                                    $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
+                                ),
+                                $queryBuilder->expr()->eq(
+                                    't3ver_state',
+                                    $queryBuilder->createNamedParameter(VersionState::NEW_PLACEHOLDER, Connection::PARAM_INT)
+                                )
+                            ),
+                            $queryBuilder->expr()->eq(
+                                't3ver_oid',
+                                $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
+                            )
                         )
                     )
-                    ->execute()
-                    ->fetch();
+                    ->executeQuery()
+                    ->fetchAssociative();
 
                 return $row;
             }
@@ -3740,10 +3516,46 @@ class BackendUtility
     }
 
     /**
+     * Use this function if you have a large set of IDs to find out which ones have a counterpart within a workspace.
+     * Within a workspace, this is one additional query, so use it only if you have a set of > 2 to find out if you
+     * really need to call BackendUtility::workspaceOL() all the time.
+     *
+     * If you have 1000 records, but only have two 2 records which have been modified in a workspace, only 2 items
+     * are returned.
+     *
+     * @return array<int, int> keys contain the live record ID, values the versioned record ID
+     * @internal this method is not public API and might change, as you really should know what you are doing.
+     */
+    public static function getPossibleWorkspaceVersionIdsOfLiveRecordIds(string $table, array $liveRecordIds, int $workspaceId): array
+    {
+        if ($liveRecordIds === [] || $workspaceId === 0 || !self::isTableWorkspaceEnabled($table)) {
+            return [];
+        }
+        $doOverlaysForRecords = [];
+        $connection = self::getConnectionForTable($table);
+        $maxChunk = PlatformInformation::getMaxBindParameters($connection->getDatabasePlatform());
+        foreach (array_chunk($liveRecordIds, (int)floor($maxChunk / 2)) as $liveRecordIdChunk) {
+            $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
+            $doOverlaysForRecordsStatement = $queryBuilder
+                ->select('t3ver_oid', 'uid')
+                ->from($table)
+                ->where(
+                    $queryBuilder->expr()->eq('t3ver_wsid', $queryBuilder->createNamedParameter($workspaceId, Connection::PARAM_INT)),
+                    $queryBuilder->expr()->in('t3ver_oid', $queryBuilder->quoteArrayBasedValueListToIntegerList($liveRecordIdChunk))
+                )
+                ->executeQuery();
+            while ($recordWithVersionedRecord = $doOverlaysForRecordsStatement->fetchNumeric()) {
+                $doOverlaysForRecords[(int)$recordWithVersionedRecord[0]] = (int)$recordWithVersionedRecord[1];
+            }
+        }
+        return $doOverlaysForRecords;
+    }
+
+    /**
      * Returns live version of record
      *
      * @param string $table Table name
-     * @param int $uid Record UID of draft, offline version
+     * @param int|string $uid Record UID of draft, offline version
      * @param string $fields Field list, default is *
      * @return array|null If found, the record, otherwise NULL
      */
@@ -3760,7 +3572,7 @@ class BackendUtility
      * Gets the id of the live version of a record.
      *
      * @param string $table Name of the table
-     * @param int $uid Uid of the offline/draft record
+     * @param int|string $uid Uid of the offline/draft record
      * @return int|null The id of the live version of the record (or NULL if nothing was found)
      * @internal should only be used from within TYPO3 Core
      */
@@ -3771,51 +3583,17 @@ class BackendUtility
         }
         $liveVersionId = null;
         if (self::isTableWorkspaceEnabled($table)) {
-            $currentRecord = self::getRecord($table, $uid, 'pid,t3ver_oid');
-            if (is_array($currentRecord) && (int)$currentRecord['t3ver_oid'] > 0) {
-                $liveVersionId = $currentRecord['t3ver_oid'];
+            $currentRecord = self::getRecord($table, $uid, 'pid,t3ver_oid,t3ver_state');
+            if (is_array($currentRecord)) {
+                if ((int)$currentRecord['t3ver_oid'] > 0) {
+                    $liveVersionId = $currentRecord['t3ver_oid'];
+                } elseif ((int)($currentRecord['t3ver_state']) === VersionState::NEW_PLACEHOLDER) {
+                    // New versions do not have a live counterpart
+                    $liveVersionId = (int)$uid;
+                }
             }
         }
         return $liveVersionId;
-    }
-
-    /**
-     * Will return where clause de-selecting new(/deleted)-versions from other workspaces.
-     * If in live-workspace, don't show "MOVE-TO-PLACEHOLDERS" records if versioningWS is 2 (allows moving)
-     *
-     * @param string $table Table name
-     * @return string Where clause if applicable.
-     * @internal should only be used from within TYPO3 Core
-     */
-    public static function versioningPlaceholderClause($table)
-    {
-        if (static::isTableWorkspaceEnabled($table) && static::getBackendUserAuthentication() instanceof BackendUserAuthentication) {
-            $currentWorkspace = (int)static::getBackendUserAuthentication()->workspace;
-            return ' AND (' . $table . '.t3ver_state <= ' . new VersionState(VersionState::DEFAULT_STATE) . ' OR ' . $table . '.t3ver_wsid = ' . $currentWorkspace . ')';
-        }
-        return '';
-    }
-
-    /**
-     * Get additional where clause to select records of a specific workspace (includes live as well).
-     *
-     * @param string $table Table name
-     * @param int $workspaceId Workspace ID
-     * @return string Workspace where clause
-     * @internal should only be used from within TYPO3 Core
-     */
-    public static function getWorkspaceWhereClause($table, $workspaceId = null)
-    {
-        $whereClause = '';
-        if (self::isTableWorkspaceEnabled($table) && static::getBackendUserAuthentication() instanceof BackendUserAuthentication) {
-            if ($workspaceId === null) {
-                $workspaceId = static::getBackendUserAuthentication()->workspace;
-            }
-            $workspaceId = (int)$workspaceId;
-            $comparison = $workspaceId === 0 ? '=' : '>';
-            $whereClause = ' AND ' . $table . '.t3ver_wsid=' . $workspaceId . ' AND ' . $table . '.t3ver_oid' . $comparison . '0';
-        }
-        return $whereClause;
     }
 
     /**
@@ -3840,78 +3618,11 @@ class BackendUtility
         return is_array($wsRec) ? $wsRec['uid'] : $uid;
     }
 
-    /**
-     * Returns move placeholder of online (live) version
-     *
-     * @param string $table Table name
-     * @param int $uid Record UID of online version
-     * @param string $fields Field list, default is *
-     * @param int|null $workspace The workspace to be used
-     * @return array|bool If found, the record, otherwise false
-     * @internal should only be used from within TYPO3 Core
-     */
-    public static function getMovePlaceholder($table, $uid, $fields = '*', $workspace = null)
-    {
-        if ($workspace === null && static::getBackendUserAuthentication() instanceof BackendUserAuthentication) {
-            $workspace = static::getBackendUserAuthentication()->workspace;
-        }
-        if ((int)$workspace !== 0 && static::isTableWorkspaceEnabled($table)) {
-            // Select workspace version of record:
-            $queryBuilder = static::getQueryBuilderForTable($table);
-            $queryBuilder->getRestrictions()
-                ->removeAll()
-                ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-
-            $row = $queryBuilder
-                ->select(...GeneralUtility::trimExplode(',', $fields, true))
-                ->from($table)
-                ->where(
-                    $queryBuilder->expr()->eq(
-                        't3ver_state',
-                        $queryBuilder->createNamedParameter(
-                            (string)new VersionState(VersionState::MOVE_PLACEHOLDER),
-                            \PDO::PARAM_INT
-                        )
-                    ),
-                    $queryBuilder->expr()->eq(
-                        't3ver_move_id',
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
-                    ),
-                    $queryBuilder->expr()->eq(
-                        't3ver_wsid',
-                        $queryBuilder->createNamedParameter($workspace, \PDO::PARAM_INT)
-                    )
-                )
-                ->execute()
-                ->fetch();
-
-            return $row ?: false;
-        }
-        return false;
-    }
-
     /*******************************************
      *
      * Miscellaneous
      *
      *******************************************/
-    /**
-     * Prints TYPO3 Copyright notice for About Modules etc. modules.
-     *
-     * Warning:
-     * DO NOT prevent this notice from being shown in ANY WAY.
-     * According to the GPL license an interactive application must show such a notice on start-up ('If the program is interactive, make it output a short notice... ' - see GPL.txt)
-     * Therefore preventing this notice from being properly shown is a violation of the license, regardless of whether you remove it or use a stylesheet to obstruct the display.
-     *
-     * @return string Text/Image (HTML) for copyright notice.
-     * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11.0
-     */
-    public static function TYPO3_copyRightNotice()
-    {
-        trigger_error('BackendUtility::TYPO3_copyRightNotice() will be removed in TYPO3 v11.0, use the Typo3Information PHP class instead.', E_USER_DEPRECATED);
-        $copyrightGenerator = GeneralUtility::makeInstance(Typo3Information::class, static::getLanguageService());
-        return $copyrightGenerator->getCopyrightNotice();
-    }
 
     /**
      * Creates ADMCMD parameters for the "viewpage" extension / frontend
@@ -3930,7 +3641,7 @@ class BackendUtility
         $access = [
             'fe_group' => (string)($pageInfo['fe_group'] ?? ''),
             'starttime' => (int)($pageInfo['starttime'] ?? 0),
-            'endtime' => (int)($pageInfo['endtime'] ?? 0)
+            'endtime' => (int)($pageInfo['endtime'] ?? 0),
         ];
         // Only check rootline if the current page has not set extendToSubpages itself
         if (!(bool)($pageInfo['extendToSubpages'] ?? false)) {
@@ -3962,8 +3673,8 @@ class BackendUtility
 
             $activeFeGroupId = $queryBuilder->select('uid')
                 ->from('fe_groups')
-                ->execute()
-                ->fetchColumn();
+                ->executeQuery()
+                ->fetchOne();
 
             if ($activeFeGroupId) {
                 $simUser = '&ADMCMD_simUser=' . $activeFeGroupId;
@@ -3988,30 +3699,13 @@ class BackendUtility
             $context->setAspect('date', $dateAspect);
             $simTime = '&ADMCMD_simTime=' . ($access['endtime'] - 1);
         }
+        if ($simTime !== '') {
+            // We set this special param in order to forward the information about scheduled records
+            // through PageRouter to the PageRepository, which would otherwise exclude scheduled records
+            // due to the applied FrontendRestrictionContainer in getPageOverlaysForLanguageUids().
+            $simTime .= '&_includeScheduledRecords=' . 1;
+        }
         return $simUser . $simTime;
-    }
-
-    /**
-     * Returns the name of the backend script relative to the TYPO3 main directory.
-     *
-     * @param string $interface Name of the backend interface  (backend, frontend) to look up the script name for. If no interface is given, the interface for the current backend user is used.
-     * @return string The name of the backend script relative to the TYPO3 main directory.
-     * @internal should only be used from within TYPO3 Core
-     */
-    public static function getBackendScript($interface = '')
-    {
-        if (!$interface) {
-            $interface = static::getBackendUserAuthentication()->uc['interfaceSetup'];
-        }
-        switch ($interface) {
-            case 'frontend':
-                $script = '../.';
-                break;
-            case 'backend':
-            default:
-                $script = (string)GeneralUtility::makeInstance(UriBuilder::class)->buildUriFromRoute('main');
-        }
-        return $script;
     }
 
     /**
@@ -4065,6 +3759,73 @@ class BackendUtility
     public static function isRootLevelRestrictionIgnored($table)
     {
         return !empty($GLOBALS['TCA'][$table]['ctrl']['security']['ignoreRootLevelRestriction']);
+    }
+
+    /**
+     * Get all fields of a table, which are allowed for the current user
+     *
+     * @param string $table Table name
+     * @param bool $checkUserAccess If set, users access to the field (non-exclude-fields) is checked.
+     * @return string[] Array, where values are fieldnames
+     * @internal should only be used from within TYPO3 Core
+     */
+    public static function getAllowedFieldsForTable(string $table, bool $checkUserAccess = true): array
+    {
+        if (!is_array($GLOBALS['TCA'][$table]['columns'] ?? null)) {
+            self::getLogger()->error('TCA is broken for the table "' . $table . '": no required "columns" entry in TCA.');
+            return [];
+        }
+
+        $fieldList = [];
+        $backendUser = self::getBackendUserAuthentication();
+
+        // Traverse configured columns and add them to field array, if available for user.
+        foreach ($GLOBALS['TCA'][$table]['columns'] as $fieldName => $fieldValue) {
+            if (($fieldValue['config']['type'] ?? '') === 'none') {
+                // Never render or fetch type=none fields from db
+                continue;
+            }
+            if (!$checkUserAccess
+                || (
+                    (
+                        !($fieldValue['exclude'] ?? null)
+                        || $backendUser->check('non_exclude_fields', $table . ':' . $fieldName)
+                    )
+                    && ($fieldValue['config']['type'] ?? '') !== 'passthrough'
+                )
+            ) {
+                $fieldList[] = $fieldName;
+            }
+        }
+
+        $fieldList[] = 'uid';
+        $fieldList[] = 'pid';
+
+        // Add date fields - if defined for the table
+        if ($GLOBALS['TCA'][$table]['ctrl']['tstamp'] ?? false) {
+            $fieldList[] = $GLOBALS['TCA'][$table]['ctrl']['tstamp'];
+        }
+        if ($GLOBALS['TCA'][$table]['ctrl']['crdate'] ?? false) {
+            $fieldList[] = $GLOBALS['TCA'][$table]['ctrl']['crdate'];
+        }
+
+        // Add more special fields in case user should not be checked or is admin
+        if (!$checkUserAccess || $backendUser->isAdmin()) {
+            if ($GLOBALS['TCA'][$table]['ctrl']['cruser_id'] ?? false) {
+                $fieldList[] = $GLOBALS['TCA'][$table]['ctrl']['cruser_id'];
+            }
+            if ($GLOBALS['TCA'][$table]['ctrl']['sortby'] ?? false) {
+                $fieldList[] = $GLOBALS['TCA'][$table]['ctrl']['sortby'];
+            }
+            if (self::isTableWorkspaceEnabled($table)) {
+                $fieldList[] = 't3ver_state';
+                $fieldList[] = 't3ver_wsid';
+                $fieldList[] = 't3ver_oid';
+            }
+        }
+
+        // Return unique field list
+        return array_values(array_unique($fieldList));
     }
 
     /**

@@ -18,7 +18,6 @@ namespace TYPO3\CMS\Extbase\Utility;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
-use TYPO3\CMS\Core\Utility\StringUtility;
 use TYPO3\CMS\Extbase\Core\Bootstrap;
 use TYPO3\CMS\Extbase\Mvc\Exception\NoSuchControllerException;
 
@@ -28,8 +27,8 @@ use TYPO3\CMS\Extbase\Mvc\Exception\NoSuchControllerException;
  */
 class ExtensionUtility
 {
-    const PLUGIN_TYPE_PLUGIN = 'list_type';
-    const PLUGIN_TYPE_CONTENT_ELEMENT = 'CType';
+    public const PLUGIN_TYPE_PLUGIN = 'list_type';
+    public const PLUGIN_TYPE_CONTENT_ELEMENT = 'CType';
 
     /**
      * Add auto-generated TypoScript to configure the Extbase Dispatcher.
@@ -54,7 +53,6 @@ class ExtensionUtility
         self::checkExtensionNameFormat($extensionName);
 
         // Check if vendor name is prepended to extensionName in the format {vendorName}.{extensionName}
-        $vendorName = null;
         $delimiterPosition = strrpos($extensionName, '.');
         if ($delimiterPosition !== false) {
             $vendorName = str_replace('.', '\\', substr($extensionName, 0, $delimiterPosition));
@@ -75,37 +73,17 @@ class ExtensionUtility
             $GLOBALS['TYPO3_CONF_VARS']['EXTCONF']['extbase']['extensions'][$extensionName]['plugins'][$pluginName] = [];
         }
         foreach ($controllerActions as $controllerClassName => $actionsList) {
-            if (class_exists($controllerClassName)) {
-                $controllerAlias = self::resolveControllerAliasFromControllerClassName($controllerClassName);
-                $vendorName = self::resolveVendorFromExtensionAndControllerClassName($extensionName, $controllerClassName);
-                if (!empty($vendorName)) {
-                    self::checkVendorNameFormat($vendorName, $extensionName);
-                }
-            } else {
-                trigger_error(
-                    'Calling ' . __METHOD__ . ' for extension ("' . $extensionName . '") and plugin ("' . $pluginName . '") with controller aliases in argument $controllerActions is deprecated and will stop working in TYPO3 11.0.',
-                    E_USER_DEPRECATED
-                );
-                $controllerAlias = $controllerClassName;
-                $controllerClassName = static::getControllerClassName((string)$vendorName, $extensionName, '', $controllerAlias);
+            $controllerAlias = self::resolveControllerAliasFromControllerClassName($controllerClassName);
+            $vendorName = self::resolveVendorFromExtensionAndControllerClassName($extensionName, $controllerClassName);
+            if (!empty($vendorName)) {
+                self::checkVendorNameFormat($vendorName, $extensionName);
             }
 
             $GLOBALS['TYPO3_CONF_VARS']['EXTCONF']['extbase']['extensions'][$extensionName]['plugins'][$pluginName]['controllers'][$controllerClassName] = [
                 'className' => $controllerClassName,
                 'alias' => $controllerAlias,
-                'actions' => GeneralUtility::trimExplode(',', $actionsList)
+                'actions' => GeneralUtility::trimExplode(',', $actionsList),
             ];
-
-            if (isset($nonCacheableControllerActions[$controllerAlias]) && !empty($nonCacheableControllerActions[$controllerAlias])) {
-                trigger_error(
-                    'Calling ' . __METHOD__ . ' for extension ("' . $extensionName . '") and plugin ("' . $pluginName . '") with controller aliases in argument $nonCacheableControllerActions is deprecated and will stop working in TYPO3 11.0.',
-                    E_USER_DEPRECATED
-                );
-                $GLOBALS['TYPO3_CONF_VARS']['EXTCONF']['extbase']['extensions'][$extensionName]['plugins'][$pluginName]['controllers'][$controllerClassName]['nonCacheableActions'] = GeneralUtility::trimExplode(
-                    ',',
-                    $nonCacheableControllerActions[$controllerAlias]
-                );
-            }
 
             if (isset($nonCacheableControllerActions[$controllerClassName]) && !empty($nonCacheableControllerActions[$controllerClassName])) {
                 $GLOBALS['TYPO3_CONF_VARS']['EXTCONF']['extbase']['extensions'][$extensionName]['plugins'][$pluginName]['controllers'][$controllerClassName]['nonCacheableActions'] = GeneralUtility::trimExplode(
@@ -210,7 +188,6 @@ tt_content.' . $pluginSignature . ' {
         self::checkExtensionNameFormat($extensionName);
 
         // Check if vendor name is prepended to extensionName in the format {vendorName}.{extensionName}
-        $vendorName = '';
         if (false !== $delimiterPosition = strrpos($extensionName, '.')) {
             trigger_error(
                 'Calling method ' . __METHOD__ . ' with argument $extensionName containing the vendor name is deprecated and will stop working in TYPO3 11.0.',
@@ -227,8 +204,8 @@ tt_content.' . $pluginSignature . ' {
         $extensionName = str_replace(' ', '', ucwords(str_replace('_', ' ', $extensionName)));
         $defaultModuleConfiguration = [
             'access' => 'admin',
-            'icon' => 'EXT:extbase/Resources/Public/Icons/Extension.png',
-            'labels' => ''
+            'icon' => 'EXT:extbase/Resources/Public/Icons/Extension.svg',
+            'labels' => '',
         ];
         if ($mainModuleName !== '' && !array_key_exists($mainModuleName, $GLOBALS['TBE_MODULES'])) {
             $mainModuleName = $extensionName . GeneralUtility::underscoredToUpperCamelCase($mainModuleName);
@@ -253,25 +230,16 @@ tt_content.' . $pluginSignature . ' {
             $GLOBALS['TYPO3_CONF_VARS']['EXTCONF']['extbase']['extensions'][$extensionName]['modules'][$moduleSignature] = [];
         }
         foreach ($controllerActions as $controllerClassName => $actionsList) {
-            if (class_exists($controllerClassName)) {
-                $controllerAlias = self::resolveControllerAliasFromControllerClassName($controllerClassName);
-                $vendorName = self::resolveVendorFromExtensionAndControllerClassName($extensionName, $controllerClassName);
-                if (!empty($vendorName)) {
-                    self::checkVendorNameFormat($vendorName, $extensionName);
-                }
-            } else {
-                trigger_error(
-                    'Calling ' . __METHOD__ . ' with controller aliases is deprecated and will stop working in TYPO3 11.0.',
-                    E_USER_DEPRECATED
-                );
-                $controllerAlias = $controllerClassName;
-                $controllerClassName = static::getControllerClassName($vendorName, $extensionName, '', $controllerAlias);
+            $controllerAlias = self::resolveControllerAliasFromControllerClassName($controllerClassName);
+            $vendorName = self::resolveVendorFromExtensionAndControllerClassName($extensionName, $controllerClassName);
+            if (!empty($vendorName)) {
+                self::checkVendorNameFormat($vendorName, $extensionName);
             }
 
             $GLOBALS['TYPO3_CONF_VARS']['EXTCONF']['extbase']['extensions'][$extensionName]['modules'][$moduleSignature]['controllers'][$controllerClassName] = [
                 'className' => $controllerClassName,
                 'alias' => $controllerAlias,
-                'actions' => GeneralUtility::trimExplode(',', $actionsList)
+                'actions' => GeneralUtility::trimExplode(',', $actionsList),
             ];
         }
         ExtensionManagementUtility::addModule($mainModuleName, $subModuleName, $position, null, $moduleConfiguration);
@@ -300,14 +268,14 @@ tt_content.' . $pluginSignature . ' {
                 '@subpackage',
                 '@controller',
                 '@vendor',
-                '\\\\'
+                '\\\\',
             ],
             [
                 $extensionKey,
                 $subPackageKey,
                 $controllerAlias,
                 $vendor,
-                '\\'
+                '\\',
             ],
             '@vendor\@extension\@subpackage\Controller\@controllerController'
         );
@@ -339,7 +307,7 @@ tt_content.' . $pluginSignature . ' {
 
         $strLen = strlen('Controller');
 
-        if (!StringUtility::endsWith($controllerClassName, 'Controller')) {
+        if (!str_ends_with($controllerClassName, 'Controller')) {
             return '';
         }
 
@@ -370,7 +338,7 @@ tt_content.' . $pluginSignature . ' {
      */
     public static function resolveVendorFromExtensionAndControllerClassName(string $extensionName, string $controllerClassName): string
     {
-        if (strpos($controllerClassName, '\\') === false) {
+        if (!str_contains($controllerClassName, '\\')) {
             // Does not work with non namespaced classes
             return '';
         }

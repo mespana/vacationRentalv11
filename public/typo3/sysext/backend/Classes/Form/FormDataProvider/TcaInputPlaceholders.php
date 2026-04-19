@@ -15,10 +15,10 @@
 
 namespace TYPO3\CMS\Backend\Form\FormDataProvider;
 
-use Doctrine\DBAL\Connection;
 use TYPO3\CMS\Backend\Form\FormDataCompiler;
 use TYPO3\CMS\Backend\Form\FormDataGroup\TcaInputPlaceholderRecord;
 use TYPO3\CMS\Backend\Form\FormDataProviderInterface;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Localization\LanguageService;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -43,7 +43,7 @@ class TcaInputPlaceholders implements FormDataProviderInterface
         foreach ($result['processedTca']['columns'] as $fieldName => $fieldConfig) {
             // Placeholders are only valid for input and text type fields
             if (
-                ($fieldConfig['config']['type'] !== 'input' && $fieldConfig['config']['type'] !== 'text')
+                (!in_array($fieldConfig['config']['type'] ?? false, ['input', 'text']))
                 || !isset($fieldConfig['config']['placeholder'])
             ) {
                 continue;
@@ -110,10 +110,11 @@ class TcaInputPlaceholders implements FormDataProviderInterface
 
         switch ($fieldConfig['type']) {
             case 'select':
+            case 'category':
                 // The FormDataProviders already resolved the select items to an array of uids,
                 // filter out empty values that occur when no related record has been selected.
                 $possibleUids = array_filter($value);
-                $foreignTableName = $fieldConfig['foreign_table'];
+                $foreignTableName = $fieldConfig['foreign_table'] ?? '';
                 break;
             case 'group':
                 $possibleUids = $this->getRelatedGroupFieldUids($fieldConfig, $value);
@@ -139,7 +140,7 @@ class TcaInputPlaceholders implements FormDataProviderInterface
             if (!empty($GLOBALS['TCA'][$result['tableName']]['ctrl']['languageField'])
                 && isset($result['databaseRow'][$GLOBALS['TCA'][$result['tableName']]['ctrl']['languageField']])
             ) {
-                $relatedFormData['currentSysLanguage'] = $result['databaseRow'][$GLOBALS['TCA'][$result['tableName']]['ctrl']['languageField']][0];
+                $relatedFormData['currentSysLanguage'] = $result['databaseRow'][$GLOBALS['TCA'][$result['tableName']]['ctrl']['languageField']];
             }
             $value = $this->getPlaceholderValue($fieldNameArray, $relatedFormData, $recursionLevel + 1);
         }
@@ -167,9 +168,7 @@ class TcaInputPlaceholders implements FormDataProviderInterface
             'inlineCompileExistingChildren' => false,
             'columnsToProcess' => [$columnToProcess],
         ];
-        /** @var TcaInputPlaceholderRecord $formDataGroup */
         $formDataGroup = GeneralUtility::makeInstance(TcaInputPlaceholderRecord::class);
-        /** @var FormDataCompiler $formDataCompiler */
         $formDataCompiler = GeneralUtility::makeInstance(FormDataCompiler::class, $formDataGroup);
         $compilerResult = $formDataCompiler->compile($fakeDataInput);
         return $compilerResult;
@@ -185,14 +184,14 @@ class TcaInputPlaceholders implements FormDataProviderInterface
      * @param string $value A comma separated list of records
      * @return array
      */
-    protected function getRelatedGroupFieldUids(array $fieldConfig, $value)
+    protected function getRelatedGroupFieldUids(array $fieldConfig, $value): array
     {
         $relatedUids = [];
         $allowedTable = $this->getAllowedTableForGroupField($fieldConfig);
 
-        // Skip if it's not a database relation with a resolvable foreign table
-        if (($fieldConfig['internal_type'] !== 'db') || ($allowedTable === false)) {
-            return $relatedUids;
+        // Skip if it's not a resolvable foreign table
+        if (!$allowedTable) {
+            return [];
         }
 
         // Related group values have been prepared by TcaGroup data provider, an array is expected here
@@ -252,8 +251,8 @@ class TcaInputPlaceholders implements FormDataProviderInterface
                 )
             )
             ->groupBy($languageField, 'uid')
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         if (!empty($possibleRecords)) {
             // Either only one record or first record matches language

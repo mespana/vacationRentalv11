@@ -37,25 +37,27 @@ class HierarchicalMenuContentObject extends AbstractContentObject
         }
 
         $theValue = '';
-        $menuType = $conf[1];
+        $menuType = $conf[1] ?? '';
         try {
+            $frontendController = $this->getTypoScriptFrontendController();
+
             /** @var Menu\MenuContentObjectFactory $menuObjectFactory */
             $menuObjectFactory = GeneralUtility::makeInstance(MenuContentObjectFactory::class);
             $menu = $menuObjectFactory->getMenuObjectByType($menuType);
-            if (isset($GLOBALS['TSFE']->register['count_HMENU'])) {
-                $GLOBALS['TSFE']->register['count_HMENU']++;
+            if (isset($frontendController->register['count_HMENU'])) {
+                $frontendController->register['count_HMENU']++;
             } else {
-                $GLOBALS['TSFE']->register['count_HMENU'] = 1;
+                $frontendController->register['count_HMENU'] = 1;
             }
-            $GLOBALS['TSFE']->register['count_HMENU_MENUOBJ'] = 0;
-            $GLOBALS['TSFE']->register['count_MENUOBJ'] = 0;
+            $frontendController->register['count_HMENU_MENUOBJ'] = 0;
+            $frontendController->register['count_MENUOBJ'] = 0;
             $menu->parent_cObj = $this->cObj;
-            $menu->start($GLOBALS['TSFE']->tmpl, $GLOBALS['TSFE']->sys_page, '', $conf, 1);
+            $menu->start($frontendController->tmpl, $this->getPageRepository(), '', $conf, 1, '', $this->request);
             $menu->makeMenu();
             $theValue .= $menu->writeMenu();
         } catch (NoSuchMenuTypeException $e) {
         }
-        $wrap = isset($conf['wrap.']) ? $this->cObj->stdWrap($conf['wrap'], $conf['wrap.']) : $conf['wrap'];
+        $wrap = $this->cObj->stdWrapValue('wrap', $conf ?? []);
         if ($wrap) {
             $theValue = $this->cObj->wrap($theValue, $wrap);
         }

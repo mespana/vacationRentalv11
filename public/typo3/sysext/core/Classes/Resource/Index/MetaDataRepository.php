@@ -15,7 +15,8 @@
 
 namespace TYPO3\CMS\Core\Resource\Index;
 
-use Doctrine\DBAL\Platforms\SQLServerPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQL94Platform as PostgreSQLPlatform;
+use Doctrine\DBAL\Platforms\SQLServer2012Platform as SQLServerPlatform;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
@@ -117,11 +118,11 @@ class MetaDataRepository implements SingletonInterface
             ->select('*')
             ->from($this->tableName)
             ->where(
-                $queryBuilder->expr()->eq('file', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)),
+                $queryBuilder->expr()->eq('file', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)),
                 $queryBuilder->expr()->in('sys_language_uid', $queryBuilder->createNamedParameter([0, -1], Connection::PARAM_INT_ARRAY))
             )
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
 
         if (empty($record)) {
             return [];
@@ -145,7 +146,7 @@ class MetaDataRepository implements SingletonInterface
             'crdate' => $GLOBALS['EXEC_TIME'],
             'tstamp' => $GLOBALS['EXEC_TIME'],
             'cruser_id' => isset($GLOBALS['BE_USER']->user['uid']) ? (int)$GLOBALS['BE_USER']->user['uid'] : 0,
-            'l10n_diffsource' => ''
+            'l10n_diffsource' => '',
         ];
         $additionalFields = array_intersect_key($additionalFields, $this->getTableFields());
         $emptyRecord = array_merge($emptyRecord, $additionalFields);
@@ -181,9 +182,10 @@ class MetaDataRepository implements SingletonInterface
             $updateRow['tstamp'] = time();
             $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable($this->tableName);
             $types = [];
-            if ($connection->getDatabasePlatform() instanceof SQLServerPlatform) {
-                // mssql needs to set proper PARAM_LOB and others to update fields
-                $tableDetails = $connection->getSchemaManager()->listTableDetails($this->tableName);
+            $platform = $connection->getDatabasePlatform();
+            if ($platform instanceof SQLServerPlatform || $platform instanceof PostgreSQLPlatform) {
+                // mssql and postgres needs to set proper PARAM_LOB and others to update fields.
+                $tableDetails = $connection->createSchemaManager()->listTableDetails($this->tableName);
                 foreach ($updateRow as $columnName => $columnValue) {
                     $types[$columnName] = $tableDetails->getColumn($columnName)->getType()->getBindingType();
                 }
@@ -192,7 +194,7 @@ class MetaDataRepository implements SingletonInterface
                 $this->tableName,
                 $updateRow,
                 [
-                    'uid' => (int)$row['uid']
+                    'uid' => (int)$row['uid'],
                 ],
                 $types
             );
@@ -213,7 +215,7 @@ class MetaDataRepository implements SingletonInterface
             ->delete(
                 $this->tableName,
                 [
-                    'file' => (int)$fileUid
+                    'file' => (int)$fileUid,
                 ]
             );
 
@@ -230,7 +232,7 @@ class MetaDataRepository implements SingletonInterface
         if (empty($this->tableFields)) {
             $this->tableFields = GeneralUtility::makeInstance(ConnectionPool::class)
                 ->getConnectionForTable($this->tableName)
-                ->getSchemaManager()
+                ->createSchemaManager()
                 ->listTableColumns($this->tableName);
         }
 
@@ -239,9 +241,11 @@ class MetaDataRepository implements SingletonInterface
 
     /**
      * @return MetaDataRepository
+     * @deprecated will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.
      */
     public static function getInstance()
     {
+        trigger_error(__CLASS__ . '::getInstance() will be removed in TYPO3 v12.0. Use Dependency Injection or GeneralUtility::makeInstance() if DI is not possible.', E_USER_DEPRECATED);
         return GeneralUtility::makeInstance(self::class);
     }
 }

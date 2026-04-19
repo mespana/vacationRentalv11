@@ -17,17 +17,16 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Routing\Aspect;
 
-use Doctrine\DBAL\Connection;
 use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Context\ContextAwareInterface;
 use TYPO3\CMS\Core\Context\ContextAwareTrait;
 use TYPO3\CMS\Core\Context\LanguageAspectFactory;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\FrontendGroupRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\FrontendRestrictionContainer;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
-use TYPO3\CMS\Core\Routing\Legacy\PersistedPatternMapperLegacyTrait;
 use TYPO3\CMS\Core\Site\SiteAwareInterface;
 use TYPO3\CMS\Core\Site\SiteLanguageAwareInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -60,7 +59,6 @@ class PersistedPatternMapper implements PersistedMappableAspectInterface, Static
     use SiteLanguageAccessorTrait;
     use SiteAccessorTrait;
     use ContextAwareTrait;
-    use PersistedPatternMapperLegacyTrait;
 
     protected const PATTERN_RESULT = '#\{(?P<fieldName>[^}]+)\}#';
 
@@ -160,7 +158,7 @@ class PersistedPatternMapper implements PersistedMappableAspectInterface, Static
         }
         $values = $this->filterNamesKeys($matches);
         $result = $this->findByRouteFieldValues($values);
-        if ($result[$this->languageParentFieldName] ?? null > 0) {
+        if (($result[$this->languageParentFieldName] ?? null) > 0) {
             return (string)$result[$this->languageParentFieldName];
         }
         if (isset($result['uid'])) {
@@ -202,7 +200,7 @@ class PersistedPatternMapper implements PersistedMappableAspectInterface, Static
     {
         return array_filter(
             $array,
-            function ($key) {
+            static function ($key) {
                 return !is_numeric($key);
             },
             ARRAY_FILTER_USE_KEY
@@ -216,10 +214,10 @@ class PersistedPatternMapper implements PersistedMappableAspectInterface, Static
             ->select('*')
             ->where($queryBuilder->expr()->eq(
                 'uid',
-                $queryBuilder->createNamedParameter($value, \PDO::PARAM_INT)
+                $queryBuilder->createNamedParameter($value, Connection::PARAM_INT)
             ))
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
         return $result !== false ? $result : null;
     }
 
@@ -231,8 +229,8 @@ class PersistedPatternMapper implements PersistedMappableAspectInterface, Static
         $results = $queryBuilder
             ->select('*')
             ->where(...$this->createRouteFieldConstraints($queryBuilder, $values))
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
         // limit results to be contained in rootPageId of current Site
         // (which is defining the route configuration currently being processed)
         if ($this->slugUniqueInSite) {
@@ -280,7 +278,7 @@ class PersistedPatternMapper implements PersistedMappableAspectInterface, Static
                 $fieldName,
                 $queryBuilder->createNamedParameter(
                     $fieldValue,
-                    \PDO::PARAM_STR
+                    Connection::PARAM_STR
                 )
             );
         }
@@ -288,13 +286,13 @@ class PersistedPatternMapper implements PersistedMappableAspectInterface, Static
         if ($languageExpansion) {
             $idParameter = $queryBuilder->createNamedParameter(
                 $values['uid'],
-                \PDO::PARAM_INT
+                Connection::PARAM_INT
             );
             $constraints[] = $queryBuilder->expr()->orX(
                 $queryBuilder->expr()->eq('uid', $idParameter),
                 $queryBuilder->expr()->eq($this->languageParentFieldName, $idParameter)
             );
-        // otherwise - basically uid is not in pattern - restrict to languages and apply fallbacks
+            // otherwise - basically uid is not in pattern - restrict to languages and apply fallbacks
         } elseif ($languageAware) {
             $languageIds = $this->resolveAllRelevantLanguageIds();
             $constraints[] = $queryBuilder->expr()->in(

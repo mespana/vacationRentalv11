@@ -17,10 +17,12 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Core\Controller;
 
+use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
-use TYPO3\CMS\Core\Http\Response;
 use TYPO3\CMS\Core\Imaging\ImageManipulation\CropVariantCollection;
+use TYPO3\CMS\Core\Resource\Event\ModifyFileDumpEvent;
 use TYPO3\CMS\Core\Resource\Exception\FileDoesNotExistException;
 use TYPO3\CMS\Core\Resource\File;
 use TYPO3\CMS\Core\Resource\FileInterface;
@@ -29,22 +31,28 @@ use TYPO3\CMS\Core\Resource\Hook\FileDumpEIDHookInterface;
 use TYPO3\CMS\Core\Resource\ProcessedFile;
 use TYPO3\CMS\Core\Resource\ProcessedFileRepository;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
+use TYPO3\CMS\Core\Resource\ResourceInterface;
 use TYPO3\CMS\Core\Resource\Security\FileNameValidator;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Utility\PathUtility;
 
 /**
  * Class FileDumpController
  */
 class FileDumpController
 {
-    /**
-     * @var ResourceFactory
-     */
-    protected $resourceFactory;
+    protected ResourceFactory $resourceFactory;
+    protected EventDispatcherInterface $eventDispatcher;
+    protected ResponseFactoryInterface $responseFactory;
 
-    public function __construct(ResourceFactory $resourceFactory)
-    {
+    public function __construct(
+        EventDispatcherInterface $eventDispatcher,
+        ResourceFactory $resourceFactory,
+        ResponseFactoryInterface $responseFactory
+    ) {
+        $this->eventDispatcher = $eventDispatcher;
         $this->resourceFactory = $resourceFactory;
+        $this->responseFactory = $responseFactory;
     }
 
     /**
@@ -62,14 +70,22 @@ class FileDumpController
         $parameters = $this->buildParametersFromRequest($request);
 
         if (!$this->isTokenValid($parameters, $request)) {
-            return (new Response())->withStatus(403);
+            return $this->responseFactory->createResponse(403);
         }
         $file = $this->createFileObjectByParameters($parameters);
         if ($file === null) {
-            return (new Response())->withStatus(404);
+            return $this->responseFactory->createResponse(404);
+        }
+
+        if (!empty($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['FileDumpEID.php']['checkFileAccess'])) {
+            trigger_error(
+                'The hook $TYPO3_CONF_VARS[SC_OPTIONS][FileDumpEID.php][checkFileAccess] is deprecated and will stop working in TYPO3 v12.0. Use the ModifyFileDumpEvent instead.',
+                E_USER_DEPRECATED
+            );
         }
 
         // Hook: allow some other process to do some security/access checks. Hook should return 403 response if access is rejected, void otherwise
+        // @deprecated: will be removed in TYPO3 v12.0.
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['FileDumpEID.php']['checkFileAccess'] ?? [] as $className) {
             $hookObject = GeneralUtility::makeInstance($className);
             if (!$hookObject instanceof FileDumpEIDHookInterface) {
@@ -80,6 +96,15 @@ class FileDumpController
                 return $response;
             }
         }
+
+        // Allow some other process to do some security/access checks.
+        // Event Listeners should return a 403 response if access is rejected
+        $event = new ModifyFileDumpEvent($file, $request);
+        $event = $this->eventDispatcher->dispatch($event);
+        if ($event->isPropagationStopped()) {
+            return $this->applyContentSecurityPolicy($event->getFile(), $event->getResponse());
+        }
+        $file = $event->getFile();
 
         $processingInstructions = [];
 
@@ -107,7 +132,7 @@ class FileDumpController
                     'minWidth' => $size[2] ? (int)$size[2] : null,
                     'minHeight' => $size[3] ? (int)$size[3] : null,
                     'maxWidth' => $size[4] ? (int)$size[4] : null,
-                    'maxHeight' => $size[5] ? (int)$size[5] : null
+                    'maxHeight' => $size[5] ? (int)$size[5] : null,
                 ]
             );
         }
@@ -120,7 +145,14 @@ class FileDumpController
             $file = $file->process(ProcessedFile::CONTEXT_IMAGECROPSCALEMASK, $processingInstructions);
         }
 
-        return $file->getStorage()->streamFile($file);
+        return $this->applyContentSecurityPolicy(
+            $file,
+            $file->getStorage()->streamFile(
+                $file,
+                (bool)($parameters['dl'] ?? false),
+                $parameters['fn'] ?? null
+            )
+        );
     }
 
     protected function buildParametersFromRequest(ServerRequestInterface $request): array
@@ -154,9 +186,19 @@ class FileDumpController
             $parameters['s'] = $s;
         }
         // File's crop variant
-        $v = (string)($queryParams['cv'] ?? '');
-        if ($v) {
-            $parameters['cv'] = (string)$v;
+        $cv = (string)($queryParams['cv'] ?? '');
+        if ($cv) {
+            $parameters['cv'] = $cv;
+        }
+        // As download
+        $dl = (string)($queryParams['dl'] ?? '');
+        if ($dl) {
+            $parameters['dl'] = (int)$dl;
+        }
+        // Alternative file name
+        $fn = (string)($queryParams['fn'] ?? '');
+        if ($fn) {
+            $parameters['fn'] = $fn;
         }
 
         return $parameters;
@@ -215,5 +257,22 @@ class FileDumpController
         return $file->getStorage()->getDriverType() !== 'Local'
             || GeneralUtility::makeInstance(FileNameValidator::class)
                 ->isValid(basename($file->getIdentifier()));
+    }
+
+    /**
+     * Applies hard-coded content-security-policy (CSP) for file to be dumped.
+     */
+    protected function applyContentSecurityPolicy(ResourceInterface $file, ResponseInterface $response): ResponseInterface
+    {
+        $extension = PathUtility::pathinfo($file->getName(), PATHINFO_EXTENSION);
+        // same as in `typo3/sysext/install/Resources/Private/FolderStructureTemplateFiles/resources-root-htaccess`
+        if ($extension === 'pdf' || $response->getHeaderLine('content-type') === 'application/pdf') {
+            $policy = "default-src 'self' 'unsafe-inline'; script-src 'none'; object-src 'self'; plugin-types application/pdf;";
+        } elseif ($extension === 'svg' || $response->getHeaderLine('content-type') === 'image/svg+xml') {
+            $policy = "default-src 'self'; script-src 'none'; style-src 'unsafe-inline'; object-src 'none';";
+        } else {
+            $policy = "default-src 'self'; script-src 'none'; style-src 'none'; object-src 'none';";
+        }
+        return $response->withAddedHeader('content-security-policy', $policy);
     }
 }

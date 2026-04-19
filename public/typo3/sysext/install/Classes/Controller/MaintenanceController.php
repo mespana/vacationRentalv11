@@ -59,11 +59,6 @@ class MaintenanceController extends AbstractController
     private $clearCacheService;
 
     /**
-     * @var Typo3tempFileService
-     */
-    private $typo3tempFileService;
-
-    /**
      * @var ConfigurationManager
      */
     private $configurationManager;
@@ -81,14 +76,12 @@ class MaintenanceController extends AbstractController
     public function __construct(
         LateBootService $lateBootService,
         ClearCacheService $clearCacheService,
-        Typo3tempFileService $typo3tempFileService,
         ConfigurationManager $configurationManager,
         PasswordHashFactory $passwordHashFactory,
         Locales $locales
     ) {
         $this->lateBootService = $lateBootService;
         $this->clearCacheService = $clearCacheService;
-        $this->typo3tempFileService = $typo3tempFileService;
         $this->configurationManager = $configurationManager;
         $this->passwordHashFactory = $passwordHashFactory;
         $this->locales = $locales;
@@ -134,7 +127,9 @@ class MaintenanceController extends AbstractController
      */
     public function clearTypo3tempFilesStatsAction(ServerRequestInterface $request): ResponseInterface
     {
-        $this->lateBootService->loadExtLocalconfDatabaseAndExtTables();
+        $container = $this->lateBootService->loadExtLocalconfDatabaseAndExtTables(false);
+        $typo3tempFileService = $container->get(Typo3tempFileService::class);
+
         $view = $this->initializeStandaloneView($request, 'Maintenance/ClearTypo3tempFiles.html');
         $formProtection = FormProtectionFactory::get(InstallToolFormProtection::class);
         $view->assignMultiple([
@@ -143,7 +138,7 @@ class MaintenanceController extends AbstractController
         return new JsonResponse(
             [
                 'success' => true,
-                'stats' => $this->typo3tempFileService->getDirectoryStatistics(),
+                'stats' => $typo3tempFileService->getDirectoryStatistics(),
                 'html' => $view->render(),
                 'buttons' => [
                     [
@@ -163,19 +158,20 @@ class MaintenanceController extends AbstractController
      */
     public function clearTypo3tempFilesAction(ServerRequestInterface $request): ResponseInterface
     {
-        $this->lateBootService->loadExtLocalconfDatabaseAndExtTables();
+        $container = $this->lateBootService->loadExtLocalconfDatabaseAndExtTables(false);
+        $typo3tempFileService = $container->get(Typo3tempFileService::class);
         $messageQueue = new FlashMessageQueue('install');
         $folder = $request->getParsedBody()['install']['folder'];
         // storageUid is an optional post param if FAL storages should be cleaned
         $storageUid = $request->getParsedBody()['install']['storageUid'] ?? null;
         if ($storageUid === null) {
-            $this->typo3tempFileService->clearAssetsFolder($folder);
+            $typo3tempFileService->clearAssetsFolder($folder);
             $messageQueue->enqueue(new FlashMessage('The directory "' . $folder . '" has been cleared successfully', 'Directory cleared'));
         } else {
             $storageUid = (int)$storageUid;
             // We have to get the stats before deleting files, otherwise we're not able to retrieve the amount of files anymore
-            $stats = $this->typo3tempFileService->getStatsFromStorageByUid($storageUid);
-            $failedDeletions = $this->typo3tempFileService->clearProcessedFiles($storageUid);
+            $stats = $typo3tempFileService->getStatsFromStorageByUid($storageUid);
+            $failedDeletions = $typo3tempFileService->clearProcessedFiles($storageUid);
             if ($failedDeletions) {
                 $messageQueue->enqueue(new FlashMessage(
                     'Failed to delete ' . $failedDeletions . ' processed files. See TYPO3 log (by default typo3temp/var/log/typo3_*.log)',
@@ -496,7 +492,7 @@ class MaintenanceController extends AbstractController
         );
         return new JsonResponse([
             'success' => true,
-            'status' => $messageQueue
+            'status' => $messageQueue,
         ]);
     }
     /**
@@ -580,7 +576,7 @@ class MaintenanceController extends AbstractController
                     'password' => $hashedPassword,
                     'admin' => 1,
                     'tstamp' => $GLOBALS['EXEC_TIME'],
-                    'crdate' => $GLOBALS['EXEC_TIME']
+                    'crdate' => $GLOBALS['EXEC_TIME'],
                 ];
                 if (GeneralUtility::validEmail($email)) {
                     $adminUserFields['email'] = $email;
@@ -588,7 +584,6 @@ class MaintenanceController extends AbstractController
                 $connectionPool->getConnectionForTable('be_users')->insert('be_users', $adminUserFields);
 
                 if ($isSystemMaintainer) {
-
                     // Get the new admin user uid just created
                     $newAdminUserUid = (int)$connectionPool->getConnectionForTable('be_users')->lastInsertId('be_users');
 
@@ -606,8 +601,8 @@ class MaintenanceController extends AbstractController
                 }
 
                 $messages->enqueue(new FlashMessage(
-                    'Administrator created',
-                    'An administrator with username "' . $username . '" has been created successfully.'
+                    'An administrator with username "' . $username . '" has been created successfully.',
+                    'Administrator created'
                 ));
             }
         }
@@ -636,9 +631,8 @@ class MaintenanceController extends AbstractController
             'languagePacksUpdateIsoTimesToken' => $formProtection->generateToken('installTool', 'languagePacksUpdateIsoTimes'),
         ]);
         // This action needs TYPO3_CONF_VARS for full GeneralUtility::getUrl() config
-        $container = $this->lateBootService->loadExtLocalconfDatabaseAndExtTables(false);
+        $container = $this->lateBootService->loadExtLocalconfDatabaseAndExtTables(false, true);
         $languagePackService = $container->get(LanguagePackService::class);
-        $languagePackService->updateMirrorBaseUrl();
         $extensions = $languagePackService->getExtensionLanguagePackDetails();
         return new JsonResponse([
             'success' => true,
@@ -790,7 +784,7 @@ class MaintenanceController extends AbstractController
      */
     public function languagePacksUpdatePackAction(ServerRequestInterface $request): ResponseInterface
     {
-        $container = $this->lateBootService->loadExtLocalconfDatabaseAndExtTables(false);
+        $container = $this->lateBootService->loadExtLocalconfDatabaseAndExtTables(false, true);
         $iso = $request->getParsedBody()['install']['iso'];
         $key = $request->getParsedBody()['install']['extension'];
 
@@ -798,7 +792,7 @@ class MaintenanceController extends AbstractController
 
         return new JsonResponse([
             'success' => true,
-            'packResult' => $languagePackService->languagePackDownload($key, $iso)
+            'packResult' => $languagePackService->languagePackDownload($key, $iso),
         ]);
     }
 
@@ -818,8 +812,7 @@ class MaintenanceController extends AbstractController
         // with some hacked settings to disable caching of extbase and fluid.
         // We want a "fresh" object here to operate on a different cache setup.
         // cacheManager implements SingletonInterface, so the only way to get a "fresh"
-        // instance is by circumventing makeInstance and/or the objectManager and
-        // using new directly!
+        // instance is by circumventing makeInstance and using new directly!
         $cacheManager = new CacheManager();
         $cacheManager->setCacheConfigurations($GLOBALS['TYPO3_CONF_VARS']['SYS']['caching']['cacheConfigurations']);
         $cacheManager->getCache('l10n')->flush();
@@ -838,7 +831,7 @@ class MaintenanceController extends AbstractController
             ->getQueryBuilderForTable('be_users')
             ->update('be_users')
             ->set('uc', '')
-            ->execute();
+            ->executeStatement();
         $messageQueue = new FlashMessageQueue('install');
         $messageQueue->enqueue(new FlashMessage(
             'Preferences of all backend users have been reset',
@@ -846,7 +839,7 @@ class MaintenanceController extends AbstractController
         ));
         return new JsonResponse([
             'success' => true,
-            'status' => $messageQueue
+            'status' => $messageQueue,
         ]);
     }
 }

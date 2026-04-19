@@ -23,6 +23,7 @@ use TYPO3\CMS\Backend\Form\NodeFactory;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Localization\Locales;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\PathUtility;
 use TYPO3\CMS\RteCKEditor\Form\Element\Event\AfterGetExternalPluginsEvent;
@@ -59,7 +60,7 @@ class RichTextElement extends AbstractFormElement
         'otherLanguageContent' => [
             'renderType' => 'otherLanguageContent',
             'after' => [
-                'localizationStateSelector'
+                'localizationStateSelector',
             ],
         ],
         'defaultLanguageDifferences' => [
@@ -90,10 +91,10 @@ class RichTextElement extends AbstractFormElement
      * @param array $data
      * @param EventDispatcherInterface|null $eventDispatcher
      */
-    public function __construct(NodeFactory $nodeFactory, array $data, EventDispatcherInterface $eventDispatcher = null)
+    public function __construct(NodeFactory $nodeFactory, array $data, ?EventDispatcherInterface $eventDispatcher = null)
     {
         parent::__construct($nodeFactory, $data);
-        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::getContainer()->get(EventDispatcherInterface::class);
+        $this->eventDispatcher = $eventDispatcher ?? GeneralUtility::makeInstance(EventDispatcherInterface::class);
     }
 
     /**
@@ -143,7 +144,7 @@ class RichTextElement extends AbstractFormElement
         $html[] =               '</textarea>';
         $html[] =           '</div>';
         if (!empty($fieldControlHtml)) {
-            $html[] =           '<div class="form-wizards-items-aside">';
+            $html[] =           '<div class="form-wizards-items-aside form-wizards-items-aside--field-control">';
             $html[] =               '<div class="btn-group">';
             $html[] =                   $fieldControlHtml;
             $html[] =               '</div>';
@@ -160,10 +161,8 @@ class RichTextElement extends AbstractFormElement
 
         $resultArray['html'] = implode(LF, $html);
 
-        $this->rteConfiguration = $config['richtextConfiguration']['editor'];
-        $resultArray['requireJsModules'][] = [
-            'ckeditor' => $this->getCkEditorRequireJsModuleCode($fieldId)
-        ];
+        $this->rteConfiguration = $config['richtextConfiguration']['editor'] ?? [];
+        $resultArray['requireJsModules'][] = $this->loadCkEditorRequireJsModule($fieldId);
 
         return $resultArray;
     }
@@ -175,7 +174,7 @@ class RichTextElement extends AbstractFormElement
      */
     protected function getLanguageIsoCodeOfContent(): string
     {
-        $currentLanguageUid = $this->data['databaseRow']['sys_language_uid'];
+        $currentLanguageUid = ($this->data['databaseRow']['sys_language_uid'] ?? 0);
         if (is_array($currentLanguageUid)) {
             $currentLanguageUid = $currentLanguageUid[0];
         }
@@ -187,7 +186,7 @@ class RichTextElement extends AbstractFormElement
             $contentLanguage = $this->rteConfiguration['config']['defaultContentLanguage'] ?? 'en_US';
         }
         $languageCodeParts = explode('_', $contentLanguage);
-        $contentLanguage = strtolower($languageCodeParts[0]) . ($languageCodeParts[1] ? '_' . strtoupper($languageCodeParts[1]) : '');
+        $contentLanguage = strtolower($languageCodeParts[0]) . (!empty($languageCodeParts[1]) ? '_' . strtoupper($languageCodeParts[1]) : '');
         // Find the configured language in the list of localization locales
         $locales = GeneralUtility::makeInstance(Locales::class);
         // If not found, default to 'en'
@@ -202,13 +201,13 @@ class RichTextElement extends AbstractFormElement
      * Compiles the configuration, and then adds plugins
      *
      * @param string $fieldId
-     * @return string
+     * @return JavaScriptModuleInstruction
      */
-    protected function getCkEditorRequireJsModuleCode(string $fieldId): string
+    protected function loadCkEditorRequireJsModule(string $fieldId): JavaScriptModuleInstruction
     {
         $configuration = $this->prepareConfigurationForEditor();
 
-        $externalPlugins = '';
+        $externalPlugins = [];
         foreach ($this->getExtraPlugins() as $extraPluginName => $extraPluginConfig) {
             $configName = $extraPluginConfig['configName'] ?? $extraPluginName;
             if (!empty($extraPluginConfig['config']) && is_array($extraPluginConfig['config'])) {
@@ -218,61 +217,27 @@ class RichTextElement extends AbstractFormElement
                     $configuration[$configName] = array_replace_recursive($extraPluginConfig['config'], $configuration[$configName]);
                 }
             }
-            $configuration['extraPlugins'] .= ',' . $extraPluginName;
+            $configuration['extraPlugins'] = ($configuration['extraPlugins'] ?? '') . ',' . $extraPluginName;
+            if (isset($this->data['parameterArray']['fieldConf']['config']['placeholder'])) {
+                $configuration['editorplaceholder'] = (string)$this->data['parameterArray']['fieldConf']['config']['placeholder'];
+            }
 
-            $externalPlugins .= 'CKEDITOR.plugins.addExternal(';
-            $externalPlugins .= GeneralUtility::quoteJSvalue($extraPluginName) . ',';
-            $externalPlugins .= GeneralUtility::quoteJSvalue($extraPluginConfig['resource']) . ',';
-            $externalPlugins .= '\'\');';
+            $externalPlugins[] = [
+                'name' => $extraPluginName,
+                'resource' => $extraPluginConfig['resource'],
+            ];
         }
-
-        $jsonConfiguration = (string)json_encode($configuration);
 
         // Make a hash of the configuration and append it to CKEDITOR.timestamp
         // This will mitigate browser caching issue when plugins are updated
-        $configurationHash = GeneralUtility::shortMD5($jsonConfiguration);
-
-        return 'function(CKEDITOR) {
-                CKEDITOR.timestamp += "-' . $configurationHash . '";
-                ' . $externalPlugins . '
-                require([\'jquery\', \'TYPO3/CMS/Backend/FormEngine\'], function($, FormEngine) {
-                    $(function(){
-                        var escapedFieldSelector = \'#\' + $.escapeSelector(\'' . $fieldId . '\');
-                        CKEDITOR.replace("' . $fieldId . '", ' . $jsonConfiguration . ');
-                        CKEDITOR.instances["' . $fieldId . '"].on(\'change\', function(e) {
-                            var commands = e.sender.commands;
-                            CKEDITOR.instances["' . $fieldId . '"].updateElement();
-                            FormEngine.Validation.validateField($(escapedFieldSelector));
-                            FormEngine.Validation.markFieldAsChanged($(escapedFieldSelector));
-
-                            // remember changes done in maximized state and mark field as changed, once minimized again
-                            if (typeof commands.maximize !== \'undefined\' && commands.maximize.state === 1) {
-                                CKEDITOR.instances["' . $fieldId . '"].on(\'maximize\', function(e) {
-                                    $(this).off(\'maximize\');
-                                    FormEngine.Validation.markFieldAsChanged($(escapedFieldSelector));
-                                });
-                            }
-                        });
-                        CKEDITOR.instances["' . $fieldId . '"].on(\'mode\', function() {
-                            // detect field changes in source mode
-                            if (this.mode === \'source\') {
-                                var sourceArea = CKEDITOR.instances["' . $fieldId . '"].editable();
-                                sourceArea.attachListener(sourceArea, \'change\', function() {
-                                    FormEngine.Validation.markFieldAsChanged($(escapedFieldSelector));
-                                });
-                            }
-                        });
-                        $(document).on(\'inline:sorting-changed\', function() {
-                            CKEDITOR.instances["' . $fieldId . '"].destroy();
-                            CKEDITOR.replace("' . $fieldId . '", ' . $jsonConfiguration . ');
-                        });
-                        $(document).on(\'flexform:sorting-changed\', function() {
-                            CKEDITOR.instances["' . $fieldId . '"].destroy();
-                            CKEDITOR.replace("' . $fieldId . '", ' . $jsonConfiguration . ');
-                        });
-                    });
-                });
-        }';
+        $configurationHash = md5((string)json_encode($configuration));
+        return JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/RteCkeditor/FormEngineInitializer', 'FormEngineInitializer')
+            ->invoke('initializeCKEditor', [
+                'fieldId' => $fieldId,
+                'configuration' => $configuration,
+                'configurationHash' => $configurationHash,
+                'externalPlugins' => $externalPlugins,
+            ]);
     }
 
     /**
@@ -294,8 +259,8 @@ class RichTextElement extends AbstractFormElement
                 'fieldName'  => $this->data['fieldName'],
                 'recordType' => $this->data['recordTypeValue'],
                 'pid'        => $this->data['effectivePid'],
-                'richtextConfigurationName' => $this->data['parameterArray']['fieldConf']['config']['richtextConfigurationName']
-            ]
+                'richtextConfigurationName' => $this->data['parameterArray']['fieldConf']['config']['richtextConfigurationName'],
+            ],
         ];
 
         $pluginConfiguration = [];
@@ -303,12 +268,12 @@ class RichTextElement extends AbstractFormElement
         foreach ($externalPlugins as $pluginName => $configuration) {
             $pluginConfiguration[$pluginName] = [
                 'configName' => $configuration['configName'] ?? $pluginName,
-                'resource' => $this->resolveUrlPath($configuration['resource'])
+                'resource' => $this->resolveUrlPath($configuration['resource']),
             ];
             unset($configuration['configName']);
             unset($configuration['resource']);
 
-            if ($configuration['route']) {
+            if ($configuration['route'] ?? null) {
                 $configuration['routeUrl'] = (string)$uriBuilder->buildUriFromRoute($configuration['route'], $urlParameters);
             }
 
@@ -350,7 +315,7 @@ class RichTextElement extends AbstractFormElement
         foreach ($configuration as $key => $value) {
             if (is_array($value)) {
                 $configuration[$key] = $this->replaceAbsolutePathsToRelativeResourcesPath($value);
-            } elseif (is_string($value) && stripos($value, 'EXT:') === 0) {
+            } elseif (is_string($value) && PathUtility::isExtensionPath(strtoupper($value))) {
                 $configuration[$key] = $this->resolveUrlPath($value);
             }
         }
@@ -365,8 +330,7 @@ class RichTextElement extends AbstractFormElement
      */
     protected function resolveUrlPath(string $value): string
     {
-        $value = GeneralUtility::getFileAbsFileName($value);
-        return PathUtility::getAbsoluteWebPath($value);
+        return PathUtility::getPublicResourceWebPath($value);
     }
 
     /**
@@ -383,7 +347,11 @@ class RichTextElement extends AbstractFormElement
             'customConfig' => '',
         ];
 
-        if (is_array($this->rteConfiguration['config'])) {
+        if ($this->data['parameterArray']['fieldConf']['config']['readOnly'] ?? false) {
+            $configuration['readOnly'] = true;
+        }
+
+        if (is_array($this->rteConfiguration['config'] ?? null)) {
             $configuration = array_replace_recursive($configuration, $this->rteConfiguration['config']);
         }
 
@@ -393,7 +361,8 @@ class RichTextElement extends AbstractFormElement
 
         // Set the UI language of the editor if not hard-coded by the existing configuration
         if (empty($configuration['language'])) {
-            $configuration['language'] = $this->getBackendUser()->uc['lang'] ?: ($this->getBackendUser()->user['lang'] ?: 'en');
+            $userLang = (string)($this->getBackendUser()->user['lang'] ?: 'en');
+            $configuration['language'] = $userLang === 'default' ? 'en' : $userLang;
         }
         $configuration['contentsLanguage'] = $this->getLanguageIsoCodeOfContent();
 
@@ -403,13 +372,13 @@ class RichTextElement extends AbstractFormElement
         $configuration = $this->replaceAbsolutePathsToRelativeResourcesPath($configuration);
 
         // there are some places where we define an array, but it needs to be a list in order to work
-        if (is_array($configuration['extraPlugins'])) {
+        if (is_array($configuration['extraPlugins'] ?? null)) {
             $configuration['extraPlugins'] = implode(',', $configuration['extraPlugins']);
         }
-        if (is_array($configuration['removePlugins'])) {
+        if (is_array($configuration['removePlugins'] ?? null)) {
             $configuration['removePlugins'] = implode(',', $configuration['removePlugins']);
         }
-        if (is_array($configuration['removeButtons'])) {
+        if (is_array($configuration['removeButtons'] ?? null)) {
             $configuration['removeButtons'] = implode(',', $configuration['removeButtons']);
         }
 

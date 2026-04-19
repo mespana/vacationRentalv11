@@ -35,13 +35,12 @@ class ReferenceIndexUpdateCommand extends Command
      */
     public function configure()
     {
-        $this->setDescription('Update the reference index of TYPO3')
-            ->addOption(
-                'check',
-                'c',
-                InputOption::VALUE_NONE,
-                'Only check the reference index of TYPO3'
-            );
+        $this->addOption(
+            'check',
+            'c',
+            InputOption::VALUE_NONE,
+            'Only check the reference index of TYPO3'
+        );
     }
 
     /**
@@ -61,7 +60,6 @@ class ReferenceIndexUpdateCommand extends Command
         $progressListener = GeneralUtility::makeInstance(ReferenceIndexProgressListener::class);
         $progressListener->initialize($io);
         $referenceIndex = GeneralUtility::makeInstance(ReferenceIndex::class);
-        $referenceIndex->enableRuntimeCache();
         if ($isTestOnly) {
             $io->section('Reference Index being TESTED (nothing written, remove the "--check" argument)');
         } else {

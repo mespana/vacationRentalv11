@@ -22,6 +22,7 @@ use TYPO3\CMS\Backend\Routing\UriBuilder;
 use TYPO3\CMS\Core\Imaging\ImageManipulation\Area;
 use TYPO3\CMS\Core\Imaging\ImageManipulation\CropVariantCollection;
 use TYPO3\CMS\Core\Imaging\ImageManipulation\InvalidConfigurationException;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Resource\Exception\FileDoesNotExistException;
 use TYPO3\CMS\Core\Resource\File;
 use TYPO3\CMS\Core\Resource\ResourceFactory;
@@ -55,23 +56,23 @@ class ImageManipulationElement extends AbstractFormElement
                 'allowedAspectRatios' => [
                     '16:9' => [
                         'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_wizards.xlf:imwizard.ratio.16_9',
-                        'value' => 16 / 9
+                        'value' => 16 / 9,
                     ],
                     '3:2' => [
                         'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_wizards.xlf:imwizard.ratio.3_2',
-                        'value' => 3 / 2
+                        'value' => 3 / 2,
                     ],
                     '4:3' => [
                         'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_wizards.xlf:imwizard.ratio.4_3',
-                        'value' => 4 / 3
+                        'value' => 4 / 3,
                     ],
                     '1:1' => [
                         'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_wizards.xlf:imwizard.ratio.1_1',
-                        'value' => 1.0
+                        'value' => 1.0,
                     ],
                     'NaN' => [
                         'title' => 'LLL:EXT:core/Resources/Private/Language/locallang_wizards.xlf:imwizard.ratio.free',
-                        'value' => 0.0
+                        'value' => 0.0,
                     ],
                 ],
                 'selectedRatio' => 'NaN',
@@ -82,7 +83,7 @@ class ImageManipulationElement extends AbstractFormElement
                     'height' => 1.0,
                 ],
             ],
-        ]
+        ],
     ];
 
     /**
@@ -108,7 +109,7 @@ class ImageManipulationElement extends AbstractFormElement
         'otherLanguageThumbnails' => [
             'renderType' => 'otherLanguageThumbnails',
             'after' => [
-                'localizationStateSelector'
+                'localizationStateSelector',
             ],
         ],
         'defaultLanguageDifferences' => [
@@ -185,9 +186,9 @@ class ImageManipulationElement extends AbstractFormElement
             'formEngine' => [
                 'field' => [
                     'value' => $parameterArray['itemFormElValue'],
-                    'name' => $parameterArray['itemFormElName']
+                    'name' => $parameterArray['itemFormElName'],
                 ],
-                'validation' => '[]'
+                'validation' => '[]',
             ],
             'config' => $config,
             'wizardUri' => $this->getWizardUri(),
@@ -196,11 +197,11 @@ class ImageManipulationElement extends AbstractFormElement
         ];
 
         if ($arguments['isAllowedFileExtension']) {
-            $resultArray['requireJsModules'][] = [
-                'TYPO3/CMS/Backend/ImageManipulation' => 'function (ImageManipulation) {top.require(["cropper"], function() { ImageManipulation.initializeTrigger(); }); }'
-            ];
+            $resultArray['requireJsModules'][] = JavaScriptModuleInstruction::forRequireJS(
+                'TYPO3/CMS/Backend/ImageManipulation'
+            )->invoke('initializeTrigger');
             $arguments['formEngine']['field']['id'] = StringUtility::getUniqueId('formengine-image-manipulation-');
-            if (GeneralUtility::inList($config['eval'], 'required')) {
+            if (GeneralUtility::inList($config['eval'] ?? '', 'required')) {
                 $arguments['formEngine']['validation'] = $this->getValidationDataAsJsonString(['required' => true]);
             }
         }
@@ -275,7 +276,6 @@ class ImageManipulationElement extends AbstractFormElement
 
         $cropVariants = [];
         foreach ($config['cropVariants'] as $id => $cropVariant) {
-
             // Filter allowed aspect ratios
             $cropVariant['allowedAspectRatios'] = array_filter($cropVariant['allowedAspectRatios'] ?? [], static function ($aspectRatio) {
                 return !(bool)($aspectRatio['disabled'] ?? false);
@@ -301,9 +301,7 @@ class ImageManipulationElement extends AbstractFormElement
         $config['cropVariants'] = $cropVariants;
 
         // By default we allow all image extensions that can be handled by the GFX functionality
-        if ($config['allowedExtensions'] === null) {
-            $config['allowedExtensions'] = $GLOBALS['TYPO3_CONF_VARS']['GFX']['imagefile_ext'];
-        }
+        $config['allowedExtensions'] ??= $GLOBALS['TYPO3_CONF_VARS']['GFX']['imagefile_ext'];
         return $config;
     }
 

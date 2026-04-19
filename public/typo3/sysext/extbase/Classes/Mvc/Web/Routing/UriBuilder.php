@@ -17,8 +17,11 @@ declare(strict_types=1);
 
 namespace TYPO3\CMS\Extbase\Mvc\Web\Routing;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Routing\Exception\ResourceNotFoundException;
 use TYPO3\CMS\Backend\Routing\Exception\RouteNotFoundException;
+use TYPO3\CMS\Backend\Routing\Route;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Utility\ArrayUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\HttpUtility;
@@ -28,7 +31,6 @@ use TYPO3\CMS\Extbase\DomainObject\AbstractValueObject;
 use TYPO3\CMS\Extbase\Mvc\Exception\InvalidArgumentValueException;
 use TYPO3\CMS\Extbase\Mvc\Request;
 use TYPO3\CMS\Extbase\Persistence\Generic\LazyLoadingProxy;
-use TYPO3\CMS\Extbase\Service\EnvironmentService;
 use TYPO3\CMS\Extbase\Service\ExtensionService;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
 
@@ -82,7 +84,7 @@ class UriBuilder
     protected $createAbsoluteUri = false;
 
     /**
-     * @var string
+     * @var string|null
      */
     protected $absoluteUriScheme;
 
@@ -90,11 +92,6 @@ class UriBuilder
      * @var bool
      */
     protected $addQueryString = false;
-
-    /**
-     * @var string
-     */
-    protected $addQueryStringMethod = '';
 
     /**
      * @var array
@@ -117,7 +114,7 @@ class UriBuilder
     protected $targetPageType = 0;
 
     /**
-     * @var string
+     * @var string|null
      */
     protected $language;
 
@@ -137,11 +134,6 @@ class UriBuilder
     protected $argumentPrefix;
 
     /**
-     * @var \TYPO3\CMS\Extbase\Service\EnvironmentService
-     */
-    protected $environmentService;
-
-    /**
      * @param \TYPO3\CMS\Extbase\Configuration\ConfigurationManagerInterface $configurationManager
      * @internal only to be used within Extbase, not part of TYPO3 Core API.
      */
@@ -157,15 +149,6 @@ class UriBuilder
     public function injectExtensionService(ExtensionService $extensionService): void
     {
         $this->extensionService = $extensionService;
-    }
-
-    /**
-     * @param \TYPO3\CMS\Extbase\Service\EnvironmentService $environmentService
-     * @internal only to be used within Extbase, not part of TYPO3 Core API.
-     */
-    public function injectEnvironmentService(EnvironmentService $environmentService): void
-    {
-        $this->environmentService = $environmentService;
     }
 
     /**
@@ -328,7 +311,7 @@ class UriBuilder
      *
      * @param bool $addQueryString
      * @return static the current UriBuilder to allow method chaining
-     * @see https://docs.typo3.org/m/typo3/reference-typoscript/master/en-us/Functions/Typolink.html#addquerystring
+     * @see https://docs.typo3.org/m/typo3/reference-typoscript/main/en-us/Functions/Typolink.html#addquerystring
      */
     public function setAddQueryString(bool $addQueryString): UriBuilder
     {
@@ -361,24 +344,8 @@ class UriBuilder
      */
     public function setAddQueryStringMethod(string $addQueryStringMethod): UriBuilder
     {
-        if ($addQueryStringMethod === 'POST') {
-            trigger_error('Assigning addQueryStringMethod = POST is not supported anymore since TYPO3 v10.0.', E_USER_WARNING);
-            $addQueryStringMethod = null;
-        } elseif ($addQueryStringMethod === 'GET,POST' || $addQueryStringMethod === 'POST,GET') {
-            trigger_error('Assigning addQueryStringMethod = GET,POST or POST,GET is not supported anymore since TYPO3 v10.0 - falling back to GET.', E_USER_WARNING);
-            $addQueryStringMethod = 'GET';
-        }
-        $this->addQueryStringMethod = $addQueryStringMethod;
+        trigger_error('Calling UriBuilder->setAddQueryStringMethod() has no effect anymore and will be removed in TYPO3 v12.  Remove any call in your custom code, as it will result in a fatal error.', E_USER_DEPRECATED);
         return $this;
-    }
-
-    /**
-     * @return string
-     * @internal
-     */
-    public function getAddQueryStringMethod(): string
-    {
-        return $this->addQueryStringMethod;
     }
 
     /**
@@ -387,7 +354,7 @@ class UriBuilder
      *
      * @param array $argumentsToBeExcludedFromQueryString
      * @return static the current UriBuilder to allow method chaining
-     * @see https://docs.typo3.org/m/typo3/reference-typoscript/master/en-us/Functions/Typolink.html#addquerystring
+     * @see https://docs.typo3.org/m/typo3/reference-typoscript/main/en-us/Functions/Typolink.html#addquerystring
      * @see setAddQueryString()
      */
     public function setArgumentsToBeExcludedFromQueryString(array $argumentsToBeExcludedFromQueryString): UriBuilder
@@ -513,28 +480,6 @@ class UriBuilder
     }
 
     /**
-     * by default TRUE; if FALSE, no cHash parameter will be appended to the URI
-     * If noCache is set, this setting will be ignored.
-     *
-     * @return static the current UriBuilder to allow method chaining
-     */
-    public function setUseCacheHash(): UriBuilder
-    {
-        trigger_error('Calling UriBuilder->setUseCacheHash() will be removed in TYPO3 v11.0. TYPO3 Core routing is taking care of handling this argument. Simply remove the line to avoid the notice.', E_USER_DEPRECATED);
-        return $this;
-    }
-
-    /**
-     * @return bool
-     * @internal
-     */
-    public function getUseCacheHash(): bool
-    {
-        trigger_error('Calling UriBuilder->getUseCacheHash() will be removed in TYPO3 v11.0. TYPO3 Core routing is taking care of handling this argument. Simply remove the line to avoid the notice.', E_USER_DEPRECATED);
-        return true;
-    }
-
-    /**
      * Returns the arguments being used for the last URI being built.
      * This is only set after build() / uriFor() has been called.
      *
@@ -559,7 +504,6 @@ class UriBuilder
         $this->language = null;
         $this->createAbsoluteUri = false;
         $this->addQueryString = false;
-        $this->addQueryStringMethod = '';
         $this->argumentsToBeExcludedFromQueryString = [];
         $this->linkAccessRestrictedPages = false;
         $this->targetPageUid = null;
@@ -607,16 +551,18 @@ class UriBuilder
         if ($extensionName === null) {
             $extensionName = $this->request->getControllerExtensionName();
         }
-        if ($pluginName === null && $this->environmentService->isEnvironmentInFrontendMode()) {
+        $isFrontend = ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend();
+        if ($pluginName === null && $isFrontend) {
             $pluginName = $this->extensionService->getPluginNameByAction($extensionName, $controllerArguments['controller'], $controllerArguments['action'] ?? null);
         }
         if ($pluginName === null) {
             $pluginName = $this->request->getPluginName();
         }
-        if ($this->environmentService->isEnvironmentInFrontendMode() && $this->configurationManager->isFeatureEnabled('skipDefaultArguments')) {
+        if ($isFrontend && $this->configurationManager->isFeatureEnabled('skipDefaultArguments')) {
             $controllerArguments = $this->removeDefaultControllerAndAction($controllerArguments, $extensionName, $pluginName);
         }
-        if ($this->targetPageUid === null && $this->environmentService->isEnvironmentInFrontendMode()) {
+        if ($this->targetPageUid === null && $isFrontend) {
             $this->targetPageUid = $this->extensionService->getTargetPidByPlugin($extensionName, $pluginName);
         }
         if ($this->format !== '') {
@@ -668,7 +614,9 @@ class UriBuilder
      */
     public function build(): string
     {
-        if ($this->environmentService->isEnvironmentInBackendMode()) {
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend()
+        ) {
             return $this->buildBackendUri();
         }
         return $this->buildFrontendUri();
@@ -688,12 +636,7 @@ class UriBuilder
     {
         $arguments = [];
         if ($this->addQueryString === true) {
-            if ($this->addQueryStringMethod === '' || $this->addQueryStringMethod === '0' || $this->addQueryStringMethod === 'GET') {
-                $arguments = GeneralUtility::_GET();
-            } else {
-                // Explode GET vars recursively
-                parse_str(GeneralUtility::getIndpEnv('QUERY_STRING'), $arguments);
-            }
+            $arguments = GeneralUtility::_GET();
             foreach ($this->argumentsToBeExcludedFromQueryString as $argumentToBeExcluded) {
                 $argumentArrayToBeExcluded = [];
                 parse_str($argumentToBeExcluded, $argumentArrayToBeExcluded);
@@ -701,13 +644,15 @@ class UriBuilder
             }
         } else {
             $id = GeneralUtility::_GP('id');
-            $route = GeneralUtility::_GP('route');
             if ($id !== null) {
                 $arguments['id'] = $id;
             }
-            if ($route !== null) {
-                $arguments['route'] = $route;
-            }
+        }
+        // @todo Should be replaced as soon as we have a PSR-7 object here
+        if (($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ($route = $GLOBALS['TYPO3_REQUEST']->getAttribute('route')) instanceof Route
+        ) {
+            $arguments['route'] = $route->getPath();
         }
         ArrayUtility::mergeRecursiveWithOverrule($arguments, $this->arguments);
         $arguments = $this->convertDomainObjectsToIdentityArrays($arguments);
@@ -764,12 +709,12 @@ class UriBuilder
      * Builds a TypoLink configuration array from the current settings
      *
      * @return array typolink configuration array
-     * @see https://docs.typo3.org/m/typo3/reference-typoscript/master/en-us/Functions/Typolink.html
+     * @see https://docs.typo3.org/m/typo3/reference-typoscript/main/en-us/Functions/Typolink.html
      */
     protected function buildTypolinkConfiguration(): array
     {
         $typolinkConfiguration = [];
-        $typolinkConfiguration['parameter'] = $this->targetPageUid ?? $GLOBALS['TSFE']->id;
+        $typolinkConfiguration['parameter'] = $this->targetPageUid ?? $GLOBALS['TSFE']->id ?? '';
         if ($this->targetPageType !== 0) {
             $typolinkConfiguration['parameter'] .= ',' . $this->targetPageType;
         } elseif ($this->format !== '') {
@@ -785,11 +730,8 @@ class UriBuilder
             $typolinkConfiguration['addQueryString'] = 1;
             if (!empty($this->argumentsToBeExcludedFromQueryString)) {
                 $typolinkConfiguration['addQueryString.'] = [
-                    'exclude' => implode(',', $this->argumentsToBeExcludedFromQueryString)
+                    'exclude' => implode(',', $this->argumentsToBeExcludedFromQueryString),
                 ];
-            }
-            if ($this->addQueryStringMethod !== '') {
-                $typolinkConfiguration['addQueryString.']['method'] = $this->addQueryStringMethod;
             }
         }
         if ($this->language !== null) {

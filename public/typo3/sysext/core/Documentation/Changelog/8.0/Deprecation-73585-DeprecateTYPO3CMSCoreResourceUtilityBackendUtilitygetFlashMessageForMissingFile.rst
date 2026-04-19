@@ -1,9 +1,10 @@
+.. include:: /Includes.rst.txt
 
-.. include:: ../../Includes.txt
+.. _deprecation-72585:
 
-=============================================================================================================
-Deprecation: #72585 - Deprecate TYPO3\CMS\Core\Resource\Utility\BackendUtility::getFlashMessageForMissingFile
-=============================================================================================================
+==================================================================================================================
+Deprecation: #72585 - Deprecate TYPO3\\CMS\\Core\\Resource\\Utility\\BackendUtility::getFlashMessageForMissingFile
+==================================================================================================================
 
 See :issue:`72585`
 

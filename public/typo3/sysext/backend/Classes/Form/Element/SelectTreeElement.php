@@ -15,6 +15,9 @@
 
 namespace TYPO3\CMS\Backend\Form\Element;
 
+use TYPO3\CMS\Backend\Form\Behavior\OnFieldChangeInterface;
+use TYPO3\CMS\Backend\Form\Behavior\OnFieldChangeTrait;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -24,6 +27,8 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
  */
 class SelectTreeElement extends AbstractFormElement
 {
+    use OnFieldChangeTrait;
+
     /**
      * Default field information enabled for this element.
      *
@@ -81,7 +86,7 @@ class SelectTreeElement extends AbstractFormElement
 
         // Field configuration from TCA:
         $config = $parameterArray['fieldConf']['config'];
-        $readOnly = !empty($config['readOnly']) && $config['readOnly'];
+        $readOnly = !empty($config['readOnly']);
         $exclusiveKeys = !empty($config['exclusiveKeys']) ? $config['exclusiveKeys'] : '';
         $exclusiveKeys = $exclusiveKeys . ',';
         $appearance = !empty($config['treeConfig']['appearance']) ? $config['treeConfig']['appearance'] : [];
@@ -166,9 +171,11 @@ class SelectTreeElement extends AbstractFormElement
         $html[] =                       ' name="' . htmlspecialchars($parameterArray['itemFormElName']) . '"';
         $html[] =                       ' id="treeinput' . $formElementId . '"';
         $html[] =                       ' value="' . htmlspecialchars(implode(',', $parameterArray['itemFormElValue'])) . '"';
+        $html[] =                       ' data-overridevalues="' . GeneralUtility::jsonEncodeForHtmlAttribute($this->data['overrideValues']) . '"';
+        $html[] =                       ' data-defaultvalues="' . GeneralUtility::jsonEncodeForHtmlAttribute($this->data['defaultValues']) . '"';
         $html[] =                   '/>';
         $html[] =               '</div>';
-        $html[] =               '<div id="' . $treeWrapperId . '" class="svg-tree-wrapper" style="height: ' . $heightInPx . 'px;"></div>';
+        $html[] =               '<div id="' . $treeWrapperId . '" class="svg-tree-element" style="height: ' . $heightInPx . 'px;"></div>';
         $html[] =           '</div>';
         if (!$readOnly && !empty($fieldWizardHtml)) {
             $html[] =       '<div class="form-wizards-items-bottom">';
@@ -185,29 +192,38 @@ class SelectTreeElement extends AbstractFormElement
         if ($showHeader) {
             $resultArray['additionalInlineLanguageLabelFiles'][] = 'EXT:core/Resources/Private/Language/locallang_csh_corebe.xlf';
         }
-        $resultArray['requireJsModules']['selectTreeElement'] = ['TYPO3/CMS/Backend/FormEngine/Element/SelectTreeElement' => '
-            function(SelectTreeElement) {
-                require([\'jquery\'], function($) {
-                    $(function() {
-                        new SelectTreeElement(' . GeneralUtility::quoteJSvalue($treeWrapperId) . ', ' . GeneralUtility::quoteJSvalue($fieldId) . ', ' . $this->getTreeOnChangeJs() . ');
-                    });
-                });
-            }'
-        ];
+        $fieldChangeFuncs = $this->getFieldChangeFuncs();
+        if ($this->validateOnFieldChange($fieldChangeFuncs)) {
+            $onFieldChangeItems = $this->getOnFieldChangeItems($fieldChangeFuncs);
+            $resultArray['requireJsModules']['selectTreeElement'] = JavaScriptModuleInstruction::forRequireJS(
+                'TYPO3/CMS/Backend/FormEngine/Element/SelectTreeElement',
+                'SelectTreeElement'
+            )->instance($treeWrapperId, $fieldId, null, $onFieldChangeItems);
+        } else {
+            // @deprecated
+            $resultArray['requireJsModules']['selectTreeElement'] = ['TYPO3/CMS/Backend/FormEngine/Element/SelectTreeElement' => '
+                function(tree) {
+                    new tree.SelectTreeElement(' . GeneralUtility::quoteJSvalue($treeWrapperId) . ', ' . GeneralUtility::quoteJSvalue($fieldId) . ', ' . implode(';', $fieldChangeFuncs) . ');
+                }',
+            ];
+        }
 
         return $resultArray;
     }
 
     /**
-     * Generates JS code triggered on change of the tree
-     *
-     * @return string
+     * @return string[]|OnFieldChangeInterface[]
      */
-    protected function getTreeOnChangeJs()
+    protected function getFieldChangeFuncs(): array
     {
+        $items = [];
         $parameterArray = $this->data['parameterArray'];
-        $onChange = !empty($parameterArray['fieldChangeFunc']['TBE_EDITOR_fieldChanged']) ? $parameterArray['fieldChangeFunc']['TBE_EDITOR_fieldChanged'] : '';
-        $onChange .= !empty($parameterArray['fieldChangeFunc']['alert']) ? $parameterArray['fieldChangeFunc']['alert'] : '';
-        return 'function () {' . $onChange . '}';
+        if (!empty($parameterArray['fieldChangeFunc']['TBE_EDITOR_fieldChanged'])) {
+            $items[] = $parameterArray['fieldChangeFunc']['TBE_EDITOR_fieldChanged'];
+        }
+        if (!empty($parameterArray['fieldChangeFunc']['alert'])) {
+            $items[] = $parameterArray['fieldChangeFunc']['alert'];
+        }
+        return $items;
     }
 }

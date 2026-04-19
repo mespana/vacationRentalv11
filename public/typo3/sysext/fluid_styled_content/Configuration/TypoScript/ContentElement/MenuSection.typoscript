@@ -42,7 +42,7 @@ tt_content.menu_section {
                     table = tt_content
                     pidInList.field = uid
                     as = content
-                    where = sectionIndex = 1
+                    where = {#sectionIndex} = 1
                     orderBy = sorting
                     dataProcessing {
                         10 = TYPO3\CMS\Frontend\DataProcessing\FilesProcessor
@@ -55,6 +55,7 @@ tt_content.menu_section {
         }
     }
     stdWrap {
+        # @deprecated since v11: stdWrap.editIcons. Will be removed with v12.
         editIcons = tt_content: header [header_layout], pages
         editIcons {
             iconTitle.data = LLL:EXT:fluid_styled_content/Resources/Private/Language/FrontendEditing.xlf:editIcon.menu

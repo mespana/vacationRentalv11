@@ -15,9 +15,9 @@
 
 namespace TYPO3\CMS\Extbase\Persistence\Generic;
 
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\DomainObject\AbstractDomainObject;
 use TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
 use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapper;
 
 /**
@@ -27,10 +27,7 @@ use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapper;
  */
 class LazyLoadingProxy implements \Iterator, LoadingStrategyInterface
 {
-    /**
-     * @var DataMapper|null
-     */
-    protected $dataMapper;
+    protected ?DataMapper $dataMapper = null;
 
     /**
      * The object this property is contained in.
@@ -54,42 +51,22 @@ class LazyLoadingProxy implements \Iterator, LoadingStrategyInterface
     private $fieldValue;
 
     /**
-     * @var ObjectManagerInterface
-     */
-    protected $objectManager;
-
-    /**
-     * @param ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
-    {
-        $this->objectManager = $objectManager;
-    }
-
-    /**
      * Constructs this proxy instance.
      *
      * @param DomainObjectInterface $parentObject The object instance this proxy is part of
      * @param string $propertyName The name of the proxied property in it's parent
      * @param mixed $fieldValue The raw field value.
-     * @param ?DataMapper $dataMapper
+     * @param DataMapper|null $dataMapper
      */
     public function __construct($parentObject, $propertyName, $fieldValue, ?DataMapper $dataMapper = null)
     {
         $this->parentObject = $parentObject;
         $this->propertyName = $propertyName;
         $this->fieldValue = $fieldValue;
-        $this->dataMapper = $dataMapper;
-    }
-
-    /**
-     * Object initialization called when object is created with ObjectManager, after constructor
-     */
-    public function initializeObject()
-    {
-        if (!$this->dataMapper) {
-            $this->dataMapper = $this->objectManager->get(DataMapper::class);
+        if ($dataMapper === null) {
+            $dataMapper = GeneralUtility::makeInstance(DataMapper::class);
         }
+        $this->dataMapper = $dataMapper;
     }
 
     /**
@@ -147,7 +124,7 @@ class LazyLoadingProxy implements \Iterator, LoadingStrategyInterface
         }
         /** @var callable $callable */
         $callable = [$realInstance, $methodName];
-        return call_user_func_array($callable, $arguments);
+        return $callable(...$arguments);
     }
 
     /**
@@ -159,6 +136,10 @@ class LazyLoadingProxy implements \Iterator, LoadingStrategyInterface
     public function __get($propertyName)
     {
         $realInstance = $this->_loadRealInstance();
+
+        if ($realInstance instanceof AbstractDomainObject) {
+            return $realInstance->_getProperty($propertyName);
+        }
         return $realInstance->{$propertyName};
     }
 
@@ -212,7 +193,9 @@ class LazyLoadingProxy implements \Iterator, LoadingStrategyInterface
      * Returns the current value of the storage array
      *
      * @return mixed
+     * @todo Set return type to mixed as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function current()
     {
         // todo: make sure current() can be performed on $realInstance
@@ -222,9 +205,10 @@ class LazyLoadingProxy implements \Iterator, LoadingStrategyInterface
 
     /**
      * Returns the current key storage array
-     *
+     * @todo Set return type to int as breaking change in v12 and remove #[\ReturnTypeWillChange].
      * @return int
      */
+    #[\ReturnTypeWillChange]
     public function key()
     {
         // todo: make sure key() can be performed on $realInstance
@@ -234,7 +218,9 @@ class LazyLoadingProxy implements \Iterator, LoadingStrategyInterface
 
     /**
      * Returns the next position of the storage array
+     * @todo Set return type to void as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function next()
     {
         // todo: make sure next() can be performed on $realInstance
@@ -244,7 +230,9 @@ class LazyLoadingProxy implements \Iterator, LoadingStrategyInterface
 
     /**
      * Resets the array pointer of the storage
+     * @todo Set return type to void as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function rewind()
     {
         // todo: make sure reset() can be performed on $realInstance
@@ -256,9 +244,27 @@ class LazyLoadingProxy implements \Iterator, LoadingStrategyInterface
      * Checks if the array pointer of the storage points to a valid position
      *
      * @return bool
+     * @todo Set return type to bool as breaking change in v12 and remove #[\ReturnTypeWillChange].
      */
+    #[\ReturnTypeWillChange]
     public function valid()
     {
         return $this->current() !== false;
+    }
+
+    public function __serialize(): array
+    {
+        $properties = get_object_vars($this);
+        unset($properties['dataMapper']);
+        return $properties;
+    }
+
+    public function __unserialize(array $data): void
+    {
+        foreach ($data as $propertyName => $propertyValue) {
+            $this->{$propertyName} = $propertyValue;
+        }
+
+        $this->dataMapper = GeneralUtility::getContainer()->get(DataMapper::class);
     }
 }

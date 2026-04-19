@@ -15,6 +15,7 @@
 
 namespace TYPO3\CMS\Core\Imaging;
 
+use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use TYPO3\CMS\Core\Imaging\Event\ModifyIconForResourcePropertiesEvent;
 use TYPO3\CMS\Core\Resource\File;
@@ -64,14 +65,18 @@ class IconFactory
      */
     protected $eventDispatcher;
 
+    protected ContainerInterface $container;
+
     /**
      * @param EventDispatcherInterface $eventDispatcher
      * @param IconRegistry $iconRegistry
+     * @param ContainerInterface $container
      */
-    public function __construct(EventDispatcherInterface $eventDispatcher, IconRegistry $iconRegistry)
+    public function __construct(EventDispatcherInterface $eventDispatcher, IconRegistry $iconRegistry, ContainerInterface $container)
     {
         $this->eventDispatcher = $eventDispatcher;
         $this->iconRegistry = $iconRegistry;
+        $this->container = $container;
         $this->recordStatusMapping = $GLOBALS['TYPO3_CONF_VARS']['SYS']['IconFactory']['recordStatusMapping'];
         $this->overlayPriorities = $GLOBALS['TYPO3_CONF_VARS']['SYS']['IconFactory']['overlayPriorities'];
     }
@@ -83,7 +88,7 @@ class IconFactory
      * @param IconState $state
      * @return Icon
      */
-    public function getIcon($identifier, $size = Icon::SIZE_DEFAULT, $overlayIdentifier = null, IconState $state = null)
+    public function getIcon($identifier, $size = Icon::SIZE_DEFAULT, $overlayIdentifier = null, ?IconState $state = null)
     {
         $cacheIdentifier = md5($identifier . $size . $overlayIdentifier . (string)$state);
         if (!empty(static::$iconCache[$cacheIdentifier])) {
@@ -103,7 +108,9 @@ class IconFactory
         $icon = $this->createIcon($identifier, $size, $overlayIdentifier, $iconConfiguration);
 
         /** @var IconProviderInterface $iconProvider */
-        $iconProvider = GeneralUtility::makeInstance($iconConfiguration['provider']);
+        $iconProvider = $this->container->has($iconConfiguration['provider']) ?
+            $this->container->get($iconConfiguration['provider']) :
+            GeneralUtility::makeInstance($iconConfiguration['provider']);
         $iconProvider->prepareIconMarkup($icon, $iconConfiguration['options']);
 
         static::$iconCache[$cacheIdentifier] = $icon;
@@ -165,14 +172,14 @@ class IconFactory
             // Although it's not a separate doctype
             // and to give root-pages an own icon
             if ($table === 'pages') {
-                if ((int)$row['nav_hide'] > 0) {
+                if (($row['nav_hide'] ?? 0) > 0) {
                     $recordType[2] = $this->getRecordTypeForPageType(
                         $recordType[1],
                         'hideinmenu',
                         $table
                     );
                 }
-                if ((int)$row['is_siteroot'] > 0) {
+                if (($row['is_siteroot'] ?? 0) > 0) {
                     $recordType[3] = $this->getRecordTypeForPageType(
                         $recordType[1],
                         'root',
@@ -180,10 +187,17 @@ class IconFactory
                     );
                 }
                 if (!empty($row['module'])) {
-                    $recordType[4] = 'contains-' . $row['module'];
+                    if (is_array($row['module'])) {
+                        // field 'module' is configured as type 'select' in the TCA,
+                        // so the value may have already been converted to an array
+                        $moduleSuffix = reset($row['module']);
+                    } else {
+                        $moduleSuffix = $row['module'];
+                    }
+                    $recordType[4] = 'contains-' . $moduleSuffix;
                 }
-                if ((int)$row['content_from_pid'] > 0) {
-                    if ($row['is_siteroot']) {
+                if (($row['content_from_pid'] ?? 0) > 0) {
+                    if ($row['is_siteroot'] ?? false) {
                         $recordType[4] = $this->getRecordTypeForPageType(
                             $recordType[1],
                             'contentFromPid-root',
@@ -191,7 +205,7 @@ class IconFactory
                         );
                     } else {
                         $suffix = (int)$row['nav_hide'] === 0 ? 'contentFromPid' : 'contentFromPid-hideinmenu';
-                        $recordType[4] = $this->getRecordTypeForPageType($recordType[1], $suffix, $table);
+                        $recordType[4] = $this->getRecordTypeForPageType($recordType[1], $suffix, $table, 'page');
                     }
                 }
             }
@@ -205,11 +219,13 @@ class IconFactory
                         unset($recordType[$key]);
                     }
                 }
-                $recordType[0] = $GLOBALS['TCA'][$table]['ctrl']['typeicon_classes']['default'];
-                if (isset($GLOBALS['TCA'][$table]['ctrl']['typeicon_classes']['mask'])) {
+                $recordType[0] = $GLOBALS['TCA'][$table]['ctrl']['typeicon_classes']['default'] ?? '';
+                if (isset($GLOBALS['TCA'][$table]['ctrl']['typeicon_classes']['mask'])
+                    && isset($row[$column]) && is_string($row[$column])
+                ) {
                     $recordType[5] = str_replace(
                         '###TYPE###',
-                        $row[$column],
+                        $row[$column] ?? '',
                         $GLOBALS['TCA'][$table]['ctrl']['typeicon_classes']['mask']
                     );
                 }
@@ -236,6 +252,13 @@ class IconFactory
             $recordType[0] = 'tcarecords-' . $table . '-default';
         }
 
+        if (($row['CType'] ?? '') === 'list' && ($row['list_type'] ?? '') !== '') {
+            $pluginIcon = $this->getIconForPlugin($row['list_type']);
+            if ($pluginIcon) {
+                $recordType[7] = $pluginIcon;
+            }
+        }
+
         krsort($recordType);
         foreach ($recordType as $iconName) {
             if ($this->iconRegistry->isRegistered($iconName)) {
@@ -247,6 +270,26 @@ class IconFactory
     }
 
     /**
+     * Returns a possible configured icon for the given plugin name
+     *
+     * @param string $pluginName
+     * @return string|null
+     */
+    protected function getIconForPlugin(string $pluginName): ?string
+    {
+        $result = null;
+        $items = $GLOBALS['TCA']['tt_content']['columns']['list_type']['config']['items'];
+        foreach ($items as $item) {
+            if ($item[1] === $pluginName) {
+                $result = $item[2];
+                break;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
      * Returns recordType for icon based on a typeName and a suffix.
      * Fallback to page as typeName if resulting type is not configured.
      * @param string $typeName
@@ -254,13 +297,13 @@ class IconFactory
      * @param string $table
      * @return string
      */
-    protected function getRecordTypeForPageType(string $typeName, string $suffix, string $table): string
+    protected function getRecordTypeForPageType(string $typeName, string $suffix, string $table, string $fallbackTypeName = '1'): string
     {
         $recordType = $typeName . '-' . $suffix;
 
         // Check if typeicon class exists. If not fallback to page as typeName
         if (!isset($GLOBALS['TCA'][$table]['ctrl']['typeicon_classes'][$recordType])) {
-            $recordType = 'page-' . $suffix;
+            $recordType = $fallbackTypeName . '-' . $suffix;
         }
         return $recordType;
     }
@@ -276,7 +319,7 @@ class IconFactory
      */
     protected function mapRecordTypeToOverlayIdentifier($table, array $row)
     {
-        $tcaCtrl = $GLOBALS['TCA'][$table]['ctrl'];
+        $tcaCtrl = $GLOBALS['TCA'][$table]['ctrl'] ?? [];
         // Calculate for a given record the actual visibility at the moment
         $status = [
             'hidden' => false,
@@ -296,12 +339,12 @@ class IconFactory
                 $status['hidden'] = true;
             }
             // If a "starttime" is set and higher than current time:
-            if (!empty($enableColumns['starttime']) && $GLOBALS['EXEC_TIME'] < (int)$row[$enableColumns['starttime']]) {
+            if (!empty($enableColumns['starttime']) && $GLOBALS['EXEC_TIME'] < (int)($row[$enableColumns['starttime']] ?? 0)) {
                 $status['starttime'] = true;
             }
             // If an "endtime" is set
             if (!empty($enableColumns['endtime'])) {
-                if ((int)$row[$enableColumns['endtime']] > 0) {
+                if ((int)($row[$enableColumns['endtime']] ?? 0) > 0) {
                     if ((int)$row[$enableColumns['endtime']] < $GLOBALS['EXEC_TIME']) {
                         // End-timing applies at this point.
                         $status['endtime'] = true;
@@ -312,7 +355,7 @@ class IconFactory
                 }
             }
             // If a user-group field is set
-            if (!empty($enableColumns['fe_group']) && $row[$enableColumns['fe_group']]) {
+            if (!empty($enableColumns['fe_group']) && !empty($row[$enableColumns['fe_group']])) {
                 $status['fe_group'] = true;
             }
         }
@@ -321,7 +364,7 @@ class IconFactory
             $status['deleted'] = true;
         }
         // Detecting extendToSubpages (for pages only)
-        if ($table === 'pages' && (int)$row['extendToSubpages'] > 0) {
+        if ($table === 'pages' && (int)($row['extendToSubpages'] ?? 0) > 0) {
             $status['protectedSection'] = true;
         }
         if (isset($row['t3ver_state'])

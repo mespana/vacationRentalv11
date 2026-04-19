@@ -19,8 +19,10 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\FormProtection\BackendFormProtection;
 use TYPO3\CMS\Core\FormProtection\FormProtectionFactory;
 use TYPO3\CMS\Core\Http\JsonResponse;
+use TYPO3\CMS\Core\Session\UserSessionManager;
 
 /**
  * This is the ajax handler for backend login after timeout.
@@ -31,7 +33,7 @@ class AjaxLoginController
     /**
      * Handles the actual login process, more specifically it defines the response.
      * The login details were sent in as part of the ajax request and automatically logged in
-     * the user inside the TYPO3 CMS bootstrap part of the ajax call. If that was successful, we have
+     * the user inside the BackendUserAuthenticator middleware. If that was successful, we have
      * a BE user and reset the timer and hide the login window.
      * If it was unsuccessful, we display that and show the login box again.
      *
@@ -43,7 +45,7 @@ class AjaxLoginController
         if ($this->isAuthorizedBackendSession()) {
             $result = ['success' => true];
             if ($this->hasLoginBeenProcessed()) {
-                /** @var \TYPO3\CMS\Core\FormProtection\BackendFormProtection $formProtection */
+                /** @var BackendFormProtection $formProtection */
                 $formProtection = FormProtectionFactory::get();
                 $formProtection->setSessionTokenFromRegistry();
                 $formProtection->persistSessionToken();
@@ -66,8 +68,8 @@ class AjaxLoginController
         $backendUser->logoff();
         return new JsonResponse([
             'logout' => [
-                'success' => !isset($backendUser->user['uid'])
-            ]
+                'success' => !isset($backendUser->user['uid']),
+            ],
         ]);
     }
 
@@ -84,18 +86,20 @@ class AjaxLoginController
     }
 
     /**
-     * Refreshes the login without needing login information. We just refresh the session.
+     * Handles the actual session refresh, more specifically it defines the response.
+     * The session refresh has been performed inside the BackendUserAuthenticator middleware.
+     * If that was successful, we have a BE user and report that information as response.
      *
      * @param ServerRequestInterface $request
      * @return ResponseInterface
      */
     public function refreshAction(ServerRequestInterface $request): ResponseInterface
     {
-        $this->getBackendUser()->checkAuthentication();
+        $backendUser = $this->getBackendUser();
         return new JsonResponse([
             'refresh' => [
-                'success' => true
-            ]
+                'success' => isset($backendUser->user['uid']),
+            ],
         ]);
     }
 
@@ -110,7 +114,7 @@ class AjaxLoginController
         $session = [
             'timed_out' => false,
             'will_time_out' => false,
-            'locked' => false
+            'locked' => false,
         ];
         $backendUser = $this->getBackendUser();
         if (@is_file(Environment::getLegacyConfigPath() . '/LOCK_BACKEND')) {
@@ -118,12 +122,10 @@ class AjaxLoginController
         } elseif (!isset($backendUser->user['uid'])) {
             $session['timed_out'] = true;
         } else {
-            $backendUser->fetchUserSession(true);
-            $ses_tstamp = $backendUser->user['ses_tstamp'];
-            $timeout = $backendUser->sessionTimeout;
+            $sessionManager = UserSessionManager::create('BE');
             // If 120 seconds from now is later than the session timeout, we need to show the refresh dialog.
             // 120 is somewhat arbitrary to allow for a little room during the countdown and load times, etc.
-            $session['will_time_out'] = $GLOBALS['EXEC_TIME'] >= $ses_tstamp + $timeout - 120;
+            $session['will_time_out'] = $sessionManager->willExpire($backendUser->getSession(), 120);
         }
         return new JsonResponse(['login' => $session]);
     }

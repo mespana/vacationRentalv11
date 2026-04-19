@@ -15,8 +15,7 @@
 
 namespace TYPO3\CMS\Extbase\Persistence\Generic;
 
-use TYPO3\CMS\Extbase\DomainObject\DomainObjectInterface;
-use TYPO3\CMS\Extbase\Object\ObjectManagerInterface;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\ColumnMap;
 use TYPO3\CMS\Extbase\Persistence\Generic\Mapper\DataMapper;
 use TYPO3\CMS\Extbase\Persistence\ObjectStorage;
@@ -25,6 +24,9 @@ use TYPO3\CMS\Extbase\Persistence\ObjectStorage;
  * A proxy that can replace any object and replaces itself in it's parent on
  * first access (call, get, set, isset, unset).
  * @internal only to be used within Extbase, not part of TYPO3 Core API.
+ *
+ * @template TEntity
+ * @extends ObjectStorage<TEntity>
  */
 class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterface
 {
@@ -38,10 +40,7 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
      */
     private $warning = 'You should never see this warning. If you do, you probably used PHP array functions like current() on the TYPO3\\CMS\\Extbase\\Persistence\\Generic\\LazyObjectStorage. To retrieve the first result, you can use the rewind() and current() methods.';
 
-    /**
-     * @var DataMapper|null
-     */
-    protected $dataMapper;
+    protected DataMapper $dataMapper;
 
     /**
      * The object this property is contained in.
@@ -70,19 +69,6 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
     protected $isInitialized = false;
 
     /**
-     * @var ObjectManagerInterface
-     */
-    protected $objectManager;
-
-    /**
-     * @param ObjectManagerInterface $objectManager
-     */
-    public function injectObjectManager(ObjectManagerInterface $objectManager)
-    {
-        $this->objectManager = $objectManager;
-    }
-
-    /**
      * Returns the state of the initialization
      *
      * @return bool
@@ -95,10 +81,10 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
     /**
      * Constructs this proxy instance.
      *
-     * @param DomainObjectInterface $parentObject The object instance this proxy is part of
+     * @param TEntity $parentObject The object instance this proxy is part of
      * @param string $propertyName The name of the proxied property in it's parent
      * @param mixed $fieldValue The raw field value.
-     * @param ?DataMapper $dataMapper
+     * @param DataMapper|null $dataMapper
      */
     public function __construct($parentObject, $propertyName, $fieldValue, ?DataMapper $dataMapper = null)
     {
@@ -106,17 +92,10 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
         $this->propertyName = $propertyName;
         $this->fieldValue = $fieldValue;
         reset($this->storage);
-        $this->dataMapper = $dataMapper;
-    }
-
-    /**
-     * Object initialization called when object is created with ObjectManager, after constructor
-     */
-    public function initializeObject()
-    {
-        if (!$this->dataMapper) {
-            $this->dataMapper = $this->objectManager->get(DataMapper::class);
+        if ($dataMapper === null) {
+            $dataMapper = GeneralUtility::makeInstance(DataMapper::class);
         }
+        $this->dataMapper = $dataMapper;
     }
 
     /**
@@ -124,23 +103,25 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
      */
     protected function initialize()
     {
-        if (!$this->isInitialized) {
-            $this->isInitialized = true;
-            $objects = $this->dataMapper->fetchRelated($this->parentObject, $this->propertyName, $this->fieldValue, false);
-            foreach ($objects as $object) {
-                parent::attach($object);
-            }
-            $this->_memorizeCleanState();
-            if (!$this->isStorageAlreadyMemorizedInParentCleanState()) {
-                $this->parentObject->_memorizeCleanState($this->propertyName);
-            }
+        if ($this->isInitialized) {
+            return;
+        }
+
+        $this->isInitialized = true;
+        $objects = $this->dataMapper->fetchRelated($this->parentObject, $this->propertyName, $this->fieldValue, false);
+        foreach ($objects as $object) {
+            parent::attach($object);
+        }
+        $this->_memorizeCleanState();
+        if (!$this->isStorageAlreadyMemorizedInParentCleanState()) {
+            $this->parentObject->_memorizeCleanState($this->propertyName);
         }
     }
 
     /**
      * @return bool
      */
-    protected function isStorageAlreadyMemorizedInParentCleanState()
+    protected function isStorageAlreadyMemorizedInParentCleanState(): bool
     {
         return $this->parentObject->_getCleanProperty($this->propertyName) === $this;
     }
@@ -151,31 +132,31 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::addAll
      */
-    public function addAll(ObjectStorage $storage)
+    public function addAll(ObjectStorage $storage): void
     {
         $this->initialize();
         parent::addAll($storage);
     }
 
     /**
-     * @param DomainObjectInterface $object The object to add.
+     * @param TEntity $object The object to add.
      * @param mixed $data The data to associate with the object.
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::attach
      */
-    public function attach($object, $data = null)
+    public function attach($object, $data = null): void
     {
         $this->initialize();
         parent::attach($object, $data);
     }
 
     /**
-     * @param DomainObjectInterface $object The object to look for.
+     * @param TEntity $object The object to look for.
      * @return bool
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::contains
      */
-    public function contains($object)
+    public function contains($object): bool
     {
         $this->initialize();
         return parent::contains($object);
@@ -187,27 +168,24 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
      * @throws Exception
      * @return int The number of elements in the ObjectStorage
      */
-    public function count()
+    public function count(): int
     {
         $columnMap = $this->dataMapper->getDataMap(get_class($this->parentObject))->getColumnMap($this->propertyName);
-        $numberOfElements = null;
         if (!$this->isInitialized && $columnMap->getTypeOfRelation() === ColumnMap::RELATION_HAS_MANY) {
             $numberOfElements = $this->dataMapper->countRelated($this->parentObject, $this->propertyName, $this->fieldValue);
         } else {
             $this->initialize();
             $numberOfElements = count($this->storage);
         }
-        if ($numberOfElements === null) {
-            throw new Exception('The number of elements could not be determined.', 1252514486);
-        }
         return $numberOfElements;
     }
 
     /**
-     * @return DomainObjectInterface The object at the current iterator position.
+     * @return TEntity|null The object at the current iterator position.
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::current
      */
+    #[\ReturnTypeWillChange]
     public function current()
     {
         $this->initialize();
@@ -215,11 +193,11 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
     }
 
     /**
-     * @param DomainObjectInterface $object The object to remove.
+     * @param TEntity $object The object to remove.
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::detach
      */
-    public function detach($object)
+    public function detach($object): void
     {
         $this->initialize();
         parent::detach($object);
@@ -230,7 +208,7 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::key
      */
-    public function key()
+    public function key(): string
     {
         $this->initialize();
         return parent::key();
@@ -239,30 +217,31 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
     /**
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::next
      */
-    public function next()
+    public function next(): void
     {
         $this->initialize();
         parent::next();
     }
 
     /**
-     * @param DomainObjectInterface $value The object to look for, or the key in the storage.
+     * @param TEntity $value The object to look for, or the key in the storage.
      * @return bool
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::offsetExists
      */
-    public function offsetExists($value)
+    public function offsetExists($value): bool
     {
         $this->initialize();
         return parent::offsetExists($value);
     }
 
     /**
-     * @param DomainObjectInterface $value The object to look for, or its key in the storage.
+     * @param TEntity $value The object to look for, or its key in the storage.
      * @return mixed
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::offsetGet
      */
+    #[\ReturnTypeWillChange]
     public function offsetGet($value)
     {
         $this->initialize();
@@ -270,23 +249,23 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
     }
 
     /**
-     * @param DomainObjectInterface $object The object to add.
+     * @param TEntity $object The object to add.
      * @param mixed $info The data to associate with the object.
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::offsetSet
      */
-    public function offsetSet($object, $info)
+    public function offsetSet($object, $info): void
     {
         $this->initialize();
         parent::offsetSet($object, $info);
     }
 
     /**
-     * @param DomainObjectInterface $value The object to remove, or its key in the storage.
+     * @param TEntity $value The object to remove, or its key in the storage.
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::offsetUnset
      */
-    public function offsetUnset($value)
+    public function offsetUnset($value): void
     {
         $this->initialize();
         parent::offsetUnset($value);
@@ -297,7 +276,7 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::removeAll
      */
-    public function removeAll(ObjectStorage $storage)
+    public function removeAll(ObjectStorage $storage): void
     {
         $this->initialize();
         parent::removeAll($storage);
@@ -306,7 +285,7 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
     /**
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::rewind
      */
-    public function rewind()
+    public function rewind(): void
     {
         $this->initialize();
         parent::rewind();
@@ -317,7 +296,7 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::valid
      */
-    public function valid()
+    public function valid(): bool
     {
         $this->initialize();
         return parent::valid();
@@ -328,7 +307,7 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
      *
      * @see \TYPO3\CMS\Extbase\Persistence\ObjectStorage::toArray
      */
-    public function toArray()
+    public function toArray(): array
     {
         $this->initialize();
         return parent::toArray();
@@ -338,9 +317,28 @@ class LazyObjectStorage extends ObjectStorage implements LoadingStrategyInterfac
      * @param mixed $object
      * @return int|null
      */
-    public function getPosition($object)
+    public function getPosition($object): ?int
     {
         $this->initialize();
         return parent::getPosition($object);
+    }
+
+    public function __serialize(): array
+    {
+        $properties = get_object_vars($this);
+        unset(
+            $properties['warning'],
+            $properties['dataMapper']
+        );
+        return $properties;
+    }
+
+    public function __unserialize(array $data): void
+    {
+        foreach ($data as $propertyName => $propertyValue) {
+            $this->{$propertyName} = $propertyValue;
+        }
+
+        $this->dataMapper = GeneralUtility::getContainer()->get(DataMapper::class);
     }
 }

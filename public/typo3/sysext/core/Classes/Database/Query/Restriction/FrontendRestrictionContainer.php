@@ -52,7 +52,7 @@ class FrontendRestrictionContainer extends AbstractRestrictionContainer
      *
      * @param Context $context
      */
-    public function __construct(Context $context = null)
+    public function __construct(?Context $context = null)
     {
         $this->context = $context ?? GeneralUtility::makeInstance(Context::class);
         foreach ($this->defaultRestrictionTypes as $restrictionType) {
@@ -90,5 +90,14 @@ class FrontendRestrictionContainer extends AbstractRestrictionContainer
             }
         }
         return $expressionBuilder->andX(...$constraints);
+    }
+
+    protected function createRestriction($restrictionClass): QueryRestrictionInterface
+    {
+        if ($restrictionClass === FrontendGroupRestriction::class) {
+            return GeneralUtility::makeInstance($restrictionClass, $this->context->getPropertyFromAspect('frontend.user', 'groupIds', []));
+        }
+
+        return parent::createRestriction($restrictionClass);
     }
 }

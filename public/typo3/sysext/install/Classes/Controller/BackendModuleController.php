@@ -20,6 +20,7 @@ namespace TYPO3\CMS\Install\Controller;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
+use TYPO3\CMS\Backend\Template\ModuleTemplateFactory;
 use TYPO3\CMS\Core\Authentication\AbstractAuthenticationService;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use TYPO3\CMS\Core\Core\Environment;
@@ -30,6 +31,7 @@ use TYPO3\CMS\Core\Http\RedirectResponse;
 use TYPO3\CMS\Core\Http\Uri;
 use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use TYPO3\CMS\Core\Utility\PathUtility;
 use TYPO3\CMS\Fluid\View\StandaloneView;
 use TYPO3\CMS\Install\Service\SessionService;
 
@@ -54,14 +56,15 @@ class BackendModuleController
      */
     protected $sessionService;
 
-    /**
-     * @var UriBuilder
-     */
-    protected $uriBuilder;
+    protected UriBuilder $uriBuilder;
+    protected ModuleTemplateFactory $moduleTemplateFactory;
 
-    public function __construct()
-    {
-        $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
+    public function __construct(
+        UriBuilder $uriBuilder,
+        ModuleTemplateFactory $moduleTemplateFactory
+    ) {
+        $this->uriBuilder = $uriBuilder;
+        $this->moduleTemplateFactory = $moduleTemplateFactory;
     }
 
     /**
@@ -80,7 +83,7 @@ class BackendModuleController
         $flagInstallToolPassword = (bool)($flags & self::FLAG_INSTALL_TOOL_PASSWORD);
         $flagInvalidPassword = false;
 
-        if (!in_array($targetController, self::ALLOWED_ACTIONS)
+        if (!in_array($targetController, self::ALLOWED_ACTIONS, true)
             || !hash_equals($expectedTargetHash, $targetHash)) {
             return new HtmlResponse('', 403);
         }
@@ -117,9 +120,12 @@ class BackendModuleController
                 // current flags, add FLAG_CONFIRMATION_REQUEST
                 'flags' => $flags | self::FLAG_CONFIRMATION_REQUEST,
             ]),
-            'cancelUri' => '',
         ]);
-        return new HtmlResponse($view->render());
+
+        $moduleTemplate = $this->moduleTemplateFactory->create($request);
+        $moduleTemplate->setModuleName('tools_tools' . $targetController);
+        $moduleTemplate->setContent($view->render());
+        return new HtmlResponse($moduleTemplate->renderContent());
     }
 
     /**
@@ -204,8 +210,9 @@ class BackendModuleController
      */
     protected function setAuthorizedAndRedirect(string $controller): ResponseInterface
     {
-        $this->getSessionService()->setAuthorizedBackendSession();
-        $redirectLocation = 'install.php?install[controller]=' . $controller . '&install[context]=backend';
+        $userSession = $this->getBackendUser()->getSession();
+        $this->getSessionService()->setAuthorizedBackendSession($userSession);
+        $redirectLocation = PathUtility::getAbsoluteWebPath('install.php?install[controller]=' . $controller . '&install[context]=backend');
         return new RedirectResponse($redirectLocation, 303);
     }
 
@@ -243,9 +250,7 @@ class BackendModuleController
     protected function verifyBackendUserPassword(ServerRequestInterface $request): bool
     {
         $parsedBody = $request->getParsedBody();
-        $password = empty($parsedBody['confirmationPasswordInternal'])
-            ? ($parsedBody['confirmationPassword'] ?? null) // default field
-            : $parsedBody['confirmationPasswordInternal']; // filled e.g. by `ext:rsaauth`
+        $password = $parsedBody['confirmationPassword'] ?? null;
         if (!is_string($password)) {
             return false;
         }
@@ -297,7 +302,7 @@ class BackendModuleController
         while ($service = GeneralUtility::makeInstanceService('auth', $subType, $serviceChain)) {
             $serviceChain[] = $service->getServiceKey();
             if (!is_object($service)) {
-                continue;
+                break;
             }
             $service->initAuth($subType, $loginData, $authInfo, $backendUser);
             yield $service;
@@ -311,7 +316,7 @@ class BackendModuleController
 
     /**
      * Install Tool modified sessions meta-data (handler, storage, name) which
-     * conflicts with existing session that for instance is used for ext:rsaauth.
+     * conflicts with existing session that for instance.
      *
      * @return SessionService
      */
@@ -322,19 +327,5 @@ class BackendModuleController
             $this->sessionService->startSession();
         }
         return $this->sessionService;
-    }
-
-    /**
-     * Provides legacy support for ext:rsaauth concerning submitting passwords.
-     */
-    protected function applyRsaAuthModules()
-    {
-        if (!ExtensionManagementUtility::isLoaded('rsaauth')
-            || !class_exists(\TYPO3\CMS\Rsaauth\RsaEncryptionEncoder::class)
-        ) {
-            return;
-        }
-        $rsaEncryptionEncoder = GeneralUtility::makeInstance(\TYPO3\CMS\Rsaauth\RsaEncryptionEncoder::class);
-        $rsaEncryptionEncoder->enableRsaEncryption(true);
     }
 }

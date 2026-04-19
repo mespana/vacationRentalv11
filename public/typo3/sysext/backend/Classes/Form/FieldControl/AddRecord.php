@@ -19,6 +19,7 @@ namespace TYPO3\CMS\Backend\Form\FieldControl;
 
 use TYPO3\CMS\Backend\Form\AbstractNode;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Site\Entity\Site;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
@@ -38,7 +39,7 @@ class AddRecord extends AbstractNode
     {
         $options = $this->data['renderData']['fieldControlOptions'];
         $parameterArray = $this->data['parameterArray'];
-        $itemName = $parameterArray['itemFormElName'];
+        $itemName = (string)$parameterArray['itemFormElName'];
 
         // Handle options and fallback
         $title = $options['title'] ?? 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.createNew';
@@ -49,8 +50,6 @@ class AddRecord extends AbstractNode
             // Table given in options - use it
             $table = $options['table'];
         } elseif ($parameterArray['fieldConf']['config']['type'] === 'group'
-            && isset($parameterArray['fieldConf']['config']['internal_type'])
-            && $parameterArray['fieldConf']['config']['internal_type'] === 'db'
             && !empty($parameterArray['fieldConf']['config']['allowed'])
         ) {
             // Use first table from allowed list if specific table is not set in options
@@ -67,27 +66,9 @@ class AddRecord extends AbstractNode
             return [];
         }
 
-        // Target pid of new records is current pid by default
-        $pid = $this->data['effectivePid'];
-        if (isset($options['pid'])) {
-            // pid configured in options - use it
-            if ($options['pid'] === '###SITEROOT###' && ($this->data['site'] ?? null) instanceof Site) {
-                // Substitute marker with pid from site object
-                $pid = $this->data['site']->getRootPageId();
-            } else {
-                $pid = $options['pid'];
-            }
-        } elseif (
-            isset($GLOBALS['TCA'][$table]['ctrl']['rootLevel'])
-            && (int)$GLOBALS['TCA'][$table]['ctrl']['rootLevel'] === 1
-        ) {
-            // Target table can only exist on root level - set 0 as pid
-            $pid = 0;
-        }
-
         $prefixOfFormElName = 'data[' . $this->data['tableName'] . '][' . $this->data['databaseRow']['uid'] . '][' . $this->data['fieldName'] . ']';
         $flexFormPath = '';
-        if (GeneralUtility::isFirstPartOfStr($itemName, $prefixOfFormElName)) {
+        if (str_starts_with($itemName, $prefixOfFormElName)) {
             $flexFormPath = str_replace('][', '/', substr($itemName, strlen($prefixOfFormElName) + 1, -1));
         }
 
@@ -95,7 +76,7 @@ class AddRecord extends AbstractNode
             'P' => [
                 'params' => [
                     'table' => $table,
-                    'pid' => $pid,
+                    'pid' => $this->resolvePid($options, $table),
                     'setValue' => $setValue,
                 ],
                 'table' => $this->data['tableName'],
@@ -108,7 +89,6 @@ class AddRecord extends AbstractNode
 
         $id = StringUtility::getUniqueId('t3js-formengine-fieldcontrol-');
 
-        /** @var \TYPO3\CMS\Backend\Routing\UriBuilder $uriBuilder */
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
         return [
             'iconIdentifier' => 'actions-add',
@@ -118,8 +98,31 @@ class AddRecord extends AbstractNode
                 'href' => (string)$uriBuilder->buildUriFromRoute('wizard_add', $urlParameters),
             ],
             'requireJsModules' => [
-                ['TYPO3/CMS/Backend/FormEngine/FieldControl/AddRecord' => 'function(FieldControl) {new FieldControl(' . GeneralUtility::quoteJSvalue('#' . $id) . ');}'],
+                JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/FormEngine/FieldControl/AddRecord')->instance('#' . $id),
             ],
         ];
+    }
+
+    protected function resolvePid(array $options, string $table): string
+    {
+        // Target pid of new records is current pid by default
+        $pid = $this->data['effectivePid'];
+        if (isset($options['pid'])) {
+            // pid configured in options - use it
+            if ($options['pid'] === '###SITEROOT###' && ($this->data['site'] ?? null) instanceof Site) {
+                // Substitute marker with pid from site object
+                $pid = $this->data['site']->getRootPageId();
+            } else {
+                // This might be a static pid or a marker such as ###PAGE_TSCONFIG_ID###
+                $pid = $options['pid'];
+            }
+        } elseif (
+            isset($GLOBALS['TCA'][$table]['ctrl']['rootLevel'])
+            && (int)$GLOBALS['TCA'][$table]['ctrl']['rootLevel'] === 1
+        ) {
+            // Target table can only exist on root level - set 0 as pid
+            $pid = 0;
+        }
+        return (string)$pid;
     }
 }

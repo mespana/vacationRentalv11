@@ -1,7 +1,7 @@
 <f:if condition="{context.newLanguageOptions}">
-    <div class="form-inline form-inline-spaced">
-        <div class="form-group">
-            <select class="form-control input-sm" name="createNewLanguage" data-global-event="change" data-action-navigate="$value">
+    <div class="row row-cols-auto align-items-end g-3 mb-3">
+        <div class="col">
+            <select class="form-select" name="createNewLanguage" data-global-event="change" data-action-navigate="$value">
                 <f:for each="{context.newLanguageOptions}" as="languageName" key="url">
                     <option value="{url}">{languageName}</option>
                 </f:for>
@@ -31,7 +31,7 @@
                 <td class="t3-page-column t3-page-lang-label nowrap">
                     <div class="btn-group">
                         <f:if condition="{languageColumn.allowViewPage}">
-                            <a href="#" class="btn btn-default btn-sm" onclick="{languageColumn.viewPageOnClick}" title="{languageColumn.viewPageLinkTitle}">
+                            <a href="#" class="btn btn-default btn-sm" {languageColumn.previewUrlAttributes -> f:format.raw()} title="{languageColumn.viewPageLinkTitle}">
                                 <core:icon identifier="actions-view" />
                             </a>
                         </f:if>
@@ -57,7 +57,7 @@
                         </f:if>
                     </div>
                     {languageColumn.pageIcon -> f:format.raw()}
-                    {languageColumn.context.localizedPageTitle}
+                    {languageColumn.context.localizedPageTitle -> f:format.crop(maxCharacters: maxTitleLength)}
                 </td>
             </f:for>
         </tr>
@@ -108,6 +108,14 @@
                             </f:for>
                         </tr>
                     </f:for>
+                    <tr>
+                        <f:for each="{languageColumns}" as="languageColumn">
+                            <f:variable name="column" value="{be:languageColumn(languageColumn: languageColumn, columnNumber: columnNumber)}" />
+                            <td data-colpos="{column.columnNumber}" valign="top">
+                                <f:format.raw>{column.afterSectionMarkup}</f:format.raw>
+                            </td>
+                        </f:for>
+                    </tr>
                 </f:for>
             </f:then>
             <f:else>

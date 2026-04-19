@@ -178,14 +178,14 @@ class SettingsController extends AbstractController
             ->from('be_users')
             ->where(
                 $queryBuilder->expr()->andX(
-                    $queryBuilder->expr()->eq('deleted', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)),
-                    $queryBuilder->expr()->eq('admin', $queryBuilder->createNamedParameter(1, \PDO::PARAM_INT)),
-                    $queryBuilder->expr()->neq('username', $queryBuilder->createNamedParameter('_cli_', \PDO::PARAM_STR))
+                    $queryBuilder->expr()->eq('deleted', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)),
+                    $queryBuilder->expr()->eq('admin', $queryBuilder->createNamedParameter(1, Connection::PARAM_INT)),
+                    $queryBuilder->expr()->neq('username', $queryBuilder->createNamedParameter('_cli_', Connection::PARAM_STR))
                 )
             )
             ->orderBy('uid')
-            ->execute()
-            ->fetchAll();
+            ->executeQuery()
+            ->fetchAllAssociative();
 
         $systemMaintainerList = $GLOBALS['TYPO3_CONF_VARS']['SYS']['systemMaintainers'] ?? [];
         $systemMaintainerList = array_map('intval', $systemMaintainerList);
@@ -236,11 +236,11 @@ class SettingsController extends AbstractController
             ->from('be_users')
             ->where(
                 $queryBuilder->expr()->andX(
-                    $queryBuilder->expr()->eq('deleted', $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)),
-                    $queryBuilder->expr()->eq('admin', $queryBuilder->createNamedParameter(1, \PDO::PARAM_INT)),
+                    $queryBuilder->expr()->eq('deleted', $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)),
+                    $queryBuilder->expr()->eq('admin', $queryBuilder->createNamedParameter(1, Connection::PARAM_INT)),
                     $queryBuilder->expr()->in('uid', $queryBuilder->createNamedParameter($newUserList, Connection::PARAM_INT_ARRAY))
                 )
-            )->execute()->fetchAll();
+            )->executeQuery()->fetchAllAssociative();
 
         $validatedUserList = array_column($validatedUserList, 'uid');
         $validatedUserList = array_map('intval', $validatedUserList);
@@ -266,7 +266,7 @@ class SettingsController extends AbstractController
         }
         return new JsonResponse([
             'success' => true,
-            'status' => $messages
+            'status' => $messages,
         ]);
     }
 
@@ -442,18 +442,18 @@ class SettingsController extends AbstractController
     public function extensionConfigurationWriteAction(ServerRequestInterface $request): ResponseInterface
     {
         $extensionKey = $request->getParsedBody()['install']['extensionKey'];
-        $configuration = $request->getParsedBody()['install']['extensionConfiguration'];
+        $configuration = $request->getParsedBody()['install']['extensionConfiguration'] ?? [];
         $nestedConfiguration = [];
         foreach ($configuration as $configKey => $value) {
             $nestedConfiguration = ArrayUtility::setValueByPath($nestedConfiguration, $configKey, $value, '.');
         }
-        (new ExtensionConfiguration())->set($extensionKey, '', $nestedConfiguration);
+        (new ExtensionConfiguration())->set($extensionKey, $nestedConfiguration);
         $messages = [
             new FlashMessage(
                 'Successfully saved configuration for extension "' . $extensionKey . '".',
                 'Configuration saved',
                 FlashMessage::OK
-            )
+            ),
         ];
         return new JsonResponse([
             'success' => true,
@@ -517,35 +517,43 @@ class SettingsController extends AbstractController
     {
         $configurationManager = GeneralUtility::makeInstance(ConfigurationManager::class);
         $enabledFeaturesFromPost = $request->getParsedBody()['install']['values'] ?? [];
-        $allFeatures = $GLOBALS['TYPO3_CONF_VARS']['SYS']['features'] ?? [];
+        $allFeatures = array_keys($GLOBALS['TYPO3_CONF_VARS']['SYS']['features'] ?? []);
         $configurationDescription = GeneralUtility::makeInstance(YamlFileLoader::class)
             ->load($configurationManager->getDefaultConfigurationDescriptionFileLocation());
-        foreach (array_keys($allFeatures) as $featureName) {
+        $updatedFeatures = [];
+        $configurationPathValuePairs = [];
+        foreach ($allFeatures as $featureName) {
             // Only features that have a .yml description will be listed. There is currently no
             // way for extensions to extend this, so feature toggles of non-core extensions are
             // not considered.
             if (isset($configurationDescription['SYS']['items']['features']['items'][$featureName]['description'])) {
-                if (isset($enabledFeaturesFromPost[$featureName])) {
-                    $configurationManager->enableFeature($featureName);
-                } else {
-                    $configurationManager->disableFeature($featureName);
+                $path = 'SYS/features/' . $featureName;
+                $newValue = isset($enabledFeaturesFromPost[$featureName]);
+                if ($newValue !== $configurationManager->getConfigurationValueByPath($path)) {
+                    $configurationPathValuePairs[$path] = $newValue;
+                    $updatedFeatures[] = $featureName . ' [' . ($newValue ? 'On' : 'Off') . ']';
                 }
             }
         }
-        $configurationManager->exportConfiguration();
-
-        $allFeaturesUpdated = $GLOBALS['TYPO3_CONF_VARS']['SYS']['features'] ?? [];
-        $changedFeatures = array_diff_assoc($allFeaturesUpdated, $allFeatures);
-        $messages = [
-            new FlashMessage(
-                'Successfully updated the following feature toggles: ' . implode(', ', array_keys($changedFeatures)),
-                'Features updated',
-                FlashMessage::OK
-            )
-        ];
+        if ($configurationPathValuePairs !== []) {
+            $success = $configurationManager->setLocalConfigurationValuesByPathValuePairs($configurationPathValuePairs);
+            if ($success) {
+                $configurationManager->exportConfiguration();
+                $message = "Successfully updated the following feature toggles:\n" . implode(",\n", $updatedFeatures);
+                $severity = FlashMessage::OK;
+            } else {
+                $message = 'An error occurred while saving. Some settings may not have been updated.';
+                $severity = FlashMessage::ERROR;
+            }
+        } else {
+            $message = 'Nothing to update';
+            $severity = FlashMessage::INFO;
+        }
         return new JsonResponse([
             'success' => true,
-            'status' => $messages,
+            'status' => [
+                new FlashMessage($message, 'Features updated', $severity),
+            ],
         ]);
     }
 }

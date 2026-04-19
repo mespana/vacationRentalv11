@@ -15,10 +15,12 @@
 
 namespace TYPO3\CMS\Backend\Security;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Backend\Tree\TreeNode;
 use TYPO3\CMS\Backend\Tree\TreeNodeCollection;
-use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
+use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Tree\Event\ModifyTreeDataEvent;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
@@ -38,19 +40,6 @@ final class CategoryPermissionsAspect
     private $categoryTableName = 'sys_category';
 
     /**
-     * @var BackendUserAuthentication
-     */
-    private $backendUserAuthentication;
-
-    /**
-     * @param BackendUserAuthentication|null $backendUserAuthentication
-     */
-    public function __construct($backendUserAuthentication = null)
-    {
-        $this->backendUserAuthentication = $backendUserAuthentication ?: $GLOBALS['BE_USER'];
-    }
-
-    /**
      * The listener for the event in DatabaseTreeDataProvider, which only affects the TYPO3 Backend
      *
      * @param ModifyTreeDataEvent $event
@@ -58,52 +47,58 @@ final class CategoryPermissionsAspect
     public function addUserPermissionsToCategoryTreeData(ModifyTreeDataEvent $event): void
     {
         // Only evaluate this in the backend
-        if (!(TYPO3_REQUESTTYPE & TYPO3_REQUESTTYPE_BE)) {
+        if (!($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            || !ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend()
+        ) {
             return;
         }
 
         $dataProvider = $event->getProvider();
         $treeData = $event->getTreeData();
 
-        if (!$this->backendUserAuthentication->isAdmin() && $dataProvider->getTableName() === $this->categoryTableName) {
-
+        if (!$GLOBALS['BE_USER']->isAdmin() && $dataProvider->getTableName() === $this->categoryTableName) {
             // Get User permissions related to category
-            $categoryMountPoints = $this->backendUserAuthentication->getCategoryMountPoints();
+            $categoryMountPoints = $GLOBALS['BE_USER']->getCategoryMountPoints();
 
             // Backup child nodes to be processed.
             $treeNodeCollection = $treeData->getChildNodes();
 
             if (!empty($categoryMountPoints) && !empty($treeNodeCollection)) {
+                // @deprecated Remove merging of $dataProvider->getRootUid() in v12
+                $startingPoints = array_unique(array_merge($dataProvider->getStartingPoints(), [$dataProvider->getRootUid()]));
+                $shallRepopulateTree = false;
 
                 // Check the rootline against categoryMountPoints when tree was filtered
-                if ($dataProvider->getRootUid() !== null) {
-                    if (in_array($dataProvider->getRootUid(), $categoryMountPoints)) {
-                        return;
+                foreach ($startingPoints as $startingPoint) {
+                    if (!in_array($startingPoint, $categoryMountPoints)) {
+                        $shallRepopulateTree = true;
+                        break;
                     }
-                    $uidsInRootline = $this->findUidsInRootline($dataProvider->getRootUid());
-                    if (!empty(array_intersect($categoryMountPoints, $uidsInRootline))) {
-                        // One of the parents was found in categoryMountPoints so all children are secure
-                        return;
-                    }
-                }
-
-                // First, remove all child nodes which must be analyzed to be considered as "secure".
-                // The nodes were backed up in variable $treeNodeCollection beforehand.
-                $treeData->removeChildNodes();
-
-                // Create an empty tree node collection to receive the secured nodes.
-                /** @var TreeNodeCollection $securedTreeNodeCollection */
-                $securedTreeNodeCollection = GeneralUtility::makeInstance(TreeNodeCollection::class);
-
-                foreach ($categoryMountPoints as $categoryMountPoint) {
-                    $treeNode = $this->lookUpCategoryMountPointInTreeNodes((int)$categoryMountPoint, $treeNodeCollection);
-                    if ($treeNode !== null) {
-                        $securedTreeNodeCollection->append($treeNode);
+                    $uidsInRootline = $this->findUidsInRootline($startingPoint);
+                    if (empty(array_intersect($categoryMountPoints, $uidsInRootline))) {
+                        $shallRepopulateTree = true;
+                        break;
                     }
                 }
 
-                // Reset child nodes.
-                $treeData->setChildNodes($securedTreeNodeCollection);
+                if ($shallRepopulateTree) {
+                    // First, remove all child nodes which must be analyzed to be considered as "secure".
+                    // The nodes were backed up in variable $treeNodeCollection beforehand.
+                    $treeData->removeChildNodes();
+
+                    // Create an empty tree node collection to receive the secured nodes.
+                    $securedTreeNodeCollection = GeneralUtility::makeInstance(TreeNodeCollection::class);
+
+                    foreach ($categoryMountPoints as $categoryMountPoint) {
+                        $treeNode = $this->lookUpCategoryMountPointInTreeNodes((int)$categoryMountPoint, $treeNodeCollection);
+                        if ($treeNode !== null) {
+                            $securedTreeNodeCollection->append($treeNode);
+                        }
+                    }
+
+                    // Reset child nodes.
+                    $treeData->setChildNodes($securedTreeNodeCollection);
+                }
             }
         }
     }
@@ -115,13 +110,12 @@ final class CategoryPermissionsAspect
      * @param TreeNodeCollection $treeNodeCollection
      * @return TreeNode|null
      */
-    private function lookUpCategoryMountPointInTreeNodes($categoryMountPoint, TreeNodeCollection $treeNodeCollection)
+    private function lookUpCategoryMountPointInTreeNodes(int $categoryMountPoint, TreeNodeCollection $treeNodeCollection)
     {
         $result = null;
 
         // If any User permission, recursively traverse the tree and set tree part as mount point
         foreach ($treeNodeCollection as $treeNode) {
-
             /** @var TreeNode $treeNode */
             if ((int)$treeNode->getId() === $categoryMountPoint) {
                 $result = $treeNode;
@@ -129,7 +123,6 @@ final class CategoryPermissionsAspect
             }
 
             if ($treeNode->hasChildNodes()) {
-
                 /** @var TreeNode $node */
                 $node = $this->lookUpCategoryMountPointInTreeNodes($categoryMountPoint, $treeNode->getChildNodes());
                 if ($node !== null) {
@@ -147,7 +140,7 @@ final class CategoryPermissionsAspect
      * @param int $uid
      * @return array
      */
-    private function findUidsInRootline($uid)
+    private function findUidsInRootline(int $uid)
     {
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getQueryBuilderForTable($this->categoryTableName);
@@ -155,10 +148,10 @@ final class CategoryPermissionsAspect
             ->select('parent')
             ->from($this->categoryTableName)
             ->where(
-                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT))
             )
-            ->execute()
-            ->fetch();
+            ->executeQuery()
+            ->fetchAssociative();
 
         $parentUids = [];
         if ($row['parent'] > 0) {

@@ -15,6 +15,8 @@
 
 namespace TYPO3\CMS\Core\Package;
 
+use Composer\Util\Filesystem;
+use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Package\Exception\InvalidPackageKeyException;
 use TYPO3\CMS\Core\Package\Exception\InvalidPackagePathException;
 use TYPO3\CMS\Core\Package\MetaData\PackageConstraint;
@@ -24,11 +26,6 @@ use TYPO3\CMS\Core\Package\MetaData\PackageConstraint;
  */
 class Package implements PackageInterface
 {
-    /**
-     * @var array
-     */
-    protected $extensionManagerConfiguration = [];
-
     /**
      * If this package is part of factory default, it will be activated
      * during first installation.
@@ -49,7 +46,7 @@ class Package implements PackageInterface
      * ServiceProvider class name. This property and the corresponding
      * composer.json setting is internal and therefore no api (yet).
      *
-     * @var string
+     * @var string|null
      * @internal
      */
     protected $serviceProvider;
@@ -65,6 +62,11 @@ class Package implements PackageInterface
      * @var string
      */
     protected $packagePath;
+
+    /**
+     * @var bool
+     */
+    protected $isRelativePackagePath = false;
 
     /**
      * If this package is protected and therefore cannot be deactivated or deleted
@@ -89,11 +91,12 @@ class Package implements PackageInterface
      * @param PackageManager $packageManager the package manager which knows this package
      * @param string $packageKey Key of this package
      * @param string $packagePath Absolute path to the location of the package's composer manifest
-     * @throws Exception\InvalidPackageKeyException if an invalid package key was passed
-     * @throws Exception\InvalidPackagePathException if an invalid package path was passed
+     * @param bool $ignoreExtEmConf When set ext_emconf.php is ignored when building composer manifest
      * @throws Exception\InvalidPackageManifestException if no composer manifest file could be found
+     * @throws InvalidPackageKeyException if an invalid package key was passed
+     * @throws InvalidPackagePathException if an invalid package path was passed
      */
-    public function __construct(PackageManager $packageManager, $packageKey, $packagePath)
+    public function __construct(PackageManager $packageManager, string $packageKey, string $packagePath, bool $ignoreExtEmConf = false)
     {
         if (!$packageManager->isPackageKeyValid($packageKey)) {
             throw new InvalidPackageKeyException('"' . $packageKey . '" is not a valid package key.', 1217959511);
@@ -106,7 +109,7 @@ class Package implements PackageInterface
         }
         $this->packageKey = $packageKey;
         $this->packagePath = $packagePath;
-        $this->composerManifest = $packageManager->getComposerManifest($this->packagePath);
+        $this->composerManifest = $packageManager->getComposerManifest($this->packagePath, $ignoreExtEmConf);
         $this->loadFlagsFromComposerManifest();
         $this->createPackageMetaData($packageManager);
     }
@@ -135,18 +138,15 @@ class Package implements PackageInterface
     protected function createPackageMetaData(PackageManager $packageManager)
     {
         $this->packageMetaData = new MetaData($this->getPackageKey());
-        $this->packageMetaData->setDescription($this->getValueFromComposerManifest('description'));
-        $this->packageMetaData->setVersion($this->getValueFromComposerManifest('version'));
+        $description = (string)$this->getValueFromComposerManifest('description');
+        $this->packageMetaData->setDescription($description);
+        $this->packageMetaData->setTitle($this->getValueFromComposerManifest('title') ?? $description);
+        $this->packageMetaData->setVersion((string)$this->getValueFromComposerManifest('version'));
+        $this->packageMetaData->setPackageType((string)$this->getValueFromComposerManifest('type'));
         $requirements = $this->getValueFromComposerManifest('require');
         if ($requirements !== null) {
             foreach ($requirements as $requirement => $version) {
                 $packageKey = $packageManager->getPackageKeyFromComposerName($requirement);
-                // dynamically migrate 'cms' dependency to 'core' dependency
-                // see also \TYPO3\CMS\Extensionmanager\Utility\ExtensionModelUtility::convertDependenciesToObjects
-                if ($packageKey === 'cms') {
-                    trigger_error('Extension "' . $this->packageKey . '" defines a dependency on ext:cms, which has been removed. Please remove the dependency.', E_USER_DEPRECATED);
-                    $packageKey = 'core';
-                }
                 $constraint = new PackageConstraint(MetaData::CONSTRAINT_TYPE_DEPENDS, $packageKey);
                 $this->packageMetaData->addConstraint($constraint);
             }
@@ -227,7 +227,25 @@ class Package implements PackageInterface
      */
     public function getPackagePath()
     {
-        return $this->packagePath;
+        if (!$this->isRelativePackagePath) {
+            return $this->packagePath;
+        }
+        $this->isRelativePackagePath = false;
+
+        return $this->packagePath = Environment::getComposerRootPath() . '/' . $this->packagePath;
+    }
+
+    /**
+     * Used by PackageArtifactBuilder to make package path relative
+     *
+     * @param Filesystem $filesystem
+     * @param string $composerRootPath
+     * @internal
+     */
+    public function makePathRelative(Filesystem $filesystem, string $composerRootPath): void
+    {
+        $this->isRelativePackagePath = true;
+        $this->packagePath = ($composerRootPath . '/') === $this->packagePath ? '' : $filesystem->findShortestPath($composerRootPath, $this->packagePath, true) . '/';
     }
 
     /**

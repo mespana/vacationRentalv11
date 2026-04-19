@@ -57,6 +57,13 @@ class TcaMigration
         $tca = $this->removeEnableMultiSelectFilterTextfieldConfiguration($tca);
         $tca = $this->removeExcludeFieldForTransOrigPointerField($tca);
         $tca = $this->removeShowRecordFieldListField($tca);
+        $tca = $this->removeWorkspacePlaceholderShadowColumnsConfiguration($tca);
+        $tca = $this->migrateLanguageFieldToTcaTypeLanguage($tca);
+        $tca = $this->migrateSpecialLanguagesToTcaTypeLanguage($tca);
+        $tca = $this->removeShowRemovedLocalizationRecords($tca);
+        $tca = $this->migrateFileFolderConfiguration($tca);
+        $tca = $this->migrateLevelLinksPosition($tca);
+        $tca = $this->migrateRootUidToStartingPoints($tca);
         $tca = $this->migrateSelectAuthModeIndividualItemsKeywordToNewPosition($tca);
 
         return $tca;
@@ -171,11 +178,7 @@ class TcaMigration
         if (isset($tca['pages_language_overlay'])) {
             $this->messages[] = 'The TCA table \'pages_language_overlay\' is'
                 . ' not used anymore and has been removed automatically in'
-                . ' order to avoid negative side-effects.'
-                . ' To ensure migration is possible, a definition still exists in sysext:frontend.'
-                . ' Check your extensions for additional definitions, those need to be removed.'
-                . ' You can ignore this message, when only the core definition still exists.'
-            ;
+                . ' order to avoid negative side-effects.';
             unset($tca['pages_language_overlay']);
         }
         return $tca;
@@ -259,23 +262,27 @@ class TcaMigration
      */
     protected function sanitizeControlSectionIntegrity(array $tca): array
     {
-        $controlSectionNames = [
-            'origUid',
-            'languageField',
-            'transOrigPointerField',
-            'translationSource'
+        $defaultControlSectionColumnConfig = [
+            'type' => 'passthrough',
+            'default' => 0,
         ];
+        $controlSectionNames = [
+            'origUid' => $defaultControlSectionColumnConfig,
+            'languageField' => [
+                'type' => 'language',
+            ],
+            'transOrigPointerField' => $defaultControlSectionColumnConfig,
+            'translationSource' => $defaultControlSectionColumnConfig,
+        ];
+
         foreach ($tca as $tableName => &$configuration) {
-            foreach ($controlSectionNames as $controlSectionName) {
+            foreach ($controlSectionNames as $controlSectionName => $controlSectionColumnConfig) {
                 $columnName = $configuration['ctrl'][$controlSectionName] ?? null;
                 if (empty($columnName) || !empty($configuration['columns'][$columnName])) {
                     continue;
                 }
                 $configuration['columns'][$columnName] = [
-                    'config' => [
-                        'type' => 'passthrough',
-                        'default' => 0,
-                    ],
+                    'config' => $controlSectionColumnConfig,
                 ];
             }
         }
@@ -323,6 +330,226 @@ class TcaMigration
             unset($configuration['interface']['showRecordFieldList']);
             if ($configuration['interface'] === []) {
                 unset($configuration['interface']);
+            }
+        }
+
+        return $tca;
+    }
+
+    /**
+     * Removes $TCA[$mytable][ctrl][shadowColumnsForMovePlaceholders]
+     * and $TCA[$mytable][ctrl][shadowColumnsForNewPlaceholders]
+     *
+     * @param array $tca
+     * @return array the modified TCA structure
+     */
+    protected function removeWorkspacePlaceholderShadowColumnsConfiguration(array $tca): array
+    {
+        foreach ($tca as $table => &$configuration) {
+            if (isset($configuration['ctrl']['shadowColumnsForNewPlaceholders'])) {
+                $this->messages[] = 'The TCA table \'' . $table . '\' defines '
+                    . '[ctrl][shadowColumnsForNewPlaceholders] which should be removed from TCA, '
+                    . 'as it is not in use anymore.';
+                unset($configuration['ctrl']['shadowColumnsForNewPlaceholders']);
+            }
+            if (isset($configuration['ctrl']['shadowColumnsForMovePlaceholders'])) {
+                $this->messages[] = 'The TCA table \'' . $table . '\' defines '
+                    . '[ctrl][shadowColumnsForMovePlaceholders] which should be removed from TCA, '
+                    . 'as it is not in use anymore.';
+                unset($configuration['ctrl']['shadowColumnsForMovePlaceholders']);
+            }
+        }
+        return $tca;
+    }
+
+    /**
+     * Replaces $TCA[$mytable][columns][$TCA[$mytable][ctrl][languageField]][config] with
+     * $TCA[$mytable][columns][$TCA[$mytable][ctrl][languageField]][config][type] = 'language'
+     *
+     * @param array $tca
+     * @return array
+     */
+    protected function migrateLanguageFieldToTcaTypeLanguage(array $tca): array
+    {
+        foreach ($tca as $table => &$configuration) {
+            if (isset($configuration['ctrl']['languageField'], $configuration['columns'][$configuration['ctrl']['languageField']])
+                && ($configuration['columns'][$configuration['ctrl']['languageField']]['config']['type'] ?? '') !== 'language'
+            ) {
+                $this->messages[] = 'The TCA field \'' . $configuration['ctrl']['languageField'] . '\' '
+                    . 'of table \'' . $table . '\' is defined as the \'languageField\' and should '
+                    . 'therefore use the TCA type \'language\' instead of TCA type \'select\' with '
+                    . '\'foreign_table=sys_language\' or \'special=languages\'.';
+                $configuration['columns'][$configuration['ctrl']['languageField']]['config'] = [
+                    'type' => 'language',
+                ];
+            }
+        }
+
+        return $tca;
+    }
+
+    /**
+     * Replaces $TCA[$mytable][columns][field][config][special] = 'languages' with
+     * $TCA[$mytable][columns][field][config][type] = 'language'
+     *
+     * @param array $tca
+     * @return array
+     */
+    protected function migrateSpecialLanguagesToTcaTypeLanguage(array $tca): array
+    {
+        foreach ($tca as $table => &$tableDefinition) {
+            if (!isset($tableDefinition['columns']) || !is_array($tableDefinition['columns'])) {
+                continue;
+            }
+            foreach ($tableDefinition['columns'] as $fieldName => &$fieldConfig) {
+                if ((string)($fieldConfig['config']['type'] ?? '') !== 'select'
+                    || (string)($fieldConfig['config']['special'] ?? '') !== 'languages'
+                ) {
+                    continue;
+                }
+                $this->messages[] = 'The TCA field \'' . $fieldName . '\' of table \'' . $table . '\' is '
+                    . 'defined as type \'select\' with the \'special=languages\' option. This is not '
+                    . 'evaluated anymore and should be replaced by the TCA type \'language\'.';
+                $fieldConfig['config'] = [
+                    'type' => 'language',
+                ];
+            }
+        }
+
+        return $tca;
+    }
+
+    protected function removeShowRemovedLocalizationRecords(array $tca): array
+    {
+        foreach ($tca as $table => &$tableDefinition) {
+            if (!isset($tableDefinition['columns']) || !is_array($tableDefinition['columns'])) {
+                continue;
+            }
+            foreach ($tableDefinition['columns'] as $fieldName => &$fieldConfig) {
+                if ((string)($fieldConfig['config']['type'] ?? '') !== 'inline'
+                    || !isset($fieldConfig['config']['appearance']['showRemovedLocalizationRecords'])
+                ) {
+                    continue;
+                }
+                $this->messages[] = 'The TCA field \'' . $fieldName . '\' of table \'' . $table . '\' is '
+                    . 'defined as type \'inline\' with the \'appearance.showRemovedLocalizationRecords\' option set. '
+                    . 'As this option is not evaluated anymore and no replacement exists, it should be removed from TCA.';
+                unset($fieldConfig['config']['appearance']['showRemovedLocalizationRecords']);
+            }
+        }
+
+        return $tca;
+    }
+
+    /**
+     * Moves the "fileFolder" configuration of TCA columns type=select
+     * into sub array "fileFolderConfig", while renaming those options.
+     *
+     * @param array $tca
+     * @return array
+     */
+    protected function migrateFileFolderConfiguration(array $tca): array
+    {
+        foreach ($tca as $table => &$tableDefinition) {
+            if (!isset($tableDefinition['columns']) || !is_array($tableDefinition['columns'])) {
+                continue;
+            }
+            foreach ($tableDefinition['columns'] as $fieldName => &$fieldConfig) {
+                if ((string)($fieldConfig['config']['type'] ?? '') !== 'select'
+                    || !isset($fieldConfig['config']['fileFolder'])
+                ) {
+                    continue;
+                }
+                $fieldConfig['config']['fileFolderConfig'] = [
+                    'folder' => $fieldConfig['config']['fileFolder'],
+                ];
+                unset($fieldConfig['config']['fileFolder']);
+                if (isset($fieldConfig['config']['fileFolder_extList'])) {
+                    $fieldConfig['config']['fileFolderConfig']['allowedExtensions'] = $fieldConfig['config']['fileFolder_extList'];
+                    unset($fieldConfig['config']['fileFolder_extList']);
+                }
+                if (isset($fieldConfig['config']['fileFolder_recursions'])) {
+                    $fieldConfig['config']['fileFolderConfig']['depth'] = $fieldConfig['config']['fileFolder_recursions'];
+                    unset($fieldConfig['config']['fileFolder_recursions']);
+                }
+                $this->messages[] = 'The TCA field \'' . $fieldName . '\' of table \'' . $table . '\' is '
+                    . 'defined as type \'select\' with the \'fileFolder\' configuration option set. To streamline '
+                    . 'the configuration, all \'fileFolder\' related configuration options were moved into a '
+                    . 'dedicated sub array \'fileFolderConfig\', while \'fileFolder\' is now just \'folder\' and '
+                    . 'the other options have been renamed to \'allowedExtensions\' and \'depth\'. '
+                    . 'The TCA configuration should be adjusted accordingly.';
+            }
+        }
+
+        return $tca;
+    }
+
+    /**
+     * The [appearance][levelLinksPosition] option can be used
+     * to select the position of the level links. This option
+     * was previously misused to disable all those links by
+     * setting it to "none". Since all of those links can be
+     * disabled by a dedicated option, e.g. showNewRecordLink,
+     * this wizard sets those options to false and unsets the
+     * invalid levelLinksPosition value.
+     *
+     * @param array $tca
+     * @return array
+     */
+    protected function migrateLevelLinksPosition(array $tca): array
+    {
+        foreach ($tca as $table => &$tableDefinition) {
+            if (!isset($tableDefinition['columns']) || !is_array($tableDefinition['columns'])) {
+                continue;
+            }
+            foreach ($tableDefinition['columns'] as $fieldName => &$fieldConfig) {
+                if ((string)($fieldConfig['config']['type'] ?? '') !== 'inline'
+                    || (string)($fieldConfig['config']['appearance']['levelLinksPosition'] ?? '') !== 'none'
+                ) {
+                    continue;
+                }
+                // Unset levelLinksPosition and disable all level link buttons
+                unset($fieldConfig['config']['appearance']['levelLinksPosition']);
+                $fieldConfig['config']['appearance']['showAllLocalizationLink'] = false;
+                $fieldConfig['config']['appearance']['showSynchronizationLink'] = false;
+                $fieldConfig['config']['appearance']['showNewRecordLink'] = false;
+
+                $this->messages[] = 'The TCA field \'' . $fieldName . '\' of table \'' . $table . '\' sets '
+                    . '[appearance][levelLinksPosition] to "none", while only "top", "bottom" and "both" are supported. '
+                    . 'The TCA configuration should be adjusted accordingly. In case you want to disable all level links, '
+                    . 'use the corresponding level link specific options, e.g. [appearance][showNewRecordLink], instead.';
+            }
+        }
+
+        return $tca;
+    }
+
+    /**
+     * If a column has [treeConfig][rootUid] defined, migrate to [treeConfig][startingPoints] on the same level.
+     *
+     * @param array $tca
+     * @return array
+     */
+    protected function migrateRootUidToStartingPoints(array $tca): array
+    {
+        foreach ($tca as $table => &$tableDefinition) {
+            if (!isset($tableDefinition['columns']) || !is_array($tableDefinition['columns'])) {
+                continue;
+            }
+
+            foreach ($tableDefinition['columns'] as $fieldName => &$fieldConfig) {
+                if ((int)($fieldConfig['config']['treeConfig']['rootUid'] ?? 0) === 0
+                    || !in_array((string)($fieldConfig['config']['type'] ?? ''), ['select', 'category'], true)
+                ) {
+                    continue;
+                }
+
+                $fieldConfig['config']['treeConfig']['startingPoints'] = (string)(int)$fieldConfig['config']['treeConfig']['rootUid'];
+                unset($fieldConfig['config']['treeConfig']['rootUid']);
+
+                $this->messages[] = 'The TCA field \'' . $fieldName . '\' of table \'' . $table . '\' sets '
+                    . '[treeConfig][rootUid], which is superseded by [treeConfig][startingPoints].'
+                    . 'The TCA configuration should be adjusted accordingly.';
             }
         }
 

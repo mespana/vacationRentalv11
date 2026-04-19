@@ -35,17 +35,9 @@ class UserInternalContentObject extends AbstractContentObject
         $tsfe->config['INTincScript'][$substKey] = [
             'conf' => $conf,
             'cObj' => serialize($this->cObj),
-            'type' => 'FUNC'
+            'type' => 'FUNC',
         ];
         $this->cObj->setUserObjectType(false);
         return $content;
-    }
-
-    /**
-     * @return \TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController
-     */
-    protected function getTypoScriptFrontendController()
-    {
-        return $GLOBALS['TSFE'];
     }
 }

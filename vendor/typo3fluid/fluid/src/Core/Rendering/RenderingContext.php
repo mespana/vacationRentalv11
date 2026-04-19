@@ -1,10 +1,11 @@
 <?php
-namespace TYPO3Fluid\Fluid\Core\Rendering;
 
 /*
  * This file belongs to the package "TYPO3 Fluid".
  * See LICENSE.txt that was shipped with this package.
  */
+
+namespace TYPO3Fluid\Fluid\Core\Rendering;
 
 use TYPO3Fluid\Fluid\Core\Cache\FluidCacheInterface;
 use TYPO3Fluid\Fluid\Core\Compiler\TemplateCompiler;
@@ -69,7 +70,7 @@ class RenderingContext implements RenderingContextInterface
     /**
      * @var string
      */
-    protected $controllerName;
+    protected $controllerName = '';
 
     /**
      * @var string
@@ -110,6 +111,14 @@ class RenderingContext implements RenderingContextInterface
     ];
 
     /**
+     * Attributes can be used to attach additional data to the
+     * rendering context to be used e.g. in ViewHelpers.
+     *
+     * @var object[]
+     */
+    private array $attributes = [];
+
+    /**
      * Constructor
      *
      * Constructing a RenderingContext should result in an object containing instances
@@ -129,8 +138,8 @@ class RenderingContext implements RenderingContextInterface
             [
                 new EscapingModifierTemplateProcessor(),
                 new PassthroughSourceModifierTemplateProcessor(),
-                new NamespaceDetectionTemplateProcessor()
-            ]
+                new NamespaceDetectionTemplateProcessor(),
+            ],
         );
         $this->setViewHelperResolver(new ViewHelperResolver());
         $this->setViewHelperInvoker(new ViewHelperInvoker());
@@ -148,7 +157,6 @@ class RenderingContext implements RenderingContextInterface
 
     /**
      * @param ErrorHandlerInterface $errorHandler
-     * @return void
      */
     public function setErrorHandler(ErrorHandlerInterface $errorHandler)
     {
@@ -186,7 +194,6 @@ class RenderingContext implements RenderingContextInterface
 
     /**
      * @param ViewHelperResolver $viewHelperResolver
-     * @return void
      */
     public function setViewHelperResolver(ViewHelperResolver $viewHelperResolver)
     {
@@ -203,7 +210,6 @@ class RenderingContext implements RenderingContextInterface
 
     /**
      * @param ViewHelperInvoker $viewHelperInvoker
-     * @return void
      */
     public function setViewHelperInvoker(ViewHelperInvoker $viewHelperInvoker)
     {
@@ -220,7 +226,6 @@ class RenderingContext implements RenderingContextInterface
 
     /**
      * @param TemplatePaths $templatePaths
-     * @return void
      */
     public function setTemplatePaths(TemplatePaths $templatePaths)
     {
@@ -231,7 +236,6 @@ class RenderingContext implements RenderingContextInterface
      * Set the ViewHelperVariableContainer
      *
      * @param ViewHelperVariableContainer $viewHelperVariableContainer
-     * @return void
      */
     public function setViewHelperVariableContainer(ViewHelperVariableContainer $viewHelperVariableContainer)
     {
@@ -252,7 +256,6 @@ class RenderingContext implements RenderingContextInterface
      * Inject the Template Parser
      *
      * @param TemplateParser $templateParser The template parser
-     * @return void
      */
     public function setTemplateParser(TemplateParser $templateParser)
     {
@@ -270,7 +273,6 @@ class RenderingContext implements RenderingContextInterface
 
     /**
      * @param TemplateCompiler $templateCompiler
-     * @return void
      */
     public function setTemplateCompiler(TemplateCompiler $templateCompiler)
     {
@@ -290,7 +292,6 @@ class RenderingContext implements RenderingContextInterface
      * Delegation: Set the cache used by this View's compiler
      *
      * @param FluidCacheInterface $cache
-     * @return void
      */
     public function setCache(FluidCacheInterface $cache)
     {
@@ -306,7 +307,7 @@ class RenderingContext implements RenderingContextInterface
     }
 
     /**
-     * @return boolean
+     * @return bool
      */
     public function isCacheEnabled()
     {
@@ -318,7 +319,6 @@ class RenderingContext implements RenderingContextInterface
      * through a public API.
      *
      * @param TemplateProcessorInterface[] $templateProcessors
-     * @return void
      */
     public function setTemplateProcessors(array $templateProcessors)
     {
@@ -337,7 +337,7 @@ class RenderingContext implements RenderingContextInterface
     }
 
     /**
-     * @return string
+     * @return array<string>
      */
     public function getExpressionNodeTypes()
     {
@@ -346,7 +346,6 @@ class RenderingContext implements RenderingContextInterface
 
     /**
      * @param array $expressionNodeTypes
-     * @return void
      */
     public function setExpressionNodeTypes(array $expressionNodeTypes)
     {
@@ -366,6 +365,27 @@ class RenderingContext implements RenderingContextInterface
         return $parserConfiguration;
     }
 
+    public function setAttribute(string $className, object $value): void
+    {
+        if (!$value instanceof $className) {
+            throw new \RuntimeException('$value is not an instance of ' . $className, 1719410580);
+        }
+        $this->attributes[$className] = $value;
+    }
+
+    public function hasAttribute(string $className): bool
+    {
+        return isset($this->attributes[$className]);
+    }
+
+    public function getAttribute(string $className): object
+    {
+        if (!isset($this->attributes[$className])) {
+            throw new \RuntimeException('An attribute of type ' . $className . ' has not been set', 1719394231);
+        }
+        return $this->attributes[$className];
+    }
+
     /**
      * @return string
      */
@@ -376,7 +396,6 @@ class RenderingContext implements RenderingContextInterface
 
     /**
      * @param string $controllerName
-     * @return void
      */
     public function setControllerName($controllerName)
     {
@@ -393,7 +412,6 @@ class RenderingContext implements RenderingContextInterface
 
     /**
      * @param string $action
-     * @return void
      */
     public function setControllerAction($action)
     {

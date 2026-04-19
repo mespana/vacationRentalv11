@@ -15,10 +15,7 @@
 
 namespace TYPO3\CMS\Frontend\DataProcessing;
 
-use TYPO3\CMS\Core\Exception\SiteNotFoundException;
-use TYPO3\CMS\Core\Site\Entity\NullSite;
 use TYPO3\CMS\Core\Site\Entity\SiteInterface;
-use TYPO3\CMS\Core\Site\SiteFinder;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Frontend\ContentObject\ContentDataProcessor;
 use TYPO3\CMS\Frontend\ContentObject\ContentObjectRenderer;
@@ -63,15 +60,15 @@ use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
  */
 class MenuProcessor implements DataProcessorInterface
 {
-    const LINK_PLACEHOLDER = '###LINKPLACEHOLDER###';
-    const TARGET_PLACEHOLDER = '###TARGETPLACEHOLDER###';
+    public const LINK_PLACEHOLDER = '###LINKPLACEHOLDER###';
+    public const TARGET_PLACEHOLDER = '###TARGETPLACEHOLDER###';
 
     /**
      * The content object renderer
      *
      * @var ContentObjectRenderer
      */
-    public $cObj;
+    protected ?ContentObjectRenderer $cObj = null;
 
     /**
      * The processor configuration
@@ -87,6 +84,8 @@ class MenuProcessor implements DataProcessorInterface
      * @var array
      */
     public $allowedConfigurationKeys = [
+        'cache',
+        'cache.',
         'cache_period',
         'entryLevel',
         'entryLevel.',
@@ -124,7 +123,7 @@ class MenuProcessor implements DataProcessorInterface
         'titleField',
         'titleField.',
         'dataProcessing',
-        'dataProcessing.'
+        'dataProcessing.',
     ];
 
     /**
@@ -144,14 +143,14 @@ class MenuProcessor implements DataProcessorInterface
         'titleField',
         'titleField.',
         'dataProcessing',
-        'dataProcessing.'
+        'dataProcessing.',
     ];
 
     /**
      * @var array
      */
     protected $menuConfig = [
-        'wrap' => '[|]'
+        'wrap' => '[|]',
     ];
 
     /**
@@ -167,15 +166,15 @@ class MenuProcessor implements DataProcessorInterface
                 '10.' => [
                     'userFunc' => 'TYPO3\CMS\Frontend\DataProcessing\MenuProcessor->getDataAsJson',
                     'stdWrap.' => [
-                        'wrap' => '"data":|'
-                    ]
+                        'wrap' => '"data":|',
+                    ],
                 ],
                 '20' => 'TEXT',
                 '20.' => [
                     'field' => 'nav_title // title',
                     'trim' => '1',
                     'wrap' => ',"title":|',
-                    'preUserFunc' => 'TYPO3\CMS\Frontend\DataProcessing\MenuProcessor->jsonEncodeUserFunc'
+                    'preUserFunc' => 'TYPO3\CMS\Frontend\DataProcessing\MenuProcessor->jsonEncodeUserFunc',
                 ],
                 '21' => 'TEXT',
                 '21.' => [
@@ -190,20 +189,25 @@ class MenuProcessor implements DataProcessorInterface
                 '30' => 'TEXT',
                 '30.' => [
                     'value' => '0',
-                    'wrap' => ',"active":|'
+                    'wrap' => ',"active":|',
                 ],
                 '40' => 'TEXT',
                 '40.' => [
                     'value' => '0',
-                    'wrap' => ',"current":|'
+                    'wrap' => ',"current":|',
                 ],
                 '50' => 'TEXT',
                 '50.' => [
                     'value' => '0',
-                    'wrap' => ',"spacer":|'
-                ]
-            ]
-        ]
+                    'wrap' => ',"spacer":|',
+                ],
+                '60' => 'TEXT',
+                '60.' => [
+                    'value' => '0',
+                    'wrap' => ',"hasSubpages":|',
+                ],
+            ],
+        ],
     ];
 
     /**
@@ -214,7 +218,7 @@ class MenuProcessor implements DataProcessorInterface
         'expandAll' => 1,
         'includeSpacer' => 0,
         'as' => 'menu',
-        'titleField' => 'nav_title // title'
+        'titleField' => 'nav_title // title',
     ];
 
     /**
@@ -261,6 +265,17 @@ class MenuProcessor implements DataProcessorInterface
     }
 
     /**
+     * This is called from UserContentObject via ContentObjectRenderer->callUserFunction()
+     * for nested menu items - those use a USER content object for getDataAsJson().
+     *
+     * @param ContentObjectRenderer $cObj
+     */
+    public function setContentObjectRenderer(ContentObjectRenderer $cObj): void
+    {
+        $this->cObj = $cObj;
+    }
+
+    /**
      * Get configuration value from processorConfiguration
      *
      * @param string $key
@@ -268,7 +283,7 @@ class MenuProcessor implements DataProcessorInterface
      */
     protected function getConfigurationValue($key)
     {
-        return $this->cObj->stdWrapValue($key, $this->processorConfiguration, $this->menuDefaults[$key]);
+        return $this->cObj->stdWrapValue($key, $this->processorConfiguration, $this->menuDefaults[$key] ?? '');
     }
 
     /**
@@ -303,7 +318,7 @@ class MenuProcessor implements DataProcessorInterface
         }
         // Process special value
         if (isset($this->menuConfig['special.']['value.'])) {
-            $this->menuConfig['special.']['value'] = $this->cObj->stdWrap($this->menuConfig['special.']['value'], $this->menuConfig['special.']['value.']);
+            $this->menuConfig['special.']['value'] = $this->cObj->stdWrapValue('value', $this->menuConfig['special.']);
             unset($this->menuConfig['special.']['value.']);
         }
     }
@@ -318,7 +333,7 @@ class MenuProcessor implements DataProcessorInterface
             [
                 '20.' => [
                     'field' => $this->menuTitleField,
-                ]
+                ],
             ]
         );
     }
@@ -328,7 +343,7 @@ class MenuProcessor implements DataProcessorInterface
      */
     public function prepareLevelLanguageConfiguration()
     {
-        if ($this->menuConfig['special'] === 'language') {
+        if (($this->menuConfig['special'] ?? '') === 'language') {
             $languageUids = $this->menuConfig['special.']['value'];
             if ($this->menuConfig['special.']['value'] === 'auto') {
                 $site = $this->getCurrentSite();
@@ -340,7 +355,7 @@ class MenuProcessor implements DataProcessorInterface
                     '60' => 'TEXT',
                     '60.' => [
                         'value' => '1',
-                        'wrap' => ',"available":|'
+                        'wrap' => ',"available":|',
                     ],
                     '70' => 'TEXT',
                     '70.' => [
@@ -348,12 +363,12 @@ class MenuProcessor implements DataProcessorInterface
                         'listNum.' => [
                             'stdWrap.' => [
                                 'data' => 'register:count_HMENU_MENUOBJ',
-                                'wrap' => '|-1'
+                                'wrap' => '|-1',
                             ],
-                            'splitChar' => ','
+                            'splitChar' => ',',
                         ],
-                        'wrap' => ',"languageUid":"|"'
-                    ]
+                        'wrap' => ',"languageUid":"|"',
+                    ],
                 ]
             );
         }
@@ -388,17 +403,20 @@ class MenuProcessor implements DataProcessorInterface
             }
             $this->menuConfig[$i . '.']['IFSUB'] = '1';
             $this->menuConfig[$i . '.']['IFSUB.'] = $this->menuConfig[$i . '.']['NO.'];
+            $this->menuConfig[$i . '.']['IFSUB.']['stdWrap.']['cObject.']['60.']['value'] = '1';
             $this->menuConfig[$i . '.']['ACT'] = '1';
             $this->menuConfig[$i . '.']['ACT.'] = $this->menuConfig[$i . '.']['NO.'];
             $this->menuConfig[$i . '.']['ACT.']['stdWrap.']['cObject.']['30.']['value'] = '1';
             $this->menuConfig[$i . '.']['ACTIFSUB'] = '1';
             $this->menuConfig[$i . '.']['ACTIFSUB.'] = $this->menuConfig[$i . '.']['ACT.'];
+            $this->menuConfig[$i . '.']['ACTIFSUB.']['stdWrap.']['cObject.']['60.']['value'] = '1';
             $this->menuConfig[$i . '.']['CUR'] = '1';
             $this->menuConfig[$i . '.']['CUR.'] = $this->menuConfig[$i . '.']['ACT.'];
             $this->menuConfig[$i . '.']['CUR.']['stdWrap.']['cObject.']['40.']['value'] = '1';
             $this->menuConfig[$i . '.']['CURIFSUB'] = '1';
             $this->menuConfig[$i . '.']['CURIFSUB.'] = $this->menuConfig[$i . '.']['CUR.'];
-            if ($this->menuConfig['special'] === 'language') {
+            $this->menuConfig[$i . '.']['CURIFSUB.']['stdWrap.']['cObject.']['60.']['value'] = '1';
+            if (($this->menuConfig['special'] ?? '') === 'language') {
                 $this->menuConfig[$i . '.']['USERDEF1'] = $this->menuConfig[$i . '.']['NO'];
                 $this->menuConfig[$i . '.']['USERDEF1.'] = $this->menuConfig[$i . '.']['NO.'];
                 $this->menuConfig[$i . '.']['USERDEF1.']['stdWrap.']['cObject.']['60.']['value'] = '0';
@@ -439,18 +457,19 @@ class MenuProcessor implements DataProcessorInterface
         $this->buildConfiguration();
 
         // Process Configuration
-        $menuContentObject = $cObj->getContentObject('HMENU');
-        $renderedMenu = $menuContentObject->render($this->menuConfig);
-        if (!$renderedMenu) {
+        if (($menuContentObject = $cObj->getContentObject('HMENU')) === null
+            || !($renderedMenu = $menuContentObject->render($this->menuConfig))
+        ) {
             return $processedData;
         }
 
         // Process menu
         $menu = json_decode($renderedMenu, true);
         $processedMenu = [];
-
-        foreach ($menu as $key => $page) {
-            $processedMenu[$key] = $this->processAdditionalDataProcessors($page, $processorConfiguration);
+        if (is_iterable($menu)) {
+            foreach ($menu as $key => $page) {
+                $processedMenu[$key] = $this->processAdditionalDataProcessors($page, $processorConfiguration);
+            }
         }
 
         // Return processed data
@@ -467,16 +486,16 @@ class MenuProcessor implements DataProcessorInterface
      */
     protected function processAdditionalDataProcessors($page, $processorConfiguration)
     {
-        if (is_array($page['children'])) {
+        if (is_array($page['children'] ?? false)) {
             foreach ($page['children'] as $key => $item) {
                 $page['children'][$key] = $this->processAdditionalDataProcessors($item, $processorConfiguration);
             }
         }
-        /** @var ContentObjectRenderer $recordContentObjectRenderer */
+        $request = $this->cObj->getRequest();
         $recordContentObjectRenderer = GeneralUtility::makeInstance(ContentObjectRenderer::class);
-        $recordContentObjectRenderer->start($page['data'], 'pages');
-        $processedPage = $this->contentDataProcessor->process($recordContentObjectRenderer, $processorConfiguration, $page);
-        return $processedPage;
+        $recordContentObjectRenderer->start($page['data'] ?? [], 'pages', $request);
+
+        return $this->contentDataProcessor->process($recordContentObjectRenderer, $processorConfiguration, $page);
     }
 
     /**
@@ -522,8 +541,8 @@ class MenuProcessor implements DataProcessorInterface
      */
     public function replacePlaceholderInRenderedMenuItem($menuItem, $conf)
     {
-        $link = $this->jsonEncode($menuItem['linkHREF']['HREF']);
-        $target = $this->jsonEncode($menuItem['linkHREF']['TARGET']);
+        $link = $this->jsonEncode($menuItem['linkHREF']['HREF'] ?? '');
+        $target = $this->jsonEncode($menuItem['linkHREF']['TARGET'] ?? '');
 
         $menuItem['parts']['title'] = str_replace(self::LINK_PLACEHOLDER, $link, $menuItem['parts']['title']);
         $menuItem['parts']['title'] = str_replace(self::TARGET_PLACEHOLDER, $target, $menuItem['parts']['title']);
@@ -538,12 +557,7 @@ class MenuProcessor implements DataProcessorInterface
      */
     protected function getCurrentSite(): SiteInterface
     {
-        try {
-            return GeneralUtility::makeInstance(SiteFinder::class)
-                ->getSiteByPageId((int)$this->getTypoScriptFrontendController()->id);
-        } catch (SiteNotFoundException $e) {
-            return new NullSite();
-        }
+        return $this->getTypoScriptFrontendController()->getSite();
     }
 
     /**

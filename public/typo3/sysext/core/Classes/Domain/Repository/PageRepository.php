@@ -36,6 +36,7 @@ use TYPO3\CMS\Core\Database\Query\Restriction\QueryRestrictionContainerInterface
 use TYPO3\CMS\Core\Database\Query\Restriction\StartTimeRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
 use TYPO3\CMS\Core\Error\Http\ShortcutTargetPageNotFoundException;
+use TYPO3\CMS\Core\Type\Bitmask\PageTranslationVisibility;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\MathUtility;
 use TYPO3\CMS\Core\Versioning\VersionState;
@@ -69,6 +70,11 @@ class PageRepository implements LoggerAwareInterface
     public $where_groupAccess = '';
 
     /**
+     * @internal
+     */
+    public bool $includeScheduledRecords = false;
+
+    /**
      * Can be migrated away later to use context API directly.
      *
      * @var int
@@ -96,6 +102,7 @@ class PageRepository implements LoggerAwareInterface
         '_MP_PARAM',
         '_ORIG_uid',
         '_ORIG_pid',
+        '_SHORTCUT_ORIGINAL_PAGE_UID',
         '_PAGES_OVERLAY',
         '_PAGES_OVERLAY_UID',
         '_PAGES_OVERLAY_LANGUAGE',
@@ -105,22 +112,22 @@ class PageRepository implements LoggerAwareInterface
     /**
      * Named constants for "magic numbers" of the field doktype
      */
-    const DOKTYPE_DEFAULT = 1;
-    const DOKTYPE_LINK = 3;
-    const DOKTYPE_SHORTCUT = 4;
-    const DOKTYPE_BE_USER_SECTION = 6;
-    const DOKTYPE_MOUNTPOINT = 7;
-    const DOKTYPE_SPACER = 199;
-    const DOKTYPE_SYSFOLDER = 254;
-    const DOKTYPE_RECYCLER = 255;
+    public const DOKTYPE_DEFAULT = 1;
+    public const DOKTYPE_LINK = 3;
+    public const DOKTYPE_SHORTCUT = 4;
+    public const DOKTYPE_BE_USER_SECTION = 6;
+    public const DOKTYPE_MOUNTPOINT = 7;
+    public const DOKTYPE_SPACER = 199;
+    public const DOKTYPE_SYSFOLDER = 254;
+    public const DOKTYPE_RECYCLER = 255;
 
     /**
      * Named constants for "magic numbers" of the field shortcut_mode
      */
-    const SHORTCUT_MODE_NONE = 0;
-    const SHORTCUT_MODE_FIRST_SUBPAGE = 1;
-    const SHORTCUT_MODE_RANDOM_SUBPAGE = 2;
-    const SHORTCUT_MODE_PARENT_PAGE = 3;
+    public const SHORTCUT_MODE_NONE = 0;
+    public const SHORTCUT_MODE_FIRST_SUBPAGE = 1;
+    public const SHORTCUT_MODE_RANDOM_SUBPAGE = 2;
+    public const SHORTCUT_MODE_PARENT_PAGE = 3;
 
     /**
      * @var Context
@@ -131,9 +138,9 @@ class PageRepository implements LoggerAwareInterface
      * PageRepository constructor to set the base context, this will effectively remove the necessity for
      * setting properties from the outside.
      *
-     * @param Context $context
+     * @param Context|null $context
      */
-    public function __construct(Context $context = null)
+    public function __construct(?Context $context = null)
     {
         $this->context = $context ?? GeneralUtility::makeInstance(Context::class);
         $this->versioningWorkspaceId = $this->context->getPropertyFromAspect('workspace', 'id');
@@ -268,7 +275,7 @@ class PageRepository implements LoggerAwareInterface
                     $uid,
                     $disableGroupAccessCheck ? '' : $this->where_groupAccess,
                     $this->where_hid_del,
-                    $this->sys_language_uid
+                    $this->sys_language_uid,
                 ]
             )
         );
@@ -283,7 +290,7 @@ class PageRepository implements LoggerAwareInterface
         $queryBuilder->select('*')
             ->from('pages')
             ->where(
-                $queryBuilder->expr()->eq('uid', (int)$uid),
+                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter((int)$uid, Connection::PARAM_INT)),
                 QueryHelper::stripLogicalOperatorPrefix($this->where_hid_del)
             );
 
@@ -295,7 +302,7 @@ class PageRepository implements LoggerAwareInterface
             $this->where_groupAccess = '';
         }
 
-        $row = $queryBuilder->execute()->fetch();
+        $row = $queryBuilder->executeQuery()->fetchAssociative();
         if ($row) {
             $this->versionOL('pages', $row);
             if (is_array($row)) {
@@ -334,9 +341,9 @@ class PageRepository implements LoggerAwareInterface
             ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
         $row = $queryBuilder->select('*')
             ->from('pages')
-            ->where($queryBuilder->expr()->eq('uid', (int)$uid))
-            ->execute()
-            ->fetch();
+            ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter((int)$uid, Connection::PARAM_INT)))
+            ->executeQuery()
+            ->fetchAssociative();
 
         $result = [];
         if ($row) {
@@ -375,8 +382,7 @@ class PageRepository implements LoggerAwareInterface
                 return $this->getRecordOverlay(
                     $table,
                     $row,
-                    $languageAspect->getContentId(),
-                    $languageAspect->getOverlayType() === $languageAspect::OVERLAYS_MIXED ? '1' : 'hideNonTranslated'
+                    $languageAspect
                 );
             }
         } catch (AspectNotFoundException $e) {
@@ -439,7 +445,7 @@ class PageRepository implements LoggerAwareInterface
             foreach ($pagesInput as $origPage) {
                 if (is_array($origPage)) {
                     // Was the whole record
-                    $pageIds[] = (int)$origPage['uid'];
+                    $pageIds[] = (int)($origPage['uid'] ?? 0);
                 } else {
                     // Was the id
                     $pageIds[] = (int)$origPage;
@@ -453,7 +459,7 @@ class PageRepository implements LoggerAwareInterface
         foreach ($pagesInput as $key => $origPage) {
             if (is_array($origPage)) {
                 $pagesOutput[$key] = $origPage;
-                if (isset($overlays[$origPage['uid']])) {
+                if (isset($origPage['uid'], $overlays[$origPage['uid']])) {
                     // Overwrite the original field with the overlay
                     foreach ($overlays[$origPage['uid']] as $fieldName => $fieldValue) {
                         if ($fieldName !== 'uid' && $fieldName !== 'pid') {
@@ -483,16 +489,19 @@ class PageRepository implements LoggerAwareInterface
         $languageUid = $languageAspect->getId();
         // Checks if the default language version can be shown
         // Block page is set, if l18n_cfg allows plus: 1) Either default language or 2) another language but NO overlay record set for page!
-        if (GeneralUtility::hideIfDefaultLanguage($page['l18n_cfg']) && (!$languageUid || $languageUid && !$page['_PAGES_OVERLAY'])) {
+        $pageTranslationVisibility = new PageTranslationVisibility((int)($page['l18n_cfg'] ?? 0));
+        if ((!$languageUid || !($page['_PAGES_OVERLAY'] ?? false))
+            && $pageTranslationVisibility->shouldBeHiddenInDefaultLanguage()
+        ) {
             return false;
         }
-        if ($languageUid > 0 && GeneralUtility::hideIfNotTranslated($page['l18n_cfg'])) {
-            if (!$page['_PAGES_OVERLAY'] || (int)$page['_PAGES_OVERLAY_LANGUAGE'] !== $languageUid) {
+        if ($languageUid > 0 && $pageTranslationVisibility->shouldHideTranslationIfNoTranslatedRecordExists()) {
+            if (!($page['_PAGES_OVERLAY'] ?? false) || (int)($page['_PAGES_OVERLAY_LANGUAGE'] ?? 0) !== $languageUid) {
                 return false;
             }
         } elseif ($languageUid > 0) {
             $languageUids = array_merge([$languageUid], $this->getLanguageFallbackChain($languageAspect));
-            return in_array((int)$page['sys_language_uid'], $languageUids, true);
+            return in_array((int)($page['sys_language_uid'] ?? 0), $languageUids, true);
         }
         return true;
     }
@@ -506,7 +515,7 @@ class PageRepository implements LoggerAwareInterface
     protected function getLanguageFallbackChain(?LanguageAspect $languageAspect): array
     {
         $languageAspect = $languageAspect ?? $this->context->getAspect('language');
-        return array_filter($languageAspect->getFallbackChain(), function ($item) {
+        return array_filter($languageAspect->getFallbackChain(), static function ($item) {
             return MathUtility::canBeInterpretedAsInteger($item);
         });
     }
@@ -540,22 +549,31 @@ class PageRepository implements LoggerAwareInterface
             $queryBuilder->setRestrictions(GeneralUtility::makeInstance(FrontendRestrictionContainer::class, $this->context));
             // Because "fe_group" is an exclude field, so it is synced between overlays, the group restriction is removed for language overlays of pages
             $queryBuilder->getRestrictions()->removeByType(FrontendGroupRestriction::class);
+
+            // In backend context, scheduled pages might be relevant, e.g. when building preview links (see #100008)
+            if ($this->includeScheduledRecords) {
+                $queryBuilder
+                    ->getRestrictions()
+                    ->removeByType(StartTimeRestriction::class)
+                    ->removeByType(EndTimeRestriction::class);
+            }
+
             $result = $queryBuilder->select('*')
                 ->from('pages')
                 ->where(
                     $queryBuilder->expr()->eq(
                         $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'],
-                        $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->in(
                         $GLOBALS['TCA']['pages']['ctrl']['languageField'],
                         $queryBuilder->createNamedParameter($languageUids, Connection::PARAM_INT_ARRAY)
                     )
                 )
-                ->execute();
+                ->executeQuery();
 
             // Create a list of rows ordered by values in $languageUids
-            while ($row = $result->fetch()) {
+            while ($row = $result->fetchAssociative()) {
                 $orderedListByLanguages[$row[$languageField]] = $row;
             }
 
@@ -590,13 +608,24 @@ class PageRepository implements LoggerAwareInterface
      *
      * @param string $table Table name
      * @param array $row Record to overlay. Must contain uid, pid and $table]['ctrl']['languageField']
-     * @param int $sys_language_content Pointer to the sys_language uid for content on the site.
+     * @param LanguageAspect|int|null $sys_language_content Pointer to the sys_language uid for content on the site.
      * @param string $OLmode Overlay mode. If "hideNonTranslated" then records without translation will not be returned  un-translated but unset (and return value is NULL)
      * @throws \UnexpectedValueException
      * @return mixed Returns the input record, possibly overlaid with a translation.  But if $OLmode is "hideNonTranslated" then it will return NULL if no translation is found.
      */
-    public function getRecordOverlay($table, $row, $sys_language_content, $OLmode = '')
+    public function getRecordOverlay($table, $row, $sys_language_content = null, $OLmode = '')
     {
+        if ($sys_language_content === null) {
+            $sys_language_content = $this->context->getAspect('language');
+        }
+        if ($sys_language_content instanceof LanguageAspect) {
+            // Early return when no overlays are needed
+            if ($sys_language_content->getOverlayType() === $sys_language_content::OVERLAYS_OFF) {
+                return $row;
+            }
+            $OLmode = $sys_language_content->getOverlayType() === $sys_language_content::OVERLAYS_MIXED ? '1' : 'hideNonTranslated';
+            $sys_language_content = $sys_language_content->getContentId();
+        }
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_page.php']['getRecordOverlay'] ?? [] as $className) {
             $hookObject = GeneralUtility::makeInstance($className);
             if (!$hookObject instanceof PageRepositoryGetRecordOverlayHookInterface) {
@@ -609,15 +638,16 @@ class PageRepository implements LoggerAwareInterface
 
         if (!empty($tableControl['languageField'])
             // Return record for ALL languages untouched
-            // TODO: Fix call stack to prevent this situation in the first place
-            && (int)$row[$tableControl['languageField']] !== -1
+            // @todo: Fix call stack to prevent this situation in the first place
+            && (int)($row[$tableControl['languageField']] ?? 0) !== -1
             && !empty($tableControl['transOrigPointerField'])
-            && $row['uid'] > 0
-            && ($row['pid'] > 0 || in_array($tableControl['rootLevel'] ?? false, [true, 1, -1], true))) {
+            && ($row['uid'] ?? 0) > 0
+            && (($row['pid'] ?? 0) > 0 || in_array($tableControl['rootLevel'] ?? false, [true, 1, -1], true))
+        ) {
             // Will try to overlay a record only if the sys_language_content value is larger than zero.
             if ($sys_language_content > 0) {
                 // Must be default language, otherwise no overlaying
-                if ((int)$row[$tableControl['languageField']] === 0) {
+                if ((int)($row[$tableControl['languageField']] ?? 0) === 0) {
                     // Select overlay record:
                     $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
                         ->getQueryBuilderForTable($table);
@@ -630,26 +660,47 @@ class PageRepository implements LoggerAwareInterface
                         $queryBuilder->getRestrictions()->removeByType(HiddenRestriction::class);
                         $queryBuilder->getRestrictions()->removeByType(StartTimeRestriction::class);
                         $queryBuilder->getRestrictions()->removeByType(EndTimeRestriction::class);
+                        // We remove the FrontendWorkspaceRestriction in this case, because we need to get the LIVE record
+                        // of the language record before doing the version overlay of the language again. WorkspaceRestriction
+                        // does this for us, PLUS we need to ensure to get a possible LIVE record first (that's why
+                        // the "orderBy" query is there, so the LIVE record is found first), as there might only be a
+                        // versioned record (e.g. new version) or both (common for modifying, moving etc).
+                        if ($this->hasTableWorkspaceSupport($table)) {
+                            $queryBuilder->getRestrictions()->removeByType(FrontendWorkspaceRestriction::class);
+                            $queryBuilder->getRestrictions()->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $this->versioningWorkspaceId));
+                            $queryBuilder->orderBy('t3ver_wsid', 'ASC');
+                        }
+                    }
+
+                    $pid = $row['pid'];
+                    // When inside a workspace, the already versioned $row of the default language is coming in
+                    // For moved versioned records, the PID MIGHT be different. However, the idea of this function is
+                    // to get the language overlay of the LIVE default record, and afterwards get the versioned record
+                    // the found (live) language record again, see the versionOL() call a few lines below.
+                    // This means, we need to modify the $pid value for moved records, as they might be on a different
+                    // page and use the PID of the LIVE version.
+                    if (isset($row['_ORIG_pid']) && $this->hasTableWorkspaceSupport($table) && VersionState::cast($row['t3ver_state'] ?? 0)->equals(VersionState::MOVE_POINTER)) {
+                        $pid = $row['_ORIG_pid'];
                     }
                     $olrow = $queryBuilder->select('*')
                         ->from($table)
                         ->where(
                             $queryBuilder->expr()->eq(
                                 'pid',
-                                $queryBuilder->createNamedParameter($row['pid'], \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($pid, Connection::PARAM_INT)
                             ),
                             $queryBuilder->expr()->eq(
                                 $tableControl['languageField'],
-                                $queryBuilder->createNamedParameter($sys_language_content, \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($sys_language_content, Connection::PARAM_INT)
                             ),
                             $queryBuilder->expr()->eq(
                                 $tableControl['transOrigPointerField'],
-                                $queryBuilder->createNamedParameter($row['uid'], \PDO::PARAM_INT)
+                                $queryBuilder->createNamedParameter($row['uid'], Connection::PARAM_INT)
                             )
                         )
                         ->setMaxResults(1)
-                        ->execute()
-                        ->fetch();
+                        ->executeQuery()
+                        ->fetchAssociative();
 
                     $this->versionOL($table, $olrow);
                     // Merge record content by traversing all fields:
@@ -661,24 +712,24 @@ class PageRepository implements LoggerAwareInterface
                             $row['_ORIG_pid'] = $olrow['_ORIG_pid'];
                         }
                         foreach ($row as $fN => $fV) {
-                            if ($fN !== 'uid' && $fN !== 'pid' && isset($olrow[$fN])) {
+                            if ($fN !== 'uid' && $fN !== 'pid' && array_key_exists($fN, $olrow)) {
                                 $row[$fN] = $olrow[$fN];
                             } elseif ($fN === 'uid') {
                                 $row['_LOCALIZED_UID'] = $olrow['uid'];
                             }
                         }
-                    } elseif ($OLmode === 'hideNonTranslated' && (int)$row[$tableControl['languageField']] === 0) {
+                    } elseif ($OLmode === 'hideNonTranslated' && (int)($row[$tableControl['languageField']] ?? 0) === 0) {
                         // Unset, if non-translated records should be hidden. ONLY done if the source
                         // record really is default language and not [All] in which case it is allowed.
                         $row = null;
                     }
-                } elseif ($sys_language_content != $row[$tableControl['languageField']]) {
+                } elseif ($sys_language_content != ($row[$tableControl['languageField']] ?? null)) {
                     $row = null;
                 }
             } else {
                 // When default language is displayed, we never want to return a record carrying
                 // another language!
-                if ($row[$tableControl['languageField']] > 0) {
+                if ((int)($row[$tableControl['languageField']] ?? 0) > 0) {
                     $row = null;
                 }
             }
@@ -720,6 +771,11 @@ class PageRepository implements LoggerAwareInterface
      */
     public function getMenu($pageId, $fields = '*', $sortField = 'sorting', $additionalWhereClause = '', $checkShortcuts = true)
     {
+        // @todo: Restricting $fields to a list like 'uid, title' here, leads to issues from methods like
+        //        getSubpagesForPages() which access keys like 'doktype'. This is odd, select field list
+        //        should be handled better here, probably at least containing fields that are used in the
+        //        sub methods. In the end, it might be easier to drop argument $fields altogether and
+        //        always select * ?
         return $this->getSubpagesForPages((array)$pageId, $fields, $sortField, $additionalWhereClause, $checkShortcuts);
     }
 
@@ -801,7 +857,7 @@ class PageRepository implements LoggerAwareInterface
                 ),
                 $queryBuilder->expr()->eq(
                     $GLOBALS['TCA']['pages']['ctrl']['languageField'],
-                    $queryBuilder->createNamedParameter(0, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter(0, Connection::PARAM_INT)
                 ),
                 QueryHelper::stripLogicalOperatorPrefix($this->where_hid_del),
                 QueryHelper::stripLogicalOperatorPrefix($this->where_groupAccess),
@@ -814,16 +870,15 @@ class PageRepository implements LoggerAwareInterface
                 $res->addOrderBy($order[0], $order[1] ?? 'ASC');
             }
         }
-        $result = $res->execute();
+        $result = $res->executeQuery();
 
         $pages = [];
-        while ($page = $result->fetch()) {
+        while ($page = $result->fetchAssociative()) {
             $originalUid = $page['uid'];
 
             // Versioning Preview Overlay
             $this->versionOL('pages', $page, true);
-            // Skip if page got disabled due to version overlay
-            // (might be delete or move placeholder)
+            // Skip if page got disabled due to version overlay (might be delete placeholder)
             if (empty($page)) {
                 continue;
             }
@@ -872,7 +927,6 @@ class PageRepository implements LoggerAwareInterface
 
         // There is a valid mount point in overlay mode.
         if (is_array($mountPointInfo) && $mountPointInfo['overlay']) {
-
             // Using "getPage" is OK since we need the check for enableFields AND for type 2
             // of mount pids we DO require a doktype < 200!
             $mountPointPage = $this->getPage($mountPointInfo['mount_pid']);
@@ -900,20 +954,20 @@ class PageRepository implements LoggerAwareInterface
             return [];
         }
 
-        $dokType = (int)$page['doktype'];
-        $shortcutMode = (int)$page['shortcut_mode'];
+        $dokType = (int)($page['doktype'] ?? 0);
+        $shortcutMode = (int)($page['shortcut_mode'] ?? 0);
 
-        if ($dokType === self::DOKTYPE_SHORTCUT && ($page['shortcut'] || $shortcutMode)) {
+        if ($dokType === self::DOKTYPE_SHORTCUT && (($shortcut = (int)($page['shortcut'] ?? 0)) || $shortcutMode)) {
             if ($shortcutMode === self::SHORTCUT_MODE_NONE) {
                 // No shortcut_mode set, so target is directly set in $page['shortcut']
                 $searchField = 'uid';
-                $searchUid = (int)$page['shortcut'];
+                $searchUid = $shortcut;
             } elseif ($shortcutMode === self::SHORTCUT_MODE_FIRST_SUBPAGE || $shortcutMode === self::SHORTCUT_MODE_RANDOM_SUBPAGE) {
                 // Check subpages - first subpage or random subpage
                 $searchField = 'pid';
                 // If a shortcut mode is set and no valid page is given to select subpages
                 // from use the actual page.
-                $searchUid = (int)$page['shortcut'] ?: $page['uid'];
+                $searchUid = $shortcut ?: $page['uid'];
             } elseif ($shortcutMode === self::SHORTCUT_MODE_PARENT_PAGE) {
                 // Shortcut to parent page
                 $searchField = 'uid';
@@ -930,14 +984,14 @@ class PageRepository implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         $searchField,
-                        $queryBuilder->createNamedParameter($searchUid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($searchUid, Connection::PARAM_INT)
                     ),
                     QueryHelper::stripLogicalOperatorPrefix($this->where_hid_del),
                     QueryHelper::stripLogicalOperatorPrefix($this->where_groupAccess),
                     QueryHelper::stripLogicalOperatorPrefix($additionalWhereClause)
                 )
-                ->execute()
-                ->fetchColumn();
+                ->executeQuery()
+                ->fetchOne();
 
             if (!$count) {
                 $page = [];
@@ -958,16 +1012,20 @@ class PageRepository implements LoggerAwareInterface
      * @param int $iteration Safety feature which makes sure that the function is calling itself recursively max 20 times (since this function can find shortcuts to other shortcuts to other shortcuts...)
      * @param array $pageLog An array filled with previous page uids tested by the function - new page uids are evaluated against this to avoid going in circles.
      * @param bool $disableGroupCheck If true, the group check is disabled when fetching the target page (needed e.g. for menu generation)
+     * @param bool $resolveRandomPageShortcuts If true (default) this will also resolve shortcut to random subpages. In case of linking from a page to a shortcut page, we do not want to cache the "random" logic.
      *
      * @throws \RuntimeException
      * @throws ShortcutTargetPageNotFoundException
-     * @return mixed Returns the page record of the page that the shortcut pointed to.
+     * @return mixed Returns the page record of the page that the shortcut pointed to. If $resolveRandomPageShortcuts = false, and the shortcut page is configured to point to a random shortcut then an empty array is returned
      * @internal
      * @see getPageAndRootline()
      */
-    public function getPageShortcut($shortcutFieldValue, $shortcutMode, $thisUid, $iteration = 20, $pageLog = [], $disableGroupCheck = false)
+    public function getPageShortcut($shortcutFieldValue, $shortcutMode, $thisUid, $iteration = 20, $pageLog = [], $disableGroupCheck = false, bool $resolveRandomPageShortcuts = true)
     {
         $idArray = GeneralUtility::intExplode(',', $shortcutFieldValue);
+        if ($resolveRandomPageShortcuts === false && (int)$shortcutMode === self::SHORTCUT_MODE_RANDOM_SUBPAGE) {
+            return [];
+        }
         // Find $page record depending on shortcut mode:
         switch ($shortcutMode) {
             case self::SHORTCUT_MODE_FIRST_SUBPAGE:
@@ -978,7 +1036,16 @@ class PageRepository implements LoggerAwareInterface
                     self::DOKTYPE_RECYCLER,
                     self::DOKTYPE_BE_USER_SECTION,
                 ];
+                $savedWhereGroupAccess = '';
+                // "getMenu()" does not allow to hand over $disableGroupCheck, for this reason it is manually disabled and re-enabled afterwards.
+                if ($disableGroupCheck) {
+                    $savedWhereGroupAccess = $this->where_groupAccess;
+                    $this->where_groupAccess = '';
+                }
                 $pageArray = $this->getMenu($idArray[0] ?: $thisUid, '*', 'sorting', 'AND pages.doktype NOT IN (' . implode(', ', $excludedDoktypes) . ')');
+                if ($disableGroupCheck) {
+                    $this->where_groupAccess = $savedWhereGroupAccess;
+                }
                 $pO = 0;
                 if ($shortcutMode == self::SHORTCUT_MODE_RANDOM_SUBPAGE && !empty($pageArray)) {
                     $pO = (int)random_int(0, count($pageArray) - 1);
@@ -1013,21 +1080,66 @@ class PageRepository implements LoggerAwareInterface
                 }
         }
         // Check if short cut page was a shortcut itself, if so look up recursively:
-        if ($page['doktype'] == self::DOKTYPE_SHORTCUT) {
+        if ((int)$page['doktype'] === self::DOKTYPE_SHORTCUT) {
             if (!in_array($page['uid'], $pageLog) && $iteration > 0) {
                 $pageLog[] = $page['uid'];
                 $page = $this->getPageShortcut($page['shortcut'], $page['shortcut_mode'], $page['uid'], $iteration - 1, $pageLog, $disableGroupCheck);
             } else {
                 $pageLog[] = $page['uid'];
-                $message = 'Page shortcuts were looping in uids ' . implode(',', $pageLog) . '...!';
-                $this->logger->error($message);
-                throw new \RuntimeException($message, 1294587212);
+                $this->logger->error('Page shortcuts were looping in uids {uids}', ['uids' => implode(', ', array_values($pageLog))]);
+                throw new \RuntimeException('Page shortcuts were looping in uids: ' . implode(', ', array_values($pageLog)), 1294587212);
             }
         }
         // Return resulting page:
         return $page;
     }
 
+    /**
+     * Check if page is a shortcut, then resolve the target page directly.
+     * This is a better method than "getPageShortcut()" and should be used instead, as this automatically checks for $page records
+     * and returns the shortcut pages directly.
+     *
+     * This method also provides a runtime cache around resolving the shortcut resolving, in order to speed up link generation
+     * to the same shortcut page.
+     *
+     * @see \TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController::getPageAndRootline()
+     */
+    public function resolveShortcutPage(array $page, bool $resolveRandomSubpages = false, bool $disableGroupAccessCheck = false): array
+    {
+        if ((int)($page['doktype'] ?? 0) !== self::DOKTYPE_SHORTCUT) {
+            return $page;
+        }
+        $shortcutMode = (int)($page['shortcut_mode'] ?? self::SHORTCUT_MODE_NONE);
+        $shortcutTarget = (string)($page['shortcut'] ?? '');
+
+        $cacheIdentifier = 'shortcuts_resolved_' . ($disableGroupAccessCheck ? '1' : '0') . '_' . $page['uid'] . '_' . $this->sys_language_uid . '_' . $page['sys_language_uid'];
+        // Only use the runtime cache if we do not support the random subpages functionality
+        if ($resolveRandomSubpages === false) {
+            $cachedResult = $this->getRuntimeCache()->get($cacheIdentifier);
+            if (is_array($cachedResult)) {
+                return $cachedResult;
+            }
+        }
+        $shortcut = $this->getPageShortcut(
+            $shortcutTarget,
+            $shortcutMode,
+            $page['uid'],
+            20,
+            [],
+            $disableGroupAccessCheck,
+            $resolveRandomSubpages
+        );
+        if (!empty($shortcut)) {
+            $page = $shortcut;
+            $page['_SHORTCUT_ORIGINAL_PAGE_UID'] = $page['uid'];
+        }
+
+        if ($resolveRandomSubpages === false) {
+            $this->getRuntimeCache()->set($cacheIdentifier, $page);
+        }
+
+        return $page;
+    }
     /**
      * Returns the redirect URL for the input page row IF the doktype is set to 3.
      *
@@ -1045,7 +1157,7 @@ class PageRepository implements LoggerAwareInterface
                 if (GeneralUtility::validEmail($redirectTo)) {
                     $redirectTo = 'mailto:' . $redirectTo;
                 } elseif ($redirectTo[0] !== '/') {
-                    $redirectTo = GeneralUtility::getIndpEnv('TYPO3_SITE_URL') . $redirectTo;
+                    $redirectTo = $GLOBALS['TYPO3_REQUEST']->getAttribute('normalizedParams')->getSiteUrl() . $redirectTo;
                 }
             }
             return $redirectTo;
@@ -1108,15 +1220,15 @@ class PageRepository implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'uid',
-                        $queryBuilder->createNamedParameter($pageId, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($pageId, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->neq(
                         'doktype',
-                        $queryBuilder->createNamedParameter(self::DOKTYPE_RECYCLER, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter(self::DOKTYPE_RECYCLER, Connection::PARAM_INT)
                     )
                 )
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
             // Only look for version overlay if page record is not supplied; This assumes
             // that the input record is overlaid with preview version, if any!
@@ -1124,11 +1236,12 @@ class PageRepository implements LoggerAwareInterface
         }
         // Set first Page uid:
         if (!$firstPageUid) {
-            $firstPageUid = (int)($pageRec['l10n_parent'] ?: $pageRec['uid']);
+            $firstPageUid = (int)($pageRec['l10n_parent'] ?? false) ?: $pageRec['uid'] ?? 0;
         }
         // Look for mount pid value plus other required circumstances:
-        $mount_pid = (int)$pageRec['mount_pid'];
-        if (is_array($pageRec) && (int)$pageRec['doktype'] === self::DOKTYPE_MOUNTPOINT && $mount_pid > 0 && !in_array($mount_pid, $prevMountPids, true)) {
+        $mount_pid = (int)($pageRec['mount_pid'] ?? 0);
+        $doktype = (int)($pageRec['doktype'] ?? 0);
+        if (is_array($pageRec) && $doktype === self::DOKTYPE_MOUNTPOINT && $mount_pid > 0 && !in_array($mount_pid, $prevMountPids, true)) {
             // Get the mount point record (to verify its general existence):
             $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('pages');
             $queryBuilder->getRestrictions()
@@ -1140,15 +1253,15 @@ class PageRepository implements LoggerAwareInterface
                 ->where(
                     $queryBuilder->expr()->eq(
                         'uid',
-                        $queryBuilder->createNamedParameter($mount_pid, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($mount_pid, Connection::PARAM_INT)
                     ),
                     $queryBuilder->expr()->neq(
                         'doktype',
-                        $queryBuilder->createNamedParameter(self::DOKTYPE_RECYCLER, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter(self::DOKTYPE_RECYCLER, Connection::PARAM_INT)
                     )
                 )
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
             $this->versionOL('pages', $mountRec);
             if (is_array($mountRec)) {
@@ -1161,7 +1274,7 @@ class PageRepository implements LoggerAwareInterface
                     'overlay' => $pageRec['mount_pid_ol'],
                     'MPvar' => $mount_pid . '-' . $firstPageUid,
                     'mount_point_rec' => $pageRec,
-                    'mount_pid_rec' => $mountRec
+                    'mount_pid_rec' => $mountRec,
                 ];
             } else {
                 // Means, there SHOULD have been a mount point, but there was none!
@@ -1180,7 +1293,7 @@ class PageRepository implements LoggerAwareInterface
      * @param QueryRestrictionContainerInterface|null $restrictionContainer
      * @return int[] Returns the array of remaining page UID numbers
      */
-    public function filterAccessiblePageIds(array $pageIds, QueryRestrictionContainerInterface $restrictionContainer = null): array
+    public function filterAccessiblePageIds(array $pageIds, ?QueryRestrictionContainerInterface $restrictionContainer = null): array
     {
         if ($pageIds === []) {
             return [];
@@ -1200,8 +1313,8 @@ class PageRepository implements LoggerAwareInterface
                     $queryBuilder->createNamedParameter($pageIds, Connection::PARAM_INT_ARRAY)
                 )
             )
-            ->execute();
-        while ($row = $statement->fetch()) {
+            ->executeQuery();
+        while ($row = $statement->fetchAssociative()) {
             $validPageIds[] = (int)$row['uid'];
         }
         return $validPageIds;
@@ -1229,9 +1342,9 @@ class PageRepository implements LoggerAwareInterface
             $queryBuilder->setRestrictions(GeneralUtility::makeInstance(FrontendRestrictionContainer::class, $this->context));
             $row = $queryBuilder->select('*')
                 ->from($table)
-                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)))
-                ->execute()
-                ->fetch();
+                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)))
+                ->executeQuery()
+                ->fetchAssociative();
 
             if ($row) {
                 $this->versionOL($table, $row);
@@ -1245,11 +1358,11 @@ class PageRepository implements LoggerAwareInterface
                             ->where(
                                 $queryBuilder->expr()->eq(
                                     'uid',
-                                    $queryBuilder->createNamedParameter($row['pid'], \PDO::PARAM_INT)
+                                    $queryBuilder->createNamedParameter($row['pid'], Connection::PARAM_INT)
                                 )
                             )
-                            ->execute()
-                            ->fetchColumn();
+                            ->executeQuery()
+                            ->fetchOne();
                         if ($numRows > 0) {
                             return $row;
                         }
@@ -1282,9 +1395,9 @@ class PageRepository implements LoggerAwareInterface
                 ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
             $row = $queryBuilder->select(...GeneralUtility::trimExplode(',', $fields, true))
                 ->from($table)
-                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)))
-                ->execute()
-                ->fetch();
+                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)))
+                ->executeQuery()
+                ->fetchAssociative();
 
             if ($row) {
                 $this->versionOL($table, $row);
@@ -1331,14 +1444,14 @@ class PageRepository implements LoggerAwareInterface
         $constraints = [];
         if (is_array($ctrl)) {
             // Delete field check:
-            if ($ctrl['delete']) {
+            if ($ctrl['delete'] ?? false) {
                 $constraints[] = $expressionBuilder->eq($table . '.' . $ctrl['delete'], 0);
             }
             if ($this->hasTableWorkspaceSupport($table)) {
                 // this should work exactly as WorkspaceRestriction and WorkspaceRestriction should be used instead
                 if ($this->versioningWorkspaceId === 0) {
-                    // Filter out placeholder records (new/moved/deleted items)
-                    // in case we are NOT in a versioning preview (that means we are online!)
+                    // Filter out placeholder records (new/deleted items)
+                    // in case we are NOT in a version preview (that means we are online!)
                     $constraints[] = $expressionBuilder->lte(
                         $table . '.t3ver_state',
                         new VersionState(VersionState::DEFAULT_STATE)
@@ -1356,12 +1469,15 @@ class PageRepository implements LoggerAwareInterface
                 // Filter out versioned records
                 if (empty($ignore_array['pid'])) {
                     // Always filter out versioned records that have an "offline" record
-                    $constraints[] = $expressionBuilder->eq($table . '.t3ver_oid', 0);
+                    $constraints[] = $expressionBuilder->orX(
+                        $expressionBuilder->eq($table . '.t3ver_oid', 0),
+                        $expressionBuilder->eq($table . '.t3ver_state', VersionState::MOVE_POINTER)
+                    );
                 }
             }
 
             // Enable fields:
-            if (is_array($ctrl['enablecolumns'])) {
+            if (is_array($ctrl['enablecolumns'] ?? false)) {
                 // In case of versioning-preview, enableFields are ignored (checked in
                 // versionOL())
                 if ($this->versioningWorkspaceId === 0 || !$this->hasTableWorkspaceSupport($table)) {
@@ -1399,7 +1515,7 @@ class PageRepository implements LoggerAwareInterface
                         'table' => $table,
                         'show_hidden' => $show_hidden,
                         'ignore_array' => $ignore_array,
-                        'ctrl' => $ctrl
+                        'ctrl' => $ctrl,
                     ];
                     foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_page.php']['addEnableColumns'] ?? [] as $_funcRef) {
                         $constraints[] = QueryHelper::stripLogicalOperatorPrefix(
@@ -1483,12 +1599,14 @@ class PageRepository implements LoggerAwareInterface
      * Principle; Record offline! => Find online?
      *
      * @param string $table Table name
-     * @param array $rr Record array passed by reference. As minimum, "pid" and "uid" fields must exist! "t3ver_oid", "t3ver_state" and "t3ver_wsid", "t3ver_state" is nice and will save you a DB query.
+     * @param array $rr Record array passed by reference. As minimum, "pid" and "uid" fields must exist! Having "t3ver_state" and "t3ver_wsid" is nice and will save you a DB query.
      * @see BackendUtility::fixVersioningPid()
      * @see versionOL()
+     * @deprecated will be removed in TYPO3 v12, use versionOL() directly to achieve the same result.
      */
     public function fixVersioningPid($table, &$rr)
     {
+        trigger_error('PageRepository->fixVersioningPid() will be removed in TYPO3 v12, use PageRepository->versionOL() instead.', E_USER_DEPRECATED);
         if ($this->versioningWorkspaceId <= 0) {
             return;
         }
@@ -1499,13 +1617,11 @@ class PageRepository implements LoggerAwareInterface
             return;
         }
         $uid = (int)$rr['uid'];
-        $oid = 0;
         $workspaceId = 0;
         $versionState = null;
-        // Check values for t3ver_oid and t3ver_wsid
-        if (isset($rr['t3ver_oid']) && isset($rr['t3ver_wsid']) && isset($rr['t3ver_state'])) {
-            // If "t3ver_oid" is already a field, just set this:
-            $oid = $rr['t3ver_oid'];
+        // Check values for t3ver_state and t3ver_wsid
+        if (isset($rr['t3ver_wsid']) && isset($rr['t3ver_state'])) {
+            // If "t3ver_state" is already a field, just set the needed values
             $workspaceId = (int)$rr['t3ver_wsid'];
             $versionState = (int)$rr['t3ver_state'];
         } elseif ($uid > 0) {
@@ -1515,14 +1631,13 @@ class PageRepository implements LoggerAwareInterface
             $queryBuilder->getRestrictions()
                 ->removeAll()
                 ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-            $newPidRec = $queryBuilder->select('t3ver_oid', 't3ver_wsid', 't3ver_state')
+            $newPidRec = $queryBuilder->select('t3ver_wsid', 't3ver_state')
                 ->from($table)
-                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)))
+                ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)))
                 ->execute()
-                ->fetch();
+                ->fetchAssociative();
 
             if (is_array($newPidRec)) {
-                $oid = $newPidRec['t3ver_oid'];
                 $workspaceId = (int)$newPidRec['t3ver_wsid'];
                 $versionState = (int)$newPidRec['t3ver_state'];
             }
@@ -1531,13 +1646,6 @@ class PageRepository implements LoggerAwareInterface
         // Workspace does not match, so this is skipped
         if ($workspaceId !== (int)$this->versioningWorkspaceId) {
             return;
-        }
-        // Now set the "pid" properly.
-        // This will only make a difference when handing in move placeholders but is kept for backwards-compat
-        // however it's always the same for live + versioned record, except for moving, where _ORIG_pid will
-        // be set to the live PID, and pid to the moved location
-        if ($oid) {
-            $rr['_ORIG_pid'] = $rr['pid'];
         }
         // Changing PID in case there is a move pointer
         // This happens if the $uid is still a live version but the overlay happened (via t3ver_oid) and the t3ver_state was
@@ -1570,61 +1678,62 @@ class PageRepository implements LoggerAwareInterface
      */
     public function versionOL($table, &$row, $unsetMovePointers = false, $bypassEnableFieldsCheck = false)
     {
-        if ($this->versioningWorkspaceId > 0 && is_array($row)) {
-            // will overlay any movePlhOL found with the real record, which in turn
-            // will be overlaid with its workspace version if any.
-            $movePldSwap = $this->movePlhOL($table, $row);
+        if ($this->versioningWorkspaceId > 0 && is_array($row) && $row !== [] && isset($row['uid'], $row['t3ver_oid'])) {
             // implode(',',array_keys($row)) = Using fields from original record to make
             // sure no additional fields are selected. This is best for eg. getPageOverlay()
             // Computed properties are excluded since those would lead to SQL errors.
             $fieldNames = implode(',', array_keys($this->purgeComputedProperties($row)));
+            // will overlay any incoming moved record with the live record, which in turn
+            // will be overlaid with its workspace version again to fetch both PID fields.
+            $incomingRecordIsAMoveVersion = (int)($row['t3ver_oid']) > 0 && (int)($row['t3ver_state'] ?? 0) === VersionState::MOVE_POINTER;
+            if ($incomingRecordIsAMoveVersion) {
+                // Fetch the live version again if the given $row is a move pointer, so we know the original PID
+                $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
+                $queryBuilder->getRestrictions()
+                    ->removeAll()
+                    ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
+                $row = $queryBuilder->select(...GeneralUtility::trimExplode(',', $fieldNames, true))
+                    ->from($table)
+                    ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter((int)$row['t3ver_oid'], Connection::PARAM_INT)))
+                    ->executeQuery()
+                    ->fetchAssociative();
+            }
             if ($wsAlt = $this->getWorkspaceVersionOfRecord($this->versioningWorkspaceId, $table, $row['uid'], $fieldNames, $bypassEnableFieldsCheck)) {
                 if (is_array($wsAlt)) {
-                    // Always fix PID (like in fixVersioningPid() above). [This is usually not
-                    // the important factor for versioning OL]
-                    // Keep the old (-1) - indicates it was a version...
-                    $wsAlt['_ORIG_pid'] = $wsAlt['pid'];
-                    // Set in the online versions PID.
-                    // Side note: For move pointers, this is set back to the PID of the live record now
-                    // The only place where PID is actually different.
-                    $wsAlt['pid'] = $row['pid'];
-                    // For versions of single elements or page+content, preserve online UID and PID
+                    $rowVersionState = VersionState::cast($wsAlt['t3ver_state'] ?? null);
+                    if ($rowVersionState->equals(VersionState::MOVE_POINTER)) {
+                        // For move pointers, store the actual live PID in the _ORIG_pid
+                        // The only place where PID is actually different in a workspace
+                        $wsAlt['_ORIG_pid'] = $row['pid'];
+                    }
+                    // For versions of single elements or page+content, preserve online UID
                     // (this will produce true "overlay" of element _content_, not any references)
-                    // For page+content the "_ORIG_uid" should actually be used as PID for selection.
-                    $wsAlt['_ORIG_uid'] = $wsAlt['uid'];
+                    // For new versions there is no online counterpart
+                    if (!$rowVersionState->equals(VersionState::NEW_PLACEHOLDER)) {
+                        $wsAlt['_ORIG_uid'] = $wsAlt['uid'];
+                    }
                     $wsAlt['uid'] = $row['uid'];
                     // Changing input record to the workspace version alternative:
                     $row = $wsAlt;
-                    // Check if it is deleted/new
-                    $rowVersionState = VersionState::cast($row['t3ver_state'] ?? null);
-                    if (
-                        $rowVersionState->equals(VersionState::NEW_PLACEHOLDER)
-                        || $rowVersionState->equals(VersionState::DELETE_PLACEHOLDER)
-                    ) {
-                        // Unset record if it turned out to be deleted in workspace
+                    // Unset record if it turned out to be deleted in workspace
+                    if ($rowVersionState->equals(VersionState::DELETE_PLACEHOLDER)) {
                         $row = false;
                     }
                     // Check if move-pointer in workspace (unless if a move-placeholder is the
                     // reason why it appears!):
                     // You have to specifically set $unsetMovePointers in order to clear these
                     // because it is normally a display issue if it should be shown or not.
-                    if (
-                        (
-                            $rowVersionState->equals(VersionState::MOVE_POINTER)
-                            && !$movePldSwap
-                        ) && $unsetMovePointers
-                    ) {
+                    if ($rowVersionState->equals(VersionState::MOVE_POINTER) && !$incomingRecordIsAMoveVersion && $unsetMovePointers) {
                         // Unset record if it turned out to be deleted in workspace
                         $row = false;
                     }
                 } else {
-                    // No version found, then check if t3ver_state = VersionState::NEW_PLACEHOLDER
-                    // (online version is dummy-representation)
+                    // No version found, then check if online version is dummy-representation
                     // Notice, that unless $bypassEnableFieldsCheck is TRUE, the $row is unset if
                     // enablefields for BOTH the version AND the online record deselects it. See
                     // note for $bypassEnableFieldsCheck
-                    /** @var \TYPO3\CMS\Core\Versioning\VersionState $versionState */
-                    $versionState = VersionState::cast($row['t3ver_state']);
+                    /** @var VersionState $versionState */
+                    $versionState = VersionState::cast($row['t3ver_state'] ?? 0);
                     if ($wsAlt <= -1 || $versionState->indicatesPlaceholder()) {
                         // Unset record if it turned out to be "hidden"
                         $row = false;
@@ -1632,68 +1741,6 @@ class PageRepository implements LoggerAwareInterface
                 }
             }
         }
-    }
-
-    /**
-     * Checks if record is a move-placeholder
-     * (t3ver_state==VersionState::MOVE_PLACEHOLDER) and if so it will set $row to be
-     * the pointed-to live record (and return TRUE) Used from versionOL
-     *
-     * @param string $table Table name
-     * @param array $row Row (passed by reference) - only online records...
-     * @return bool TRUE if overlay is made.
-     * @see BackendUtility::movePlhOl()
-     */
-    protected function movePlhOL($table, &$row)
-    {
-        if ($this->hasTableWorkspaceSupport($table)
-            && (int)VersionState::cast($row['t3ver_state'])->equals(VersionState::MOVE_PLACEHOLDER)
-        ) {
-            $moveID = 0;
-            // If t3ver_move_id is not found, then find it (but we like best if it is here)
-            if (!isset($row['t3ver_move_id'])) {
-                if ((int)$row['uid'] > 0) {
-                    $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
-                    $queryBuilder->getRestrictions()
-                        ->removeAll()
-                        ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-                    $moveIDRec = $queryBuilder->select('t3ver_move_id')
-                        ->from($table)
-                        ->where($queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($row['uid'], \PDO::PARAM_INT)))
-                        ->execute()
-                        ->fetch();
-
-                    if (is_array($moveIDRec)) {
-                        $moveID = $moveIDRec['t3ver_move_id'];
-                    }
-                }
-            } else {
-                $moveID = $row['t3ver_move_id'];
-            }
-            // Find pointed-to record.
-            if ($moveID) {
-                $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
-                $queryBuilder->setRestrictions(GeneralUtility::makeInstance(FrontendRestrictionContainer::class, $this->context));
-                $queryBuilder->getRestrictions()->removeByType(HiddenRestriction::class);
-                $origRow = $queryBuilder->select(...array_keys($this->purgeComputedProperties($row)))
-                    ->from($table)
-                    ->where(
-                        $queryBuilder->expr()->eq(
-                            'uid',
-                            $queryBuilder->createNamedParameter($moveID, \PDO::PARAM_INT)
-                        )
-                    )
-                    ->setMaxResults(1)
-                    ->execute()
-                    ->fetch();
-
-                if ($origRow) {
-                    $row = $origRow;
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     /**
@@ -1706,7 +1753,6 @@ class PageRepository implements LoggerAwareInterface
      * @param string $table Table name
      * @param int $liveUid Record UID of online version
      * @return int|null If found, the Page ID of the moved record, otherwise null.
-     * @see BackendUtility::getMovePlaceholder()
      */
     protected function getMovedPidOfVersionedRecord(string $table, int $liveUid): ?int
     {
@@ -1729,21 +1775,21 @@ class PageRepository implements LoggerAwareInterface
                     't3ver_state',
                     $queryBuilder->createNamedParameter(
                         (string)VersionState::cast(VersionState::MOVE_POINTER),
-                        \PDO::PARAM_INT
+                        Connection::PARAM_INT
                     )
                 ),
                 $queryBuilder->expr()->eq(
                     't3ver_oid',
-                    $queryBuilder->createNamedParameter($liveUid, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($liveUid, Connection::PARAM_INT)
                 ),
                 $queryBuilder->expr()->eq(
                     't3ver_wsid',
-                    $queryBuilder->createNamedParameter($this->versioningWorkspaceId, \PDO::PARAM_INT)
+                    $queryBuilder->createNamedParameter($this->versioningWorkspaceId, Connection::PARAM_INT)
                 )
             )
             ->setMaxResults(1)
             ->execute()
-            ->fetch();
+            ->fetchAssociative();
 
         if (is_array($row)) {
             return (int)$row['pid'];
@@ -1778,17 +1824,30 @@ class PageRepository implements LoggerAwareInterface
                 ->from($table)
                 ->where(
                     $queryBuilder->expr()->eq(
-                        't3ver_oid',
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
-                    ),
-                    $queryBuilder->expr()->eq(
                         't3ver_wsid',
-                        $queryBuilder->createNamedParameter($workspace, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($workspace, Connection::PARAM_INT)
+                    ),
+                    $queryBuilder->expr()->orX(
+                        // t3ver_state=1 does not contain a t3ver_oid, and returns itself
+                        $queryBuilder->expr()->andX(
+                            $queryBuilder->expr()->eq(
+                                'uid',
+                                $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
+                            ),
+                            $queryBuilder->expr()->eq(
+                                't3ver_state',
+                                $queryBuilder->createNamedParameter(VersionState::NEW_PLACEHOLDER, Connection::PARAM_INT)
+                            )
+                        ),
+                        $queryBuilder->expr()->eq(
+                            't3ver_oid',
+                            $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
+                        )
                     )
                 )
                 ->setMaxResults(1)
-                ->execute()
-                ->fetch();
+                ->executeQuery()
+                ->fetchAssociative();
 
             // If version found, check if it could have been selected with enableFields on
             // as well:
@@ -1803,15 +1862,28 @@ class PageRepository implements LoggerAwareInterface
             if (is_array($newrow)) {
                 $queryBuilder->where(
                     $queryBuilder->expr()->eq(
-                        't3ver_oid',
-                        $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT)
-                    ),
-                    $queryBuilder->expr()->eq(
                         't3ver_wsid',
-                        $queryBuilder->createNamedParameter($workspace, \PDO::PARAM_INT)
+                        $queryBuilder->createNamedParameter($workspace, Connection::PARAM_INT)
+                    ),
+                    $queryBuilder->expr()->orX(
+                        // t3ver_state=1 does not contain a t3ver_oid, and returns itself
+                        $queryBuilder->expr()->andX(
+                            $queryBuilder->expr()->eq(
+                                'uid',
+                                $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
+                            ),
+                            $queryBuilder->expr()->eq(
+                                't3ver_state',
+                                $queryBuilder->createNamedParameter(VersionState::NEW_PLACEHOLDER, Connection::PARAM_INT)
+                            )
+                        ),
+                        $queryBuilder->expr()->eq(
+                            't3ver_oid',
+                            $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT)
+                        )
                     )
                 );
-                if ($bypassEnableFieldsCheck || $queryBuilder->execute()->fetchColumn()) {
+                if ($bypassEnableFieldsCheck || $queryBuilder->executeQuery()->fetchOne()) {
                     // Return offline version, tested for its enableFields.
                     return $newrow;
                 }
@@ -1821,9 +1893,9 @@ class PageRepository implements LoggerAwareInterface
             // OK, so no workspace version was found. Then check if online version can be
             // selected with full enable fields and if so, return 1:
             $queryBuilder->where(
-                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, \PDO::PARAM_INT))
+                $queryBuilder->expr()->eq('uid', $queryBuilder->createNamedParameter($uid, Connection::PARAM_INT))
             );
-            if ($bypassEnableFieldsCheck || $queryBuilder->execute()->fetchColumn()) {
+            if ($bypassEnableFieldsCheck || $queryBuilder->executeQuery()->fetchOne()) {
                 // Means search was done, but no version found.
                 return 1;
             }

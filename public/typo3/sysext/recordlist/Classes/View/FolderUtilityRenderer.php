@@ -35,6 +35,7 @@ class FolderUtilityRenderer
      * @var LinkParameterProviderInterface
      */
     protected $parameterProvider;
+    protected UriBuilder $uriBuilder;
 
     /**
      * @param LinkParameterProviderInterface $parameterProvider
@@ -42,6 +43,7 @@ class FolderUtilityRenderer
     public function __construct(LinkParameterProviderInterface $parameterProvider)
     {
         $this->parameterProvider = $parameterProvider;
+        $this->uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
     }
 
     /**
@@ -59,32 +61,26 @@ class FolderUtilityRenderer
         $lang = $this->getLanguageService();
 
         if (!$folderObject->checkActionPermission('write')
-            || !$backendUser->isAdmin() && !($userTsConfig['options.']['createFoldersInEB'] ?? false)
-            || $userTsConfig['options.']['folderTree.']['hideCreateFolder'] ?? false
+            || (!$backendUser->isAdmin() && !($userTsConfig['options.']['createFoldersInEB'] ?? false))
+            || ($userTsConfig['options.']['folderTree.']['hideCreateFolder'] ?? false)
         ) {
             // Do not show create folder form if it is denied
             return '';
         }
 
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        $formAction = (string)$uriBuilder->buildUriFromRoute('tce_file');
+        $formAction = (string)$this->uriBuilder->buildUriFromRoute('tce_file');
         $markup = [];
-        $markup[] = '<form action="' . htmlspecialchars($formAction)
+        $markup[] = '<form class="pt-3 pb-3" action="' . htmlspecialchars($formAction)
             . '" method="post" name="editform" enctype="multipart/form-data">';
-        $markup[] = '<h3>' . htmlspecialchars($lang->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang.xlf:create_folder.title')) . ':</h3>';
-        $markup[] = '<p><strong>' . htmlspecialchars($lang->getLL('path')) . ':</strong>'
-            . htmlspecialchars($folderObject->getIdentifier()) . '</p>';
-
-        $a = 1;
-        $markup[] = '<div class="form-group">';
+        $markup[] = '<h4>' . htmlspecialchars($lang->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang.xlf:create_folder.title')) . '</h4>';
         $markup[] = '<div class="input-group">';
-        $markup[] = '<input class="form-control" type="text" name="data[newfolder][' . $a . '][data]" />';
+        $markup[] = '<input class="form-control" type="text" name="data[newfolder][0][data]" placeholder="' . htmlspecialchars($lang->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang.xlf:create_folder.placeholder')) . '" />';
         $markup[] = '<span class="input-group-btn">';
         $markup[] = '<input class="btn btn-default" type="submit" name="submit" value="'
             . htmlspecialchars($lang->sL('LLL:EXT:recordlist/Resources/Private/Language/locallang.xlf:create_folder.submit')) . '" />';
         $markup[] = '</span>';
         $markup[] = '</div>';
-        $markup[] = '<input type="hidden" name="data[newfolder][' . $a . '][target]" value="'
+        $markup[] = '<input type="hidden" name="data[newfolder][0][target]" value="'
             . htmlspecialchars($folderObject->getCombinedIdentifier()) . '" />';
 
         // Make footer of upload form, including the submit button:
@@ -94,9 +90,9 @@ class FolderUtilityRenderer
             ),
             '&'
         );
-        $markup[] = '<input type="hidden" name="data[newfolder][' . $a . '][redirect]" value="' . htmlspecialchars($redirectValue) . '" />';
+        $markup[] = '<input type="hidden" name="redirect" value="' . htmlspecialchars($redirectValue) . '" />';
 
-        $markup[] = '</div></form>';
+        $markup[] = '</form>';
 
         return implode(LF, $markup);
     }
@@ -116,13 +112,11 @@ class FolderUtilityRenderer
             return '';
         }
         // Read configuration of upload field count
-        $count = (int)($this->getBackendUser()->getTSConfig()['options.']['folderTree.']['uploadFieldsInLinkBrowser'] ?? 1);
-        if ($count === 0) {
+        $allowUpload = (bool)($this->getBackendUser()->getTSConfig()['options.']['folderTree.']['uploadFieldsInLinkBrowser'] ?? true);
+        if (!$allowUpload) {
             return '';
         }
 
-        // Create header, showing upload path:
-        $header = $folderObject->getIdentifier();
         $lang = $this->getLanguageService();
         // Create a list of allowed file extensions with the readable format "youtube, vimeo" etc.
         $fileExtList = [];
@@ -133,52 +127,49 @@ class FolderUtilityRenderer
                     . strtoupper(htmlspecialchars($fileExt)) . '</span>';
             }
         }
-        /** @var UriBuilder $uriBuilder */
-        $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        $formAction = (string)$uriBuilder->buildUriFromRoute('tce_file');
+        $formAction = (string)$this->uriBuilder->buildUriFromRoute('tce_file');
         $combinedIdentifier = $folderObject->getCombinedIdentifier();
         $markup = [];
-        $markup[] = '<form action="' . htmlspecialchars($formAction)
-            . '" method="post" name="editform" enctype="multipart/form-data">';
-        $markup[] = '   <h3>' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:file_upload.php.pagetitle')) . ':</h3>';
-        $markup[] = '   <p><strong>' . htmlspecialchars($lang->getLL('path')) . ':</strong>' . htmlspecialchars($header) . '</p>';
-        // Traverse the number of upload fields:
-        for ($a = 1; $a <= $count; $a++) {
-            $markup[] = '<div class="form-group">';
-            $markup[] = '<span class="btn btn-default btn-file">';
-            $markup[] = '<input type="file" multiple="multiple" name="upload_' . $a . '[]" size="50" />';
-            $markup[] = '</span>';
+        if (!empty($fileExtList)) {
+            $markup[] = '<div class="row">';
+            $markup[] = '    <label>';
+            $markup[] = htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.allowedFileExtensions')) . '<br/>';
+            $markup[] = '    </label>';
+            $markup[] = '    <div>' . implode(' ', $fileExtList) . '</div>';
             $markup[] = '</div>';
-            $markup[] = '<input type="hidden" name="data[upload][' . $a . '][target]" value="'
-                . htmlspecialchars($combinedIdentifier) . '" />';
-            $markup[] = '<input type="hidden" name="data[upload][' . $a . '][data]" value="' . $a . '" />';
         }
+
         $redirectValue = $this->parameterProvider->getScriptUrl() . HttpUtility::buildQueryString(
             $this->parameterProvider->getUrlParameters(['identifier' => $combinedIdentifier]),
             '&'
         );
-        $markup[] = '<input type="hidden" name="data[upload][1][redirect]" value="' . htmlspecialchars($redirectValue) . '" />';
-
-        if (!empty($fileExtList)) {
-            $markup[] = '<div class="form-group">';
-            $markup[] = '    <label>';
-            $markup[] = htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:cm.allowedFileExtensions')) . '<br/>';
-            $markup[] = '    </label>';
-            $markup[] = '    <div>';
-            $markup[] = implode(' ', $fileExtList);
-            $markup[] = '    </div>';
-            $markup[] = '</div>';
-        }
-
-        $markup[] = '<div class="checkbox">';
-        $markup[] = '    <label>';
-        $markup[] = '    <input type="checkbox" name="overwriteExistingFiles" id="overwriteExistingFiles" value="replace" />';
+        $markup[] = '<form class="pt-3 pb-3" action="' . htmlspecialchars($formAction) . '" method="post" name="editform" enctype="multipart/form-data">';
+        $markup[] = '<input type="hidden" name="data[upload][0][target]" value="' . htmlspecialchars($combinedIdentifier) . '" />';
+        $markup[] = '<input type="hidden" name="data[upload][0][data]" value="0" />';
+        $markup[] = '<input type="hidden" name="redirect" value="' . htmlspecialchars($redirectValue) . '" />';
+        $markup[] = '<div class="row">';
+        $markup[] = '<div class="col col-6">';
+        $markup[] = '   <h4>' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:file_upload.php.pagetitle')) . '</h4>';
+        $markup[] = '</div>';
+        $markup[] = '<div class="col col-6">';
+        $markup[] = '<div class="form-check form-switch float-end">';
+        $markup[] = '    <input class="form-check-input" type="checkbox" name="overwriteExistingFiles" id="overwriteExistingFiles" value="replace" />';
+        $markup[] = '    <label class="form-check-label" for="overwriteExistingFiles">';
         $markup[] = htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_misc.xlf:overwriteExistingFiles'));
         $markup[] = '    </label>';
         $markup[] = '</div>';
+        $markup[] = '</div>';
+        $markup[] = '<div class="col">';
+        $markup[] = '<div class="input-group">';
+        $markup[] = '<input type="file" multiple="multiple" name="upload_0[]" class="form-control" />';
+        $markup[] = '<div class="input-group-btn">';
         $markup[] = '<input class="btn btn-default" type="submit" name="submit" value="'
             . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:file_upload.php.submit')) . '" />';
+        $markup[] = '</div>';
+        $markup[] = '</div>';
+        $markup[] = '</div>';
 
+        $markup[] = '</div>';
         $markup[] = '</form>';
 
         $code = implode(LF, $markup);
@@ -186,45 +177,44 @@ class FolderUtilityRenderer
         // Add online media
         // Create a list of allowed file extensions in a readable format "youtube, vimeo" etc.
         $fileExtList = [];
-        $onlineMediaFileExt = OnlineMediaHelperRegistry::getInstance()->getSupportedFileExtensions();
+        $onlineMediaFileExt = GeneralUtility::makeInstance(OnlineMediaHelperRegistry::class)->getSupportedFileExtensions();
         foreach ($onlineMediaFileExt as $fileExt) {
             if ($fileNameVerifier->isValid('.' . $fileExt)
                 && (empty($allowedExtensions) || in_array($fileExt, $allowedExtensions, true))
             ) {
-                $fileExtList[] = '<span class="label label-success">'
-                    . strtoupper(htmlspecialchars($fileExt)) . '</span>';
+                $fileExtList[] = '<span class="label label-success">' . strtoupper(htmlspecialchars($fileExt)) . '</span>';
             }
         }
         if (!empty($fileExtList)) {
-            $formAction = (string)$uriBuilder->buildUriFromRoute('online_media');
+            $formAction = (string)$this->uriBuilder->buildUriFromRoute('online_media');
 
             $markup = [];
-            $markup[] = '<form action="' . htmlspecialchars($formAction)
+            $markup[] = '<form class="pt-3 pb-3" action="' . htmlspecialchars($formAction)
                 . '" method="post" name="editform1" id="typo3-addMediaForm" enctype="multipart/form-data">';
-            $markup[] = '<h3>' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:online_media.new_media')) . ':</h3>';
-            $markup[] = '<p><strong>' . htmlspecialchars($lang->getLL('path')) . ':</strong>' . htmlspecialchars($header) . '</p>';
-            $markup[] = '<div class="form-group">';
-            $markup[] = '<input type="hidden" name="data[newMedia][0][target]" value="'
-                . htmlspecialchars($folderObject->getCombinedIdentifier()) . '" />';
-            $markup[] = '<input type="hidden" name="data[newMedia][0][allowed]" value="'
-                . htmlspecialchars(implode(',', $allowedExtensions)) . '" />';
+            $markup[] = '<input type="hidden" name="redirect" value="' . htmlspecialchars($redirectValue) . '" />';
+            $markup[] = '<input type="hidden" name="data[newMedia][0][target]" value="' . htmlspecialchars($folderObject->getCombinedIdentifier()) . '" />';
+            $markup[] = '<input type="hidden" name="data[newMedia][0][allowed]" value="' . htmlspecialchars(implode(',', $allowedExtensions)) . '" />';
+            $markup[] = '<h4>' . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:online_media.new_media')) . '</h4>';
+            $markup[] = '<div class="row">';
+            $markup[] = '<div class="col">';
             $markup[] = '<div class="input-group">';
-            $markup[] = '<input type="text" name="data[newMedia][0][url]" class="form-control" placeholder="'
+            $markup[] = '<input type="url" name="data[newMedia][0][url]" class="form-control" placeholder="'
                 . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:online_media.new_media.placeholder')) . '" />';
             $markup[] = '<div class="input-group-btn">';
             $markup[] = '<button class="btn btn-default">'
                 . htmlspecialchars($lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:online_media.new_media.submit')) . '</button>';
             $markup[] = '</div>';
             $markup[] = '</div>';
-            $markup[] = '<div class="form-group">';
-            $markup[] = '<label>';
-            $markup[] = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:online_media.new_media.allowedProviders') . '<br/>';
-            $markup[] = '</label>';
-            $markup[] = '<div>';
+            $markup[] = '</div>';
+            $markup[] = '<div class="row mt-1">';
+            $markup[] = '<div class="col-auto">';
+            $markup[] = $lang->sL('LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:online_media.new_media.allowedProviders');
+            $markup[] = '</div>';
+            $markup[] = '<div class="col">';
             $markup[] = implode(' ', $fileExtList);
             $markup[] = '</div>';
             $markup[] = '</div>';
-            $markup[] = '<input type="hidden" name="redirect" value="' . htmlspecialchars($redirectValue) . '" />';
+            $markup[] = '</div>';
             $markup[] = '</form>';
 
             $code .= implode(LF, $markup);
@@ -233,46 +223,12 @@ class FolderUtilityRenderer
         return $code;
     }
 
-    /**
-     * Get the HTML data required for the file search field of the TYPO3 Element Browser.
-     *
-     * @param string $searchWord
-     * @return string HTML data required for the search field in the file list of the Element Browser
-     */
-    public function getFileSearchField($searchWord)
-    {
-        $action = $this->parameterProvider->getScriptUrl()
-            . HttpUtility::buildQueryString($this->parameterProvider->getUrlParameters([]), '&');
-
-        $markup = [];
-        $markup[] = '<form method="post" action="' . htmlspecialchars($action) . '" style="padding-bottom: 15px;">';
-        $markup[] = '   <div class="input-group">';
-        $markup[] = '       <input class="form-control" type="text" name="searchWord" value="'
-            . htmlspecialchars($searchWord) . '">';
-        $markup[] = '       <span class="input-group-btn">';
-        $markup[] = '           <button class="btn btn-default" type="submit">'
-            . htmlspecialchars(
-                $this->getLanguageService()->sL('LLL:EXT:core/Resources/Private/Language/locallang_common.xlf:search')
-            )
-            . '</button>';
-        $markup[] = '       </span>';
-        $markup[] = '   </div>';
-        $markup[] = '</form>';
-        return implode(LF, $markup);
-    }
-
-    /**
-     * @return LanguageService
-     */
-    protected function getLanguageService()
+    protected function getLanguageService(): LanguageService
     {
         return $GLOBALS['LANG'];
     }
 
-    /**
-     * @return BackendUserAuthentication
-     */
-    protected function getBackendUser()
+    protected function getBackendUser(): BackendUserAuthentication
     {
         return $GLOBALS['BE_USER'];
     }

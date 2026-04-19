@@ -26,10 +26,7 @@ namespace TYPO3\CMS\Recordlist\Browser;
  */
 class RecordBrowser extends DatabaseBrowser
 {
-    /**
-     * @var array
-     */
-    protected $urlParameters = [];
+    protected array $urlParameters = [];
 
     /**
      * Main initialization
@@ -43,9 +40,7 @@ class RecordBrowser extends DatabaseBrowser
     /**
      * Avoid any initialization
      */
-    protected function initVariables()
-    {
-    }
+    protected function initVariables() {}
 
     /**
      * @param int $selectedPage Id of page

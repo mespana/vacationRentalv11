@@ -55,7 +55,7 @@ class ContextMenuController
         if (!is_array($items)) {
             $items = [];
         }
-        return (new JsonResponse())->setPayload($items);
+        return new JsonResponse($items);
     }
 
     /**
@@ -64,16 +64,16 @@ class ContextMenuController
      */
     public function clipboardAction(ServerRequestInterface $request): ResponseInterface
     {
-        /** @var Clipboard $clipboard */
         $clipboard = GeneralUtility::makeInstance(Clipboard::class);
-        $clipboard->initializeClipboard();
+        $clipboard->initializeClipboard($request);
         $clipboard->lockToNormal();
 
-        $clipboard->setCmd($request->getQueryParams()['CB']);
+        $CB = array_replace_recursive($request->getQueryParams()['CB'] ?? [], $request->getParsedBody()['CB'] ?? []);
+        $clipboard->setCmd($CB);
         $clipboard->cleanCurrent();
 
         $clipboard->endClipboard();
-        return (new JsonResponse())->setPayload([]);
+        return new JsonResponse([]);
     }
 
     /**

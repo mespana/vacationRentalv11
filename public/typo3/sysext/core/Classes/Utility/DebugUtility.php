@@ -15,7 +15,9 @@
 
 namespace TYPO3\CMS\Core\Utility;
 
+use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Extbase\Utility\DebuggerUtility;
 
 /**
@@ -49,7 +51,10 @@ class DebugUtility
             ob_start();
         }
 
-        if (TYPO3_MODE === 'BE' && !Environment::isCli()) {
+        if (!Environment::isCli()
+            && ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isBackend()
+        ) {
             $debug = self::renderDump($var);
             $debugPlain = PHP_EOL . self::renderDump($var, '', true, false);
             $script = '
@@ -147,12 +152,16 @@ class DebugUtility
         $path = [];
         foreach ($trail as $dat) {
             $fileInformation = $prependFileNames && !empty($dat['file']) ? $dat['file'] . ':' : '';
-            $pathFragment = $fileInformation . $dat['class'] . $dat['type'] . $dat['function'];
+            $pathFragment = $fileInformation . ($dat['class'] ?? '') . ($dat['type'] ?? '') . $dat['function'];
             // add the path of the included file
             if (in_array($dat['function'], ['require', 'include', 'require_once', 'include_once'])) {
                 $pathFragment .= '(' . PathUtility::stripPathSitePrefix($dat['args'][0]) . '),' . PathUtility::stripPathSitePrefix($dat['file']);
             }
-            $path[] = $pathFragment . '#' . $dat['line'];
+            if (array_key_exists('line', $dat)) {
+                $path[] = $pathFragment . '#' . $dat['line'];
+            } else {
+                $path[] = $pathFragment;
+            }
         }
         return implode(' // ', $path);
     }

@@ -22,7 +22,9 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
+use TYPO3\CMS\Core\Http\ImmediateResponseException;
 use TYPO3\CMS\Core\Http\RedirectResponse;
+use TYPO3\CMS\Core\Routing\PageArguments;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
 
@@ -34,35 +36,43 @@ use TYPO3\CMS\Frontend\Controller\TypoScriptFrontendController;
  */
 class ShortcutAndMountPointRedirect implements MiddlewareInterface
 {
-    /**
-     * @var TypoScriptFrontendController
-     */
-    private $controller;
-
-    public function __construct(TypoScriptFrontendController $controller)
-    {
-        $this->controller = $controller;
-    }
-
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
+        $exposeInformation = $GLOBALS['TYPO3_CONF_VARS']['FE']['exposeRedirectInformation'] ?? false;
+
         // Check for shortcut page and mount point redirect
-        $redirectToUri = $this->getRedirectUri($request);
+        try {
+            $redirectToUri = $this->getRedirectUri($request);
+        } catch (ImmediateResponseException $e) {
+            return $e->getResponse();
+        }
         if ($redirectToUri !== null && $redirectToUri !== (string)$request->getUri()) {
-            $this->releaseTypoScriptFrontendControllerLocks();
-            return new RedirectResponse($redirectToUri, 307);
+            /** @var PageArguments $pageArguments */
+            $pageArguments = $request->getAttribute('routing', null);
+            $message = 'TYPO3 Shortcut/Mountpoint' . ($exposeInformation ? ' at page with ID ' . $pageArguments->getPageId() : '');
+            return new RedirectResponse(
+                $redirectToUri,
+                307,
+                ['X-Redirect-By' => $message]
+            );
         }
 
         // See if the current page is of doktype "External URL", if so, do a redirect as well.
-        if (empty($this->controller->config['config']['disablePageExternalUrl'] ?? null)
-            && PageRepository::DOKTYPE_LINK === (int)$this->controller->page['doktype']) {
+        /** @var TypoScriptFrontendController */
+        $controller = $request->getAttribute('frontend.controller');
+        if (empty($controller->config['config']['disablePageExternalUrl'] ?? null)
+            && (int)$controller->page['doktype'] === PageRepository::DOKTYPE_LINK) {
             $externalUrl = $this->prefixExternalPageUrl(
-                $this->controller->page['url'],
+                $controller->page['url'],
                 $request->getAttribute('normalizedParams')->getSiteUrl()
             );
             if (!empty($externalUrl)) {
-                $this->releaseTypoScriptFrontendControllerLocks();
-                return new RedirectResponse($externalUrl, 303);
+                $message = 'TYPO3 External URL' . ($exposeInformation ? ' at page with ID ' . $controller->page['uid'] : '');
+                return new RedirectResponse(
+                    $externalUrl,
+                    303,
+                    ['X-Redirect-By' => $message]
+                );
             }
         }
 
@@ -71,11 +81,13 @@ class ShortcutAndMountPointRedirect implements MiddlewareInterface
 
     protected function getRedirectUri(ServerRequestInterface $request): ?string
     {
-        $redirectToUri = $this->controller->getRedirectUriForShortcut($request);
+        /** @var TypoScriptFrontendController */
+        $controller = $request->getAttribute('frontend.controller');
+        $redirectToUri = $controller->getRedirectUriForShortcut($request);
         if ($redirectToUri !== null) {
             return $redirectToUri;
         }
-        return $this->controller->getRedirectUriForMountPoint($request);
+        return $controller->getRedirectUriForMountPoint($request);
     }
 
     /**
@@ -93,22 +105,10 @@ class ShortcutAndMountPointRedirect implements MiddlewareInterface
         if (!($uI['scheme'] ?? false)) {
             if (GeneralUtility::validEmail($redirectTo)) {
                 $redirectTo = 'mailto:' . $redirectTo;
-            } elseif ($redirectTo[0] !== '/') {
+            } elseif (!str_starts_with($redirectTo, '/')) {
                 $redirectTo = $sitePrefix . $redirectTo;
             }
         }
         return $redirectTo;
-    }
-
-    /**
-     * Release TSFE locks. They have been acquired in the earlier middleware PrepareTypoScriptFrontendRendering
-     * by calling tsfe->getFromCache(). TSFE locks are usually released by the RequestHandler 'final' middleware.
-     * However, when this middleware returns early without calling below middlewares, locks need to be released explicitly.
-     *
-     * @todo: It would be better if lock acquiring and releasing would be encapsulated in ONE middleware.
-     */
-    protected function releaseTypoScriptFrontendControllerLocks(): void
-    {
-        $this->controller->releaseLocks();
     }
 }

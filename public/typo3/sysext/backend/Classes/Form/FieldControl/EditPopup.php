@@ -18,8 +18,9 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Backend\Form\FieldControl;
 
 use TYPO3\CMS\Backend\Form\AbstractNode;
+use TYPO3\CMS\Backend\Form\Behavior\OnFieldChangeTrait;
 use TYPO3\CMS\Backend\Routing\UriBuilder;
-use TYPO3\CMS\Core\Localization\LanguageService;
+use TYPO3\CMS\Core\Page\JavaScriptModuleInstruction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Utility\StringUtility;
 
@@ -29,6 +30,8 @@ use TYPO3\CMS\Core\Utility\StringUtility;
  */
 class EditPopup extends AbstractNode
 {
+    use OnFieldChangeTrait;
+
     /**
      * Edit popup control
      *
@@ -36,7 +39,6 @@ class EditPopup extends AbstractNode
      */
     public function render()
     {
-        $languageService = $this->getLanguageService();
         $options = $this->data['renderData']['fieldControlOptions'];
 
         $title = $options['title'] ?? 'LLL:EXT:core/Resources/Private/Language/locallang_core.xlf:labels.edit';
@@ -69,21 +71,19 @@ class EditPopup extends AbstractNode
             }
         }
 
-        $urlParameters = [
-            'P' => [
+        $urlParameters = array_merge(
+            [
                 'table' => $this->data['tableName'],
                 'field' => $this->data['fieldName'],
                 'formName' => 'editform',
                 'flexFormDataStructureIdentifier' => $flexFormDataStructureIdentifier,
                 'flexFormDataStructurePath' => $flexFormDataStructurePath,
                 'hmac' => GeneralUtility::hmac('editform' . $itemName, 'wizard_js'),
-                'fieldChangeFunc' => $parameterArray['fieldChangeFunc'],
-                'fieldChangeFuncHash' => GeneralUtility::hmac(serialize($parameterArray['fieldChangeFunc']), 'backend-link-browser'),
             ],
-        ];
+            $this->forwardOnFieldChangeQueryParams($parameterArray['fieldChangeFunc'] ?? [])
+        );
         $uriBuilder = GeneralUtility::makeInstance(UriBuilder::class);
-        $url = (string)$uriBuilder->buildUriFromRoute('wizard_edit', $urlParameters);
-
+        $url = (string)$uriBuilder->buildUriFromRoute('wizard_edit', ['P' => $urlParameters]);
         $id = StringUtility::getUniqueId('t3js-formengine-fieldcontrol-');
 
         return [
@@ -96,18 +96,8 @@ class EditPopup extends AbstractNode
                 'data-window-parameters' => $windowOpenParameters,
             ],
             'requireJsModules' => [
-                ['TYPO3/CMS/Backend/FormEngine/FieldControl/EditPopup' => 'function(FieldControl) {new FieldControl(' . GeneralUtility::quoteJSvalue('#' . $id) . ');}'],
+                JavaScriptModuleInstruction::forRequireJS('TYPO3/CMS/Backend/FormEngine/FieldControl/EditPopup')->instance('#' . $id),
             ],
         ];
-    }
-
-    /**
-     * Returns an instance of LanguageService
-     *
-     * @return LanguageService
-     */
-    protected function getLanguageService()
-    {
-        return $GLOBALS['LANG'];
     }
 }

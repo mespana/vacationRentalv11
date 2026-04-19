@@ -16,19 +16,23 @@
 namespace TYPO3\CMS\Core\Utility;
 
 use Egulias\EmailValidator\EmailValidator;
+use Egulias\EmailValidator\Validation\EmailValidation;
+use Egulias\EmailValidator\Validation\MultipleValidationWithAnd;
 use Egulias\EmailValidator\Validation\RFCValidation;
 use GuzzleHttp\Exception\RequestException;
 use Psr\Container\ContainerInterface;
+use Psr\Http\Message\ServerRequestInterface;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerInterface;
+use TYPO3\CMS\Core\Authentication\AbstractAuthenticationService;
 use TYPO3\CMS\Core\Cache\CacheManager;
-use TYPO3\CMS\Core\Core\ApplicationContext;
 use TYPO3\CMS\Core\Core\ClassLoadingInformation;
 use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Http\ApplicationType;
 use TYPO3\CMS\Core\Http\RequestFactory;
 use TYPO3\CMS\Core\Log\LogManager;
-use TYPO3\CMS\Core\Resource\Security\FileNameValidator;
-use TYPO3\CMS\Core\Service\OpcodeCacheService;
+use TYPO3\CMS\Core\Middleware\VerifyHostHeader;
+use TYPO3\CMS\Core\Package\Exception as PackageException;
 use TYPO3\CMS\Core\SingletonInterface;
 
 /**
@@ -44,16 +48,10 @@ use TYPO3\CMS\Core\SingletonInterface;
  */
 class GeneralUtility
 {
-    const ENV_TRUSTED_HOSTS_PATTERN_ALLOW_ALL = '.*';
-    const ENV_TRUSTED_HOSTS_PATTERN_SERVER_NAME = 'SERVER_NAME';
-
-    /**
-     * State of host header value security check
-     * in order to avoid unnecessary multiple checks during one request
-     *
-     * @var bool
-     */
-    protected static $allowHostHeaderValue = false;
+    /* @deprecated since v11, will be removed in v12. */
+    public const ENV_TRUSTED_HOSTS_PATTERN_ALLOW_ALL = '.*';
+    /* @deprecated since v11, will be removed in v12. */
+    public const ENV_TRUSTED_HOSTS_PATTERN_SERVER_NAME = 'SERVER_NAME';
 
     /**
      * @var ContainerInterface|null
@@ -83,21 +81,11 @@ class GeneralUtility
     protected static $finalClassNameCache = [];
 
     /**
-     * The application context
-     *
-     * @var \TYPO3\CMS\Core\Core\ApplicationContext
-     * @deprecated will be removed in TYPO3 v11.
-     */
-    protected static $applicationContext;
-
-    /**
-     * @var array<string, mixed>
+     * @var array<string, string|bool|array<string, string|bool|null>|null>
      */
     protected static $indpEnvCache = [];
 
-    final private function __construct()
-    {
-    }
+    final private function __construct() {}
 
     /*************************
      *
@@ -125,13 +113,9 @@ class GeneralUtility
         if (empty($var)) {
             return;
         }
-        if (isset($_POST[$var])) {
-            $value = $_POST[$var];
-        } elseif (isset($_GET[$var])) {
-            $value = $_GET[$var];
-        } else {
-            $value = null;
-        }
+
+        $value = $_POST[$var] ?? $_GET[$var] ?? null;
+
         // This is there for backwards-compatibility, in order to avoid NULL
         if (isset($value) && !is_array($value)) {
             $value = (string)$value;
@@ -205,9 +189,11 @@ class GeneralUtility
      * @param int $chars Must be an integer with an absolute value of at least 4. if negative the string is cropped from the right end.
      * @param string $appendString Appendix to the truncated string
      * @return string Cropped string
+     * @todo Add strict types and return types as breaking change in v12.
      */
     public static function fixed_lgd_cs($string, $chars, $appendString = '...')
     {
+        $string = (string)$string;
         if ((int)$chars === 0 || mb_strlen($string, 'utf-8') <= abs($chars)) {
             return $string;
         }
@@ -236,7 +222,7 @@ class GeneralUtility
         if ($list === '*') {
             return true;
         }
-        if (strpos($baseIP, ':') !== false && self::validIPv6($baseIP)) {
+        if (str_contains($baseIP, ':') && self::validIPv6($baseIP)) {
             return self::cmpIPv6($baseIP, $list);
         }
         return self::cmpIPv4($baseIP, $list);
@@ -348,32 +334,6 @@ class GeneralUtility
     }
 
     /**
-     * Transform a regular IPv6 address from hex-representation into binary
-     *
-     * @param string $hex IPv6 address in hex-presentation
-     * @return string Binary representation (16 characters, 128 characters)
-     * @deprecated - will be removed in TYPO3 v11.0. Use the native PHP function inet_pton($hex) instead.
-     */
-    public static function IPv6Hex2Bin($hex)
-    {
-        trigger_error('GeneralUtility::IPv6Hex2Bin() will be removed in TYPO3 v11.0. Use the native PHP function inet_pton($hex) instead.', E_USER_DEPRECATED);
-        return inet_pton($hex);
-    }
-
-    /**
-     * Transform an IPv6 address from binary to hex-representation
-     *
-     * @param string $bin IPv6 address in hex-presentation
-     * @return string Binary representation (16 characters, 128 characters)
-     * @deprecated - will be removed in TYPO3 v11.0. Use the native PHP function inet_ntop($bin) instead.
-     */
-    public static function IPv6Bin2Hex($bin)
-    {
-        trigger_error('GeneralUtility::IPv6Bin2Hex() will be removed in TYPO3 v11.0. Use the native PHP function inet_ntop($bin) instead.', E_USER_DEPRECATED);
-        return inet_ntop($bin);
-    }
-
-    /**
      * Normalize an IPv6 address to full length
      *
      * @param string $address Given IPv6 address
@@ -433,20 +393,6 @@ class GeneralUtility
             }
         }
         return $normalizedAddress;
-    }
-
-    /**
-     * Compress an IPv6 address to the shortest notation
-     *
-     * @param string $address Given IPv6 address
-     * @return string Compressed address
-     * @see normalizeIPv6()
-     * @deprecated will be removed in TYPO3 v11.0. Use the native PHP functions inet_ntop(inet_pton($address)) instead.
-     */
-    public static function compressIPv6($address)
-    {
-        trigger_error('GeneralUtility::compressIPv6() will be removed in TYPO3 v11.0. Use the native PHP functions inet_ntop(inet_pton($address)) instead.', E_USER_DEPRECATED);
-        return inet_ntop(inet_pton($address));
     }
 
     /**
@@ -578,7 +524,7 @@ class GeneralUtility
      */
     public static function inList($list, $item)
     {
-        return strpos(',' . $list . ',', ',' . $item . ',') !== false;
+        return str_contains(',' . $list . ',', ',' . $item . ',');
     }
 
     /**
@@ -590,9 +536,15 @@ class GeneralUtility
      * @param string $element Element to remove
      * @param string $list Comma-separated list of items (string)
      * @return string New comma-separated list of items
+     * @deprecated since v11, will be removed in v12.
      */
     public static function rmFromList($element, $list)
     {
+        trigger_error(
+            'GeneralUtility::rmFromList() is deprecated and will be removed in v12.',
+            E_USER_DEPRECATED
+        );
+
         $items = explode(',', $list);
         foreach ($items as $k => $v) {
             if ($v == $element) {
@@ -648,9 +600,11 @@ class GeneralUtility
      * @param string $input Input string to be md5-hashed
      * @param int $len The string-length of the output
      * @return string Substring of the resulting md5-hash, being $len chars long (from beginning)
+     * @deprecated since v11, will be removed in v12.
      */
     public static function shortMD5($input, $len = 10)
     {
+        trigger_error(__METHOD__ . ' will be removed in TYPO3 v12, use md5() instead.', E_USER_DEPRECATED);
         return substr(md5($input), 0, $len);
     }
 
@@ -675,15 +629,12 @@ class GeneralUtility
             $ipad = str_repeat(chr(54), $hashBlocksize);
             if (strlen($secret) > $hashBlocksize) {
                 // Keys longer than block size are shorten
-                $key = str_pad(pack('H*', call_user_func($hashAlgorithm, $secret)), $hashBlocksize, "\0");
+                $key = str_pad(pack('H*', $hashAlgorithm($secret)), $hashBlocksize, "\0");
             } else {
                 // Keys shorter than block size are zero-padded
                 $key = str_pad($secret, $hashBlocksize, "\0");
             }
-            $hmac = call_user_func($hashAlgorithm, ($key ^ $opad) . pack('H*', call_user_func(
-                $hashAlgorithm,
-                ($key ^ $ipad) . $input
-            )));
+            $hmac = $hashAlgorithm(($key ^ $opad) . pack('H*', $hashAlgorithm(($key ^ $ipad) . $input)));
         }
         return $hmac;
     }
@@ -695,9 +646,14 @@ class GeneralUtility
      * @param string $in_list Accept multiple parameters which can be comma-separated lists of values and arrays.
      * @param mixed $secondParameter Dummy field, which if set will show a warning!
      * @return string Returns the list without any duplicates of values, space around values are trimmed
+     * @deprecated since TYPO3 v11, will be removed in TYPO3 v12. Use StringUtility::uniqueList() instead.
      */
     public static function uniqueList($in_list, $secondParameter = null)
     {
+        trigger_error(
+            'GeneralUtility::uniqueList() is deprecated and will be removed in v12. Use StringUtility::uniqueList() instead.',
+            E_USER_DEPRECATED
+        );
         if (is_array($in_list)) {
             throw new \InvalidArgumentException('TYPO3 Fatal Error: TYPO3\\CMS\\Core\\Utility\\GeneralUtility::uniqueList() does NOT support array arguments anymore! Only string comma lists!', 1270853885);
         }
@@ -765,9 +721,11 @@ class GeneralUtility
      * @param string $str Full string to check
      * @param string $partStr Reference string which must be found as the "first part" of the full string
      * @return bool TRUE if $partStr was found to be equal to the first part of $str
+     * @deprecated will be removed in TYPO3 v12.0. Use native PHP str_starts_with() with proper casting instead.
      */
     public static function isFirstPartOfStr($str, $partStr)
     {
+        trigger_error('GeneralUtility::isFirstPartOfStr() will be removed in TYPO3 v12.0. Use PHPs str_starts_with() function instead.', E_USER_DEPRECATED);
         $str = is_array($str) ? '' : (string)$str;
         $partStr = is_array($partStr) ? '' : (string)$partStr;
         return $partStr !== '' && strpos($str, $partStr, 0) === 0;
@@ -853,38 +811,17 @@ class GeneralUtility
         if (trim($email) !== $email) {
             return false;
         }
-        if (strpos($email, '@') === false) {
+        if (!str_contains($email, '@')) {
             return false;
         }
-        $validator = new EmailValidator();
-        return $validator->isValid($email, new RFCValidation());
-    }
-
-    /**
-     * Returns an ASCII string (punicode) representation of $value
-     *
-     * @param string $value
-     * @return string An ASCII encoded (punicode) string
-     * @deprecated since TYPO3 v10.0, will be removed in TYPO3 v11.0, use PHP's native idn_to_ascii($domain, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46) function directly.
-     */
-    public static function idnaEncode($value)
-    {
-        trigger_error(__METHOD__ . ' will be removed in TYPO3 v11.0. Use PHPs native "idn_to_ascii($domain, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46)" function directly instead.', E_USER_DEPRECATED);
-        // Early return in case input is not a string or empty
-        if (!is_string($value) || empty($value)) {
-            return (string)$value;
+        $validators = [];
+        foreach ($GLOBALS['TYPO3_CONF_VARS']['MAIL']['validators'] ?? [RFCValidation::class] as $className) {
+            $validator = new $className();
+            if ($validator instanceof EmailValidation) {
+                $validators[] = $validator;
+            }
         }
-        // Split on the last "@" since addresses like "foo@bar"@example.org are valid where the only focus
-        // is an email address
-        $atPosition = strrpos($value, '@');
-        if ($atPosition !== false) {
-            $domain = substr($value, $atPosition + 1);
-            $local = substr($value, 0, $atPosition);
-            $domain = (string)HttpUtility::idn_to_ascii($domain);
-            // Return if no @ found or it is placed at the very beginning or end of the email
-            return $local . '@' . $domain;
-        }
-        return (string)HttpUtility::idn_to_ascii($value);
+        return (new EmailValidator())->isValid($email, new MultipleValidationWithAnd($validators, MultipleValidationWithAnd::STOP_ON_ERROR));
     }
 
     /**
@@ -958,7 +895,7 @@ class GeneralUtility
         // our original $url might only contain <scheme>: (e.g. mail:)
         // so we convert that to the double-slashed version to ensure
         // our check against the $recomposedUrl is proper
-        if (!self::isFirstPartOfStr($url, $parsedUrl['scheme'] . '://')) {
+        if (!str_starts_with($url, $parsedUrl['scheme'] . '://')) {
             $url = str_replace($parsedUrl['scheme'] . ':', $parsedUrl['scheme'] . '://', $url);
         }
         $recomposedUrl = HttpUtility::buildUrl($parsedUrl);
@@ -967,7 +904,7 @@ class GeneralUtility
             return false;
         }
         if (isset($parsedUrl['host']) && !preg_match('/^[a-z0-9.\\-]*$/i', $parsedUrl['host'])) {
-            $host = HttpUtility::idn_to_ascii($parsedUrl['host']);
+            $host = idn_to_ascii($parsedUrl['host']);
             if ($host === false) {
                 return false;
             }
@@ -1027,7 +964,7 @@ class GeneralUtility
      * @param string $delimiter Delimiter string to explode with
      * @param string $string The string to explode
      * @param int $count Number of array entries
-     * @return string[] Exploded values
+     * @return list<string> Exploded values
      */
     public static function revExplode($delimiter, $string, $count = 0)
     {
@@ -1061,14 +998,15 @@ class GeneralUtility
      * @param int $limit If limit is set and positive, the returned array will contain a maximum of limit elements with
      *                   the last element containing the rest of string. If the limit parameter is negative, all components
      *                   except the last -limit are returned.
-     * @return string[] Exploded values
+     * @return list<string> Exploded values
+     * @phpstan-return ($removeEmptyValues is true ? list<non-empty-string> : list<string>) Exploded values
      */
     public static function trimExplode($delim, $string, $removeEmptyValues = false, $limit = 0): array
     {
-        $result = explode($delim, $string) ?: [];
+        $result = explode($delim, (string)$string) ?: [];
         if ($removeEmptyValues) {
             // Remove items that are just whitespace, but leave whitespace intact for the rest.
-            $result = array_values(array_filter($result, function ($item) {return trim($item) !== '';}));
+            $result = array_values(array_filter($result, static fn($item) => trim($item) !== ''));
         }
 
         if ($limit === 0) {
@@ -1108,8 +1046,11 @@ class GeneralUtility
             if (is_array($AVal)) {
                 $str = self::implodeArrayForUrl($thisKeyName, $AVal, $str, $skipBlank, $rawurlencodeParamName);
             } else {
-                if (!$skipBlank || (string)$AVal !== '') {
-                    $str .= '&' . ($rawurlencodeParamName ? rawurlencode($thisKeyName) : $thisKeyName) . '=' . rawurlencode($AVal);
+                $stringValue = (string)$AVal;
+                if (!$skipBlank || $stringValue !== '') {
+                    $parameterName = $rawurlencodeParamName ? rawurlencode($thisKeyName) : $thisKeyName;
+                    $parameterValue = rawurlencode($stringValue);
+                    $str .= '&' . $parameterName . '=' . $parameterValue;
                 }
             }
         }
@@ -1137,8 +1078,8 @@ class GeneralUtility
         $p = explode('&', $string);
         foreach ($p as $v) {
             if ($v !== '') {
-                [$pK, $pV] = explode('=', $v, 2);
-                $output[rawurldecode($pK)] = rawurldecode($pV);
+                $nameAndValue = explode('=', $v, 2);
+                $output[rawurldecode($nameAndValue[0])] = isset($nameAndValue[1]) ? rawurldecode($nameAndValue[1]) : '';
             }
         }
         return $output;
@@ -1152,9 +1093,15 @@ class GeneralUtility
      * @param array $getArray Array from where to get values based on the keys in $varList
      * @param bool $GPvarAlt If set, then \TYPO3\CMS\Core\Utility\GeneralUtility::_GP() is used to fetch the value if not found (isset) in the $getArray
      * @return array Output array with selected variables.
+     * @deprecated since v11, will be removed in v12.
      */
     public static function compileSelectedGetVarsFromArray($varList, array $getArray, $GPvarAlt = true)
     {
+        trigger_error(
+            'GeneralUtility::compileSelectedGetVarsFromArray() is deprecated and will be removed in v12.',
+            E_USER_DEPRECATED
+        );
+
         $keys = self::trimExplode(',', $varList, true);
         $outArr = [];
         foreach ($keys as $v) {
@@ -1250,7 +1197,7 @@ class GeneralUtility
             if ($firstChar === '"' || $firstChar === '\'') {
                 $reg = explode($firstChar, $tag_tmp, 3);
                 $value[] = $reg[1];
-                $tag_tmp = trim($reg[2]);
+                $tag_tmp = trim($reg[2] ?? '');
             } elseif ($firstChar === '=') {
                 $value[] = '=';
                 // Removes = chars.
@@ -1271,24 +1218,25 @@ class GeneralUtility
      *
      * @param array<string, string> $arr Array with attribute key/value pairs, eg. "bgcolor" => "red", "border" => "0"
      * @param bool $xhtmlSafe If set the resulting attribute list will have a) all attributes in lowercase (and duplicates weeded out, first entry taking precedence) and b) all values htmlspecialchar()'ed. It is recommended to use this switch!
-     * @param bool $dontOmitBlankAttribs If TRUE, don't check if values are blank. Default is to omit attributes with blank values.
+     * @param bool $keepBlankAttributes If TRUE, don't check if values are blank. Default is to omit attributes with blank values.
      * @return string Imploded attributes, eg. 'bgcolor="red" border="0"'
      */
-    public static function implodeAttributes(array $arr, $xhtmlSafe = false, $dontOmitBlankAttribs = false)
+    public static function implodeAttributes(array $arr, $xhtmlSafe = false, $keepBlankAttributes = false)
     {
         if ($xhtmlSafe) {
             $newArr = [];
-            foreach ($arr as $p => $v) {
-                if (!isset($newArr[strtolower($p)])) {
-                    $newArr[strtolower($p)] = htmlspecialchars($v);
+            foreach ($arr as $attributeName => $attributeValue) {
+                $attributeName = strtolower($attributeName);
+                if (!isset($newArr[$attributeName])) {
+                    $newArr[$attributeName] = htmlspecialchars((string)$attributeValue);
                 }
             }
             $arr = $newArr;
         }
         $list = [];
-        foreach ($arr as $p => $v) {
-            if ((string)$v !== '' || $dontOmitBlankAttribs) {
-                $list[] = $p . '="' . $v . '"';
+        foreach ($arr as $attributeName => $attributeValue) {
+            if ((string)$attributeValue !== '' || $keepBlankAttributes) {
+                $list[] = $attributeName . '="' . $attributeValue . '"';
             }
         }
         return implode(' ', $list);
@@ -1430,7 +1378,7 @@ class GeneralUtility
         // Traverse the input array
         foreach ($array as $k => $v) {
             $attr = '';
-            $tagName = $k;
+            $tagName = (string)$k;
             // Construct the tag name.
             // Use tag based on grand-parent + parent tag name
             if (isset($stackData['grandParentTagName'], $stackData['parentTagName'], $options['grandParentTagMap'][$stackData['grandParentTagName'] . '/' . $stackData['parentTagName']])) {
@@ -1450,13 +1398,13 @@ class GeneralUtility
                 $tagName = (string)$options['parentTagMap'][$stackData['parentTagName']];
             } elseif (MathUtility::canBeInterpretedAsInteger($tagName)) {
                 // If integer...;
-                if ($options['useNindex']) {
+                if ($options['useNindex'] ?? false) {
                     // If numeric key, prefix "n"
                     $tagName = 'n' . $tagName;
                 } else {
                     // Use special tag for num. keys:
                     $attr .= ' index="' . $tagName . '"';
-                    $tagName = $options['useIndexTagForNum'] ?: 'numIndex';
+                    $tagName = ($options['useIndexTagForNum'] ?? false) ?: 'numIndex';
                 }
             } elseif (!empty($options['useIndexTagForAssoc'])) {
                 // Use tag for all associative keys:
@@ -1468,9 +1416,9 @@ class GeneralUtility
             // If the value is an array then we will call this function recursively:
             if (is_array($v)) {
                 // Sub elements:
-                if (isset($options['alt_options']) && $options['alt_options'][($stackData['path'] ?? '') . '/' . $tagName]) {
-                    $subOptions = $options['alt_options'][$stackData['path'] . '/' . $tagName];
-                    $clearStackPath = $subOptions['clearStackPath'];
+                if (isset($options['alt_options']) && ($options['alt_options'][($stackData['path'] ?? '') . '/' . $tagName] ?? false)) {
+                    $subOptions = $options['alt_options'][($stackData['path'] ?? '') . '/' . $tagName];
+                    $clearStackPath = (bool)($subOptions['clearStackPath'] ?? false);
                 } else {
                     $subOptions = $options;
                     $clearStackPath = false;
@@ -1479,38 +1427,39 @@ class GeneralUtility
                     $content = '';
                 } else {
                     $content = $nl . self::array2xml($v, $NSprefix, $level + 1, '', $spaceInd, $subOptions, [
-                            'parentTagName' => $tagName,
-                            'grandParentTagName' => $stackData['parentTagName'] ?? '',
-                            'path' => $clearStackPath ? '' : ($stackData['path'] ?? '') . '/' . $tagName
-                        ]) . ($spaceInd >= 0 ? str_pad('', ($level + 1) * $indentN, $indentChar) : '');
+                        'parentTagName' => $tagName,
+                        'grandParentTagName' => $stackData['parentTagName'] ?? '',
+                        'path' => $clearStackPath ? '' : ($stackData['path'] ?? '') . '/' . $tagName,
+                    ]) . ($spaceInd >= 0 ? str_pad('', ($level + 1) * $indentN, $indentChar) : '');
                 }
                 // Do not set "type = array". Makes prettier XML but means that empty arrays are not restored with xml2array
                 if (!isset($options['disableTypeAttrib']) || (int)$options['disableTypeAttrib'] != 2) {
                     $attr .= ' type="array"';
                 }
             } else {
+                $stringValue = (string)$v;
                 // Just a value:
                 // Look for binary chars:
-                $vLen = strlen($v);
+                $vLen = strlen($stringValue);
                 // Go for base64 encoding if the initial segment NOT matching any binary char has the same length as the whole string!
-                if ($vLen && strcspn($v, $binaryChars) != $vLen) {
+                if ($vLen && strcspn($stringValue, $binaryChars) != $vLen) {
                     // If the value contained binary chars then we base64-encode it and set an attribute to notify this situation:
-                    $content = $nl . chunk_split(base64_encode($v));
+                    $content = $nl . chunk_split(base64_encode($stringValue));
                     $attr .= ' base64="1"';
                 } else {
                     // Otherwise, just htmlspecialchar the stuff:
-                    $content = htmlspecialchars($v);
+                    $content = htmlspecialchars($stringValue);
                     $dType = gettype($v);
                     if ($dType === 'string') {
-                        if (isset($options['useCDATA']) && $options['useCDATA'] && $content != $v) {
-                            $content = '<![CDATA[' . $v . ']]>';
+                        if (isset($options['useCDATA']) && $options['useCDATA'] && $content != $stringValue) {
+                            $content = '<![CDATA[' . $stringValue . ']]>';
                         }
-                    } elseif (!$options['disableTypeAttrib']) {
+                    } elseif (!($options['disableTypeAttrib'] ?? false)) {
                         $attr .= ' type="' . $dType . '"';
                     }
                 }
             }
-            if ((string)$tagName !== '') {
+            if ($tagName !== '') {
                 // Add the element to the output string:
                 $output .= ($spaceInd >= 0 ? str_pad('', ($level + 1) * $indentN, $indentChar) : '')
                     . '<' . $NSprefix . $tagName . $attr . '>' . $content . '</' . $NSprefix . $tagName . '>' . $nl;
@@ -1560,7 +1509,7 @@ class GeneralUtility
      */
     public static function xml2arrayProcess($string, $NSprefix = '', $reportDocTag = false)
     {
-        $string = trim($string);
+        $string = trim((string)$string);
         // Disables the functionality to allow external entities to be loaded when parsing the XML, must be kept
         $previousValueOfEntityLoader = null;
         if (PHP_MAJOR_VERSION < 8) {
@@ -1642,7 +1591,7 @@ class GeneralUtility
                                 $current[$tagName] = (int)$current[$tagName];
                                 break;
                             case 'double':
-                                $current[$tagName] = (double)$current[$tagName];
+                                $current[$tagName] = (float)$current[$tagName];
                                 break;
                             case 'boolean':
                                 $current[$tagName] = (bool)$current[$tagName];
@@ -1716,19 +1665,20 @@ class GeneralUtility
      * @param string $script Script to minify
      * @param string $error Error message (if any)
      * @return string Minified script or source string if error happened
+     * @deprecated will be removed in TYPO3 v12.0. Use ResourceCompressor->compressJavaScriptSource() instead.
      */
     public static function minifyJavaScript($script, &$error = '')
     {
+        trigger_error('Calling GeneralUtility::minifyJavaScript directly will be removed in TYPO3 v12.0. Use ResourceCompressor->compressJavaScriptSource() instead.', E_USER_DEPRECATED);
         $fakeThis = null;
         foreach ($GLOBALS['TYPO3_CONF_VARS']['SC_OPTIONS']['t3lib/class.t3lib_div.php']['minifyJavaScript'] ?? [] as $hookMethod) {
             try {
                 $parameters = ['script' => $script];
                 $script = static::callUserFunction($hookMethod, $parameters, $fakeThis);
             } catch (\Exception $e) {
-                $errorMessage = 'Error minifying java script: ' . $e->getMessage();
-                $error .= $errorMessage;
-                static::getLogger()->warning($errorMessage, [
-                    'JavaScript' => $script,
+                $error .= 'Error minifying Javascript: ' . $e->getMessage();
+                static::getLogger()->warning('Error minifying Javascript: {file}, hook: {hook}', [
+                    'file' => $script,
                     'hook' => $hookMethod,
                     'exception' => $e,
                 ]);
@@ -1747,87 +1697,21 @@ class GeneralUtility
      * If you are having trouble with proxies when reading URLs you can configure your way out of that with settings within $GLOBALS['TYPO3_CONF_VARS']['HTTP'].
      *
      * @param string $url File/URL to read
-     * @param int $includeHeader Whether the HTTP header should be fetched or not. 0=disable, 1=fetch header+content, 2=fetch header only - deprecated and will be removed in TYPO3 v11.
-     * @param array $requestHeaders HTTP headers to be used in the request - deprecated and will be removed in TYPO3 v11.
-     * @param array $report Error code/message and, if $includeHeader is 1, response meta data (HTTP status and content type) - deprecated and will be removed in TYPO3 v11.
-     * @return mixed The content from the resource given as input. FALSE if an error has occurred.
+     * @return string|false The content from the resource given as input. FALSE if an error has occurred.
      */
-    public static function getUrl($url, $includeHeader = 0, $requestHeaders = null, &$report = null)
+    public static function getUrl($url)
     {
-        if (func_num_args() > 1) {
-            trigger_error('Calling GeneralUtility::getUrl() with more than one argument will not be supported anymore in TYPO3 v11.0. Use RequestFactory and PSR-7 Requests and Response objects to evaluate the results in detail. For local files, use file_get_contents directly.', E_USER_DEPRECATED);
-        }
-        if (isset($report)) {
-            $report['error'] = 0;
-            $report['message'] = '';
-        }
         // Looks like it's an external file, use Guzzle by default
         if (preg_match('/^(?:http|ftp)s?|s(?:ftp|cp):/', $url)) {
             $requestFactory = static::makeInstance(RequestFactory::class);
-            if (is_array($requestHeaders)) {
-                $configuration = ['headers' => $requestHeaders];
-            } else {
-                $configuration = [];
-            }
-            $includeHeader = (int)$includeHeader;
-            $method = $includeHeader === 2 ? 'HEAD' : 'GET';
             try {
-                if (isset($report)) {
-                    $report['lib'] = 'GuzzleHttp';
-                }
-                $response = $requestFactory->request($url, $method, $configuration);
+                $response = $requestFactory->request($url);
             } catch (RequestException $exception) {
-                if (isset($report)) {
-                    $report['error'] = $exception->getCode() ?: 1518707554;
-                    $report['message'] = $exception->getMessage();
-                    $report['exception'] = $exception;
-                }
                 return false;
             }
-            $content = '';
-            // Add the headers to the output
-            if ($includeHeader) {
-                $parsedURL = parse_url($url);
-                $content = $method . ' ' . ($parsedURL['path'] ?? '/')
-                    . (!empty($parsedURL['query']) ? '?' . $parsedURL['query'] : '') . ' HTTP/1.0' . CRLF
-                    . 'Host: ' . $parsedURL['host'] . CRLF
-                    . 'Connection: close' . CRLF;
-                if (is_array($requestHeaders)) {
-                    $content .= implode(CRLF, $requestHeaders) . CRLF;
-                }
-                foreach ($response->getHeaders() as $headerName => $headerValues) {
-                    $content .= $headerName . ': ' . implode(', ', $headerValues) . CRLF;
-                }
-                // Headers are separated from the body with two CRLFs
-                $content .= CRLF;
-            }
-
-            $content .= $response->getBody()->getContents();
-
-            if (isset($report)) {
-                if ($response->getStatusCode() >= 300 && $response->getStatusCode() < 400) {
-                    $report['http_code'] = $response->getStatusCode();
-                    $report['content_type'] = $response->getHeaderLine('Content-Type');
-                    $report['error'] = $response->getStatusCode();
-                    $report['message'] = $response->getReasonPhrase();
-                } elseif (empty($content)) {
-                    $report['error'] = $response->getStatusCode();
-                    $report['message'] = $response->getReasonPhrase();
-                } elseif ($includeHeader) {
-                    // Set only for $includeHeader to work exactly like PHP variant
-                    $report['http_code'] = $response->getStatusCode();
-                    $report['content_type'] = $response->getHeaderLine('Content-Type');
-                }
-            }
+            $content = $response->getBody()->getContents();
         } else {
-            if (isset($report)) {
-                $report['lib'] = 'file';
-            }
             $content = @file_get_contents($url);
-            if ($content === false && isset($report)) {
-                $report['error'] = -1;
-                $report['message'] = 'Couldn\'t get URL: ' . $url;
-            }
         }
         return $content;
     }
@@ -1875,7 +1759,7 @@ class GeneralUtility
         }
         $result = false;
         // Make path absolute
-        if (!static::isAbsPath($path)) {
+        if (!PathUtility::isAbsolutePath($path)) {
             $path = static::getFileAbsFileName($path);
         }
         if (static::isAllowedAbsPath($path)) {
@@ -1889,7 +1773,7 @@ class GeneralUtility
                 $targetPermissions = str_pad($targetPermissions, 4, '0', STR_PAD_LEFT);
                 $targetPermissions = octdec($targetPermissions);
                 // "@" is there because file is not necessarily OWNED by the user
-                $result = @chmod($path, $targetPermissions);
+                $result = @chmod($path, (int)$targetPermissions);
             }
             // Set createGroup if not empty
             if (
@@ -1930,7 +1814,7 @@ class GeneralUtility
      *
      * @param string $filepath Absolute file path to write within the typo3temp/ or Environment::getVarPath() folder - the file path must be prefixed with this path
      * @param string $content Content string to write
-     * @return string Returns NULL on success, otherwise an error string telling about the problem.
+     * @return string|null Returns NULL on success, otherwise an error string telling about the problem.
      */
     public static function writeFileToTypo3tempDir($filepath, $content)
     {
@@ -1944,7 +1828,7 @@ class GeneralUtility
 
         // Setting main temporary directory name (standard)
         $allowedPathPrefixes = [
-            Environment::getPublicPath() . '/typo3temp' => 'Environment::getPublicPath() + "/typo3temp/"'
+            Environment::getPublicPath() . '/typo3temp' => 'Environment::getPublicPath() + "/typo3temp/"',
         ];
         // Also allow project-path + /var/
         if (Environment::getVarPath() !== Environment::getPublicPath() . '/typo3temp/var') {
@@ -1956,7 +1840,7 @@ class GeneralUtility
         foreach ($allowedPathPrefixes as $pathPrefix => $prefixLabel) {
             $dirName = $pathPrefix . '/';
             // Invalid file path, let's check for the other path, if it exists
-            if (!static::isFirstPartOfStr($fI['dirname'], $dirName)) {
+            if (!str_starts_with($fI['dirname'], $dirName)) {
                 if ($errorMessage === null) {
                     $errorMessage = '"' . $fI['dirname'] . '" was not within directory ' . $prefixLabel;
                 }
@@ -2011,7 +1895,7 @@ class GeneralUtility
      */
     public static function mkdir($newFolder)
     {
-        $result = @mkdir($newFolder, octdec($GLOBALS['TYPO3_CONF_VARS']['SYS']['folderCreateMask']));
+        $result = @mkdir($newFolder, (int)octdec((string)($GLOBALS['TYPO3_CONF_VARS']['SYS']['folderCreateMask'] ?? '0')));
         if ($result) {
             static::fixPermissions($newFolder);
         }
@@ -2022,8 +1906,8 @@ class GeneralUtility
      * Creates a directory - including parent directories if necessary and
      * sets permissions on newly created directories.
      *
-     * @param string $directory Target directory to create. Must a have trailing slash
-     * @throws \InvalidArgumentException If $directory or $deepDirectory are not strings
+     * @param string $directory Target directory to create
+     * @throws \InvalidArgumentException If $directory is not a string
      * @throws \RuntimeException If directory could not be created
      */
     public static function mkdir_deep($directory)
@@ -2032,9 +1916,9 @@ class GeneralUtility
             throw new \InvalidArgumentException('The specified directory is of type "' . gettype($directory) . '" but a string is expected.', 1303662955);
         }
         // Ensure there is only one slash
-        $fullPath = rtrim($directory, '/') . '/';
-        if ($fullPath !== '/' && !is_dir($fullPath)) {
-            $firstCreatedPath = static::createDirectoryPath($fullPath);
+        $fullPath = rtrim($directory, '/');
+        if ($fullPath !== '' && !is_dir($fullPath)) {
+            $firstCreatedPath = static::createDirectoryPath($fullPath . '/');
             if ($firstCreatedPath !== '') {
                 static::fixPermissions($firstCreatedPath, true);
             }
@@ -2056,7 +1940,7 @@ class GeneralUtility
     {
         $currentPath = $fullDirectoryPath;
         $firstCreatedPath = '';
-        $permissionMask = octdec($GLOBALS['TYPO3_CONF_VARS']['SYS']['folderCreateMask']);
+        $permissionMask = (int)octdec((string)($GLOBALS['TYPO3_CONF_VARS']['SYS']['folderCreateMask'] ?? '0'));
         if (!@is_dir($currentPath)) {
             do {
                 $firstCreatedPath = $currentPath;
@@ -2126,44 +2010,6 @@ class GeneralUtility
             clearstatcache();
         }
         return $OK;
-    }
-
-    /**
-     * Flushes a directory by first moving to a temporary resource, and then
-     * triggering the remove process. This way directories can be flushed faster
-     * to prevent race conditions on concurrent processes accessing the same directory.
-     *
-     * @param string $directory The directory to be renamed and flushed
-     * @param bool $keepOriginalDirectory Whether to only empty the directory and not remove it
-     * @param bool $flushOpcodeCache Also flush the opcode cache right after renaming the directory.
-     * @return bool Whether the action was successful
-     * @deprecated will be removed in TYPO3 v11.0. This is a specific logic needed for the caching framework, and should be implemented where needed directly.
-     */
-    public static function flushDirectory($directory, $keepOriginalDirectory = false, $flushOpcodeCache = false)
-    {
-        trigger_error('GeneralUtility::flushDirectory() will be removed in TYPO3 v11.0. This is a specific logic needed for the caching framework, and should be implemented where needed directly.', E_USER_DEPRECATED);
-        $result = false;
-
-        if (is_link($directory)) {
-            // Avoid attempting to rename the symlink see #87367
-            $directory = realpath($directory);
-        }
-
-        if (is_dir($directory)) {
-            $temporaryDirectory = rtrim($directory, '/') . '.' . StringUtility::getUniqueId('remove');
-            if (rename($directory, $temporaryDirectory)) {
-                if ($flushOpcodeCache) {
-                    self::makeInstance(OpcodeCacheService::class)->clearAllActive($directory);
-                }
-                if ($keepOriginalDirectory) {
-                    static::mkdir($directory);
-                }
-                clearstatcache();
-                $result = static::rmdir($temporaryDirectory, true);
-            }
-        }
-
-        return $result;
     }
 
     /**
@@ -2294,10 +2140,10 @@ class GeneralUtility
      * @param string $prefixToRemove The prefix path to remove (if found as first part of string!)
      * @return string[]|string The input $fileArr processed, or a string with an error message, when an error occurred.
      */
-    public static function removePrefixPathFromList(array $fileArr, $prefixToRemove)
+    public static function removePrefixPathFromList(array $fileArr, string $prefixToRemove)
     {
-        foreach ($fileArr as $k => &$absFileRef) {
-            if (self::isFirstPartOfStr($absFileRef, $prefixToRemove)) {
+        foreach ($fileArr as &$absFileRef) {
+            if (str_starts_with($absFileRef, $prefixToRemove)) {
                 $absFileRef = substr($absFileRef, strlen($prefixToRemove));
             } else {
                 return 'ERROR: One or more of the files was NOT prefixed with the prefix-path!';
@@ -2327,7 +2173,7 @@ class GeneralUtility
      */
     public static function resolveBackPath($pathStr)
     {
-        if (strpos($pathStr, '..') === false) {
+        if (!str_contains($pathStr, '..')) {
             return $pathStr;
         }
         $parts = explode('/', $pathStr);
@@ -2356,7 +2202,7 @@ class GeneralUtility
      * - Otherwise prefixed with TYPO3_REQUEST_DIR (relative to current dir / TYPO3_REQUEST_DIR)
      *
      * @param string $path URL / path to prepend full URL addressing to.
-     * @return string
+     * @return ($path is non-empty-string ? non-empty-string : string)
      */
     public static function locationHeaderUrl($path)
     {
@@ -2383,7 +2229,7 @@ class GeneralUtility
      * This might be handy to find out the real upload limit that is possible for this
      * TYPO3 installation.
      *
-     * @return int The maximum size of uploads that are allowed (measured in kilobytes)
+     * @return int Maximum size of uploads that are allowed in KiB (divider 1024)
      */
     public static function getMaxUploadFileSize()
     {
@@ -2396,7 +2242,7 @@ class GeneralUtility
         // If the total amount of post data is smaller (!) than the upload_max_filesize directive,
         // then this is the real limit in PHP
         $phpUploadLimit = $phpPostLimit > 0 && $phpPostLimit < $phpUploadLimit ? $phpPostLimit : $phpUploadLimit;
-        return floor($phpUploadLimit) / 1024;
+        return (int)(floor($phpUploadLimit) / 1024);
     }
 
     /**
@@ -2427,7 +2273,7 @@ class GeneralUtility
      * returned without the timestamp.
      *
      * Behaviour is influenced by the setting
-     * TYPO3_CONF_VARS[TYPO3_MODE][versionNumberInFilename]
+     * TYPO3_CONF_VARS['BE' and 'FE'][versionNumberInFilename]
      * = TRUE (BE) / "embed" (FE) : modify filename
      * = FALSE (BE) / "querystring" (FE) : add timestamp as parameter
      *
@@ -2436,12 +2282,25 @@ class GeneralUtility
      */
     public static function createVersionNumberedFilename($file)
     {
+        $isFrontend = ($GLOBALS['TYPO3_REQUEST'] ?? null) instanceof ServerRequestInterface
+            && ApplicationType::fromRequest($GLOBALS['TYPO3_REQUEST'])->isFrontend();
         $lookupFile = explode('?', $file);
-        $path = self::resolveBackPath(self::dirname(Environment::getCurrentScript()) . '/' . $lookupFile[0]);
+        $path = $lookupFile[0];
+
+        // @todo: in v12 this should be resolved by using Environment::getPublicPath() once
+        if ($isFrontend) {
+            // Frontend should still allow /static/myfile.css - see #98106
+            // This should happen regardless of the incoming path is absolute or not
+            $path = self::resolveBackPath(self::dirname(Environment::getCurrentScript()) . '/' . $path);
+        } elseif (!PathUtility::isAbsolutePath($path)) {
+            // Backend and non-absolute path
+            $path = self::resolveBackPath(self::dirname(Environment::getCurrentScript()) . '/' . $path);
+        }
 
         $doNothing = false;
-        if (TYPO3_MODE === 'FE') {
-            $mode = strtolower($GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['versionNumberInFilename']);
+
+        if ($isFrontend) {
+            $mode = strtolower($GLOBALS['TYPO3_CONF_VARS']['FE']['versionNumberInFilename']);
             if ($mode === 'embed') {
                 $mode = true;
             } else {
@@ -2452,9 +2311,14 @@ class GeneralUtility
                 }
             }
         } else {
-            $mode = $GLOBALS['TYPO3_CONF_VARS'][TYPO3_MODE]['versionNumberInFilename'];
+            $mode = $GLOBALS['TYPO3_CONF_VARS']['BE']['versionNumberInFilename'];
         }
-        if ($doNothing || !file_exists($path)) {
+        try {
+            $fileExists = file_exists($path);
+        } catch (\Throwable $e) {
+            $fileExists = false;
+        }
+        if ($doNothing || !$fileExists) {
             // File not found, return filename unaltered
             $fullName = $file;
         } else {
@@ -2474,7 +2338,7 @@ class GeneralUtility
                 array_push($name, filemtime($path), $extension);
                 $fullName = implode('.', $name);
                 // Append potential query string
-                $fullName .= $lookupFile[1] ? '?' . $lookupFile[1] : '';
+                $fullName .= !empty($lookupFile[1]) ? '?' . $lookupFile[1] : '';
             }
         }
         return $fullName;
@@ -2489,7 +2353,7 @@ class GeneralUtility
      */
     public static function writeJavaScriptContentToTemporaryFile(string $content)
     {
-        $script = 'typo3temp/assets/js/' . GeneralUtility::shortMD5($content) . '.js';
+        $script = 'typo3temp/assets/js/' . md5($content) . '.js';
         if (!@is_file(Environment::getPublicPath() . '/' . $script)) {
             self::writeFileToTypo3tempDir(Environment::getPublicPath() . '/' . $script, $content);
         }
@@ -2505,7 +2369,7 @@ class GeneralUtility
      */
     public static function writeStyleSheetContentToTemporaryFile(string $content)
     {
-        $script = 'typo3temp/assets/css/' . self::shortMD5($content) . '.css';
+        $script = 'typo3temp/assets/css/' . md5($content) . '.css';
         if (!@is_file(Environment::getPublicPath() . '/' . $script)) {
             self::writeFileToTypo3tempDir(Environment::getPublicPath() . '/' . $script, $content);
         }
@@ -2542,34 +2406,10 @@ class GeneralUtility
     }
 
     /**
-     * Takes a full URL, $url, possibly with a querystring and overlays the $getParams arrays values onto the querystring, packs it all together and returns the URL again.
-     * So basically it adds the parameters in $getParams to an existing URL, $url
+     * This method is only for testing and should never be used outside tests.
      *
-     * @param string $url URL string
-     * @param array $getParams Array of key/value pairs for get parameters to add/overrule with. Can be multidimensional.
-     * @return string Output URL with added getParams.
-     * @deprecated will be removed in TYPO3 v11.0. Use PSR-7 URI objects instead.
-     */
-    public static function linkThisUrl($url, array $getParams = [])
-    {
-        trigger_error('GeneralUtility::linkThisUrl() will be removed in TYPO3 v11.0. Use PSR-7 URI objects instead.', E_USER_DEPRECATED);
-        $parts = parse_url($url);
-        $getP = [];
-        if ($parts['query']) {
-            parse_str($parts['query'], $getP);
-        }
-        ArrayUtility::mergeRecursiveWithOverrule($getP, $getParams);
-        $uP = explode('?', $url);
-        $params = self::implodeArrayForUrl('', $getP);
-        $outurl = $uP[0] . ($params ? '?' . substr($params, 1) : '');
-        return $outurl;
-    }
-
-    /**
-     * This method is only for testing and should never be used outside tests-
-     *
-     * @param string $envName
-     * @param mixed $value
+     * @param non-empty-string $envName
+     * @param string|bool|array<string, string|bool|null>|null $value
      * @internal
      */
     public static function setIndpEnv($envName, $value)
@@ -2582,7 +2422,7 @@ class GeneralUtility
      * This should be used instead of getEnv() and $_SERVER/ENV_VARS to get reliable values for all situations.
      *
      * @param string $getEnvName Name of the "environment variable"/"server variable" you wish to use. Valid values are SCRIPT_NAME, SCRIPT_FILENAME, REQUEST_URI, PATH_INFO, REMOTE_ADDR, REMOTE_HOST, HTTP_REFERER, HTTP_HOST, HTTP_USER_AGENT, HTTP_ACCEPT_LANGUAGE, QUERY_STRING, TYPO3_DOCUMENT_ROOT, TYPO3_HOST_ONLY, TYPO3_HOST_ONLY, TYPO3_REQUEST_HOST, TYPO3_REQUEST_URL, TYPO3_REQUEST_SCRIPT, TYPO3_REQUEST_DIR, TYPO3_SITE_URL, _ARRAY
-     * @return string Value based on the input key, independent of server/os environment.
+     * @return string|bool|array<string, string|bool|null>|null Value based on the input key, independent of server/OS environment.
      * @throws \UnexpectedValueException
      */
     public static function getIndpEnv($getEnvName)
@@ -2637,10 +2477,7 @@ class GeneralUtility
         $retVal = '';
         switch ((string)$getEnvName) {
             case 'SCRIPT_NAME':
-                $retVal = Environment::isRunningOnCgiServer()
-                    && (($_SERVER['ORIG_PATH_INFO'] ?? false) ?: ($_SERVER['PATH_INFO'] ?? false))
-                        ? (($_SERVER['ORIG_PATH_INFO'] ?? '') ?: ($_SERVER['PATH_INFO'] ?? ''))
-                        : (($_SERVER['ORIG_SCRIPT_NAME'] ?? '') ?: ($_SERVER['SCRIPT_NAME'] ?? ''));
+                $retVal = $_SERVER['SCRIPT_NAME'] ?? '';
                 // Add a prefix if TYPO3 is behind a proxy: ext-domain.com => int-server.com/prefix
                 if (self::cmpIP($_SERVER['REMOTE_ADDR'] ?? '', $GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyIP'] ?? '')) {
                     if (self::getIndpEnv('TYPO3_SSL') && $GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyPrefixSSL']) {
@@ -2649,6 +2486,7 @@ class GeneralUtility
                         $retVal = $GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyPrefix'] . $retVal;
                     }
                 }
+                $retVal = self::encodeFileSystemPathComponentForUrlPath($retVal);
                 break;
             case 'SCRIPT_FILENAME':
                 $retVal = Environment::getCurrentScript();
@@ -2677,25 +2515,15 @@ class GeneralUtility
                 }
                 break;
             case 'PATH_INFO':
-                // $_SERVER['PATH_INFO'] != $_SERVER['SCRIPT_NAME'] is necessary because some servers (Windows/CGI)
-                // are seen to set PATH_INFO equal to script_name
-                // Further, there must be at least one '/' in the path - else the PATH_INFO value does not make sense.
-                // IF 'PATH_INFO' never works for our purpose in TYPO3 with CGI-servers,
-                // then 'PHP_SAPI=='cgi'' might be a better check.
-                // Right now strcmp($_SERVER['PATH_INFO'], GeneralUtility::getIndpEnv('SCRIPT_NAME')) will always
-                // return FALSE for CGI-versions, but that is only as long as SCRIPT_NAME is set equal to PATH_INFO
-                // because of PHP_SAPI=='cgi' (see above)
-                if (!Environment::isRunningOnCgiServer()) {
-                    $retVal = $_SERVER['PATH_INFO'];
-                }
+                $retVal = $_SERVER['PATH_INFO'] ?? '';
                 break;
             case 'TYPO3_REV_PROXY':
-                $retVal = self::cmpIP($_SERVER['REMOTE_ADDR'], $GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyIP']);
+                $retVal = self::cmpIP($_SERVER['REMOTE_ADDR'] ?? '', $GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyIP']);
                 break;
             case 'REMOTE_ADDR':
-                $retVal = $_SERVER['REMOTE_ADDR'] ?? null;
+                $retVal = $_SERVER['REMOTE_ADDR'] ?? '';
                 if (self::cmpIP($retVal, $GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyIP'] ?? '')) {
-                    $ip = self::trimExplode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
+                    $ip = self::trimExplode(',', $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '');
                     // Choose which IP in list to use
                     if (!empty($ip)) {
                         switch ($GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyHeaderMultiValue']) {
@@ -2718,9 +2546,9 @@ class GeneralUtility
                 break;
             case 'HTTP_HOST':
                 // if it is not set we're most likely on the cli
-                $retVal = $_SERVER['HTTP_HOST'] ?? null;
+                $retVal = $_SERVER['HTTP_HOST'] ?? '';
                 if (isset($_SERVER['REMOTE_ADDR']) && static::cmpIP($_SERVER['REMOTE_ADDR'], $GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyIP'])) {
-                    $host = self::trimExplode(',', $_SERVER['HTTP_X_FORWARDED_HOST']);
+                    $host = self::trimExplode(',', $_SERVER['HTTP_X_FORWARDED_HOST'] ?? '');
                     // Choose which host in list to use
                     if (!empty($host)) {
                         switch ($GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyHeaderMultiValue']) {
@@ -2739,12 +2567,6 @@ class GeneralUtility
                     if ($host) {
                         $retVal = $host;
                     }
-                }
-                if (!static::isAllowedHostHeaderValue($retVal)) {
-                    throw new \UnexpectedValueException(
-                        'The current host header value does not match the configured trusted hosts pattern! Check the pattern defined in $GLOBALS[\'TYPO3_CONF_VARS\'][\'SYS\'][\'trustedHostsPattern\'] and adapt it, if you want to allow the current host header \'' . $retVal . '\' for your installation.',
-                        1396795884
-                    );
                 }
                 break;
             case 'HTTP_REFERER':
@@ -2766,7 +2588,10 @@ class GeneralUtility
                 // Some CGI-versions (LA13CGI) and mod-rewrite rules on MODULE versions will deliver a 'wrong' DOCUMENT_ROOT (according to our description). Further various aliases/mod_rewrite rules can disturb this as well.
                 // Therefore the DOCUMENT_ROOT is now always calculated as the SCRIPT_FILENAME minus the end part shared with SCRIPT_NAME.
                 $SFN = self::getIndpEnv('SCRIPT_FILENAME');
-                $SN_A = explode('/', strrev(self::getIndpEnv('SCRIPT_NAME')));
+                // Use rawurldecode to reverse the result of self::encodeFileSystemPathComponentForUrlPath()
+                // which has been applied to getIndpEnv(SCRIPT_NAME) for web URI usage.
+                // We compare with a file system path (SCRIPT_FILENAME) in here and therefore need to undo the encoding.
+                $SN_A = array_map('rawurldecode', explode('/', strrev(self::getIndpEnv('SCRIPT_NAME'))));
                 $SFN_A = explode('/', strrev($SFN));
                 $acc = [];
                 foreach ($SN_A as $kk => $vv) {
@@ -2822,7 +2647,7 @@ class GeneralUtility
                 $retVal = substr(self::getIndpEnv('TYPO3_REQUEST_URL'), strlen(self::getIndpEnv('TYPO3_SITE_URL')));
                 break;
             case 'TYPO3_SSL':
-                $proxySSL = trim($GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxySSL'] ?? null);
+                $proxySSL = trim($GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxySSL'] ?? '');
                 if ($proxySSL === '*') {
                     $proxySSL = $GLOBALS['TYPO3_CONF_VARS']['SYS']['reverseProxyIP'];
                 }
@@ -2857,7 +2682,7 @@ class GeneralUtility
                     'REMOTE_ADDR',
                     'REMOTE_HOST',
                     'HTTP_USER_AGENT',
-                    'HTTP_ACCEPT_LANGUAGE'
+                    'HTTP_ACCEPT_LANGUAGE',
                 ];
                 foreach ($envTestVars as $v) {
                     $out[$v] = self::getIndpEnv($v);
@@ -2872,68 +2697,17 @@ class GeneralUtility
 
     /**
      * Checks if the provided host header value matches the trusted hosts pattern.
-     * If the pattern is not defined (which only can happen early in the bootstrap), deny any value.
-     * The result is saved, so the check needs to be executed only once.
      *
      * @param string $hostHeaderValue HTTP_HOST header value as sent during the request (may include port)
      * @return bool
+     * @deprecated will be removed in TYPO3 v12.0.
      */
     public static function isAllowedHostHeaderValue($hostHeaderValue)
     {
-        if (static::$allowHostHeaderValue === true) {
-            return true;
-        }
+        trigger_error('GeneralUtility::isAllowedHostHeaderValue() will be removed in TYPO3 v12.0. Host header is verified by frontend and backend middlewares.', E_USER_DEPRECATED);
 
-        if (static::isInternalRequestType()) {
-            return static::$allowHostHeaderValue = true;
-        }
-
-        // Deny the value if trusted host patterns is empty, which means we are early in the bootstrap
-        if (empty($GLOBALS['TYPO3_CONF_VARS']['SYS']['trustedHostsPattern'])) {
-            return false;
-        }
-
-        if ($GLOBALS['TYPO3_CONF_VARS']['SYS']['trustedHostsPattern'] === self::ENV_TRUSTED_HOSTS_PATTERN_ALLOW_ALL) {
-            static::$allowHostHeaderValue = true;
-        } else {
-            static::$allowHostHeaderValue = static::hostHeaderValueMatchesTrustedHostsPattern($hostHeaderValue);
-        }
-
-        return static::$allowHostHeaderValue;
-    }
-
-    /**
-     * Checks if the provided host header value matches the trusted hosts pattern without any preprocessing.
-     *
-     * @param string $hostHeaderValue
-     * @return bool
-     * @internal
-     */
-    public static function hostHeaderValueMatchesTrustedHostsPattern($hostHeaderValue)
-    {
-        if ($GLOBALS['TYPO3_CONF_VARS']['SYS']['trustedHostsPattern'] === self::ENV_TRUSTED_HOSTS_PATTERN_SERVER_NAME) {
-            $host = strtolower($hostHeaderValue);
-            // Default port to be verified if HTTP_HOST does not contain explicit port information.
-            // Deriving from raw/local webserver HTTPS information (not taking possible proxy configurations into account)
-            // as we compare against the raw/local server information (SERVER_PORT).
-            $port = self::webserverUsesHttps() ? '443' : '80';
-
-            $parsedHostValue = parse_url('http://' . $host);
-            if (isset($parsedHostValue['port'])) {
-                $host = $parsedHostValue['host'];
-                $port = (string)$parsedHostValue['port'];
-            }
-
-            // Allow values that equal the server name
-            // Note that this is only secure if name base virtual host are configured correctly in the webserver
-            $hostMatch = $host === strtolower($_SERVER['SERVER_NAME']) && $port === $_SERVER['SERVER_PORT'];
-        } else {
-            // In case name based virtual hosts are not possible, we allow setting a trusted host pattern
-            // See https://typo3.org/teams/security/security-bulletins/typo3-core/typo3-core-sa-2014-001/ for further details
-            $hostMatch = (bool)preg_match('/^' . $GLOBALS['TYPO3_CONF_VARS']['SYS']['trustedHostsPattern'] . '$/i', $hostHeaderValue);
-        }
-
-        return $hostMatch;
+        $verifyHostHeader = new VerifyHostHeader($GLOBALS['TYPO3_CONF_VARS']['SYS']['trustedHostsPattern'] ?? '');
+        return $verifyHostHeader->isAllowedHostHeaderValue($hostHeaderValue, $_SERVER);
     }
 
     /**
@@ -2957,31 +2731,9 @@ class GeneralUtility
         return !empty($_SERVER['HTTPS']) && strtolower($_SERVER['HTTPS']) !== 'off';
     }
 
-    /**
-     * Allows internal requests to the install tool and from the command line.
-     * We accept this risk to have the install tool always available.
-     * Also CLI needs to be allowed as unfortunately AbstractUserAuthentication::getAuthInfoArray()
-     * accesses HTTP_HOST without reason on CLI
-     * Additionally, allows requests when no REQUESTTYPE is set, which can happen quite early in the
-     * Bootstrap. See Application.php in EXT:backend/Classes/Http/.
-     *
-     * @return bool
-     */
-    protected static function isInternalRequestType()
+    protected static function encodeFileSystemPathComponentForUrlPath(string $path): string
     {
-        return Environment::isCli() || !defined('TYPO3_REQUESTTYPE') || (defined('TYPO3_REQUESTTYPE') && TYPO3_REQUESTTYPE & TYPO3_REQUESTTYPE_INSTALL);
-    }
-
-    /**
-     * Gets the unixtime as milliseconds.
-     *
-     * @return int The unixtime as milliseconds
-     * @deprecated will be removed in TYPO3 v11.0. Use the native PHP functions round(microtime(true) * 1000) instead.
-     */
-    public static function milliseconds()
-    {
-        trigger_error('GeneralUtility::milliseconds() will be removed in TYPO3 v11.0. Use the native PHP functions round(microtime(true) * 1000) instead.', E_USER_DEPRECATED);
-        return round(microtime(true) * 1000);
+        return implode('/', array_map('rawurlencode', explode('/', $path)));
     }
 
     /*************************
@@ -3004,18 +2756,18 @@ class GeneralUtility
             return '';
         }
         // Extension
-        if (strpos($filename, 'EXT:') === 0) {
-            [$extKey, $local] = explode('/', substr($filename, 4), 2);
-            $filename = '';
-            if ((string)$extKey !== '' && ExtensionManagementUtility::isLoaded($extKey) && (string)$local !== '') {
-                $filename = ExtensionManagementUtility::extPath($extKey) . $local;
+        if (PathUtility::isExtensionPath($filename)) {
+            try {
+                $filename = ExtensionManagementUtility::resolvePackagePath($filename);
+            } catch (PackageException $e) {
+                $filename = '';
             }
-        } elseif (!static::isAbsPath($filename)) {
+        } elseif (!PathUtility::isAbsolutePath($filename)) {
             // is relative. Prepended with the public web folder
             $filename = Environment::getPublicPath() . '/' . $filename;
         } elseif (!(
-            static::isFirstPartOfStr($filename, Environment::getProjectPath())
-                  || static::isFirstPartOfStr($filename, Environment::getPublicPath())
+            str_starts_with($filename, Environment::getProjectPath())
+                  || str_starts_with($filename, Environment::getPublicPath())
         )) {
             // absolute, but set to blank if not allowed
             $filename = '';
@@ -3040,7 +2792,7 @@ class GeneralUtility
      */
     public static function validPathStr($theFile)
     {
-        return strpos($theFile, '//') === false && strpos($theFile, '\\') === false
+        return !str_contains($theFile, '//') && !str_contains($theFile, '\\')
             && preg_match('#(?:^\\.\\.|/\\.\\./|[[:cntrl:]])#u', $theFile) === 0;
     }
 
@@ -3049,13 +2801,18 @@ class GeneralUtility
      *
      * @param string $path File path to evaluate
      * @return bool
+     * @deprecated will be removed in TYPO3 v12.0. Use PathUtility::isAbsolutePath() instead.
      */
     public static function isAbsPath($path)
     {
+        trigger_error('GeneralUtility::isAbsPath() will be removed in TYPO3 v12.0. Use PathUtility::isAbsolutePath() instead.', E_USER_DEPRECATED);
         if (substr($path, 0, 6) === 'vfs://') {
             return true;
         }
-        return isset($path[0]) && $path[0] === '/' || Environment::isWindows() && (strpos($path, ':/') === 1 || strpos($path, ':\\') === 1);
+        return
+            (isset($path[0]) && $path[0] === '/')
+            || (Environment::isWindows() && (strpos($path, ':/') === 1))
+            || strpos($path, ':\\') === 1;
     }
 
     /**
@@ -3069,29 +2826,12 @@ class GeneralUtility
         if (substr($path, 0, 6) === 'vfs://') {
             return true;
         }
-        $lockRootPath = $GLOBALS['TYPO3_CONF_VARS']['BE']['lockRootPath'];
-        return static::isAbsPath($path) && static::validPathStr($path)
+        return PathUtility::isAbsolutePath($path) && static::validPathStr($path)
             && (
-                static::isFirstPartOfStr($path, Environment::getProjectPath())
-                || static::isFirstPartOfStr($path, Environment::getPublicPath())
-                || $lockRootPath && static::isFirstPartOfStr($path, $lockRootPath)
+                str_starts_with($path, Environment::getProjectPath())
+                || str_starts_with($path, Environment::getPublicPath())
+                || PathUtility::isAllowedAdditionalPath($path)
             );
-    }
-
-    /**
-     * Verifies the input filename against the 'fileDenyPattern'. Returns TRUE if OK.
-     *
-     * Filenames are not allowed to contain control characters. Therefore we
-     * always filter on [[:cntrl:]].
-     *
-     * @param string $filename File path to evaluate
-     * @return bool
-     * @deprecated will be removed in TYPO3 v11.0. Use the new FileNameValidator API instead.
-     */
-    public static function verifyFilenameAgainstDenyPattern($filename)
-    {
-        trigger_error('GeneralUtility::verifyFilenameAgainstDenyPattern() will be removed in TYPO3 v11.0. Use FileNameValidator->isValid($filename) instead.', E_USER_DEPRECATED);
-        return self::makeInstance(FileNameValidator::class)->isValid((string)$filename);
     }
 
     /**
@@ -3102,10 +2842,10 @@ class GeneralUtility
      */
     public static function copyDirectory($source, $destination)
     {
-        if (strpos($source, Environment::getProjectPath() . '/') === false) {
+        if (!str_contains($source, Environment::getProjectPath() . '/')) {
             $source = Environment::getPublicPath() . '/' . $source;
         }
-        if (strpos($destination, Environment::getProjectPath() . '/') === false) {
+        if (!str_contains($destination, Environment::getProjectPath() . '/')) {
             $destination = Environment::getPublicPath() . '/' . $destination;
         }
         if (static::isAllowedAbsPath($source) && static::isAllowedAbsPath($destination)) {
@@ -3149,20 +2889,20 @@ class GeneralUtility
                 if (self::isOnCurrentHost($decodedUrl) && strpos($decodedUrl, self::getIndpEnv('TYPO3_SITE_URL')) === 0) {
                     $sanitizedUrl = $url;
                 }
-            } elseif (self::isAbsPath($decodedUrl) && self::isAllowedAbsPath($decodedUrl)) {
+            } elseif (PathUtility::isAbsolutePath($decodedUrl) && self::isAllowedAbsPath($decodedUrl)) {
                 $sanitizedUrl = $url;
             } elseif (strpos($testAbsoluteUrl, self::getIndpEnv('TYPO3_SITE_PATH')) === 0 && $decodedUrl[0] === '/' &&
                 substr($decodedUrl, 0, 2) !== '//'
             ) {
                 $sanitizedUrl = $url;
             } elseif (empty($parsedUrl['scheme']) && strpos($testRelativeUrl, self::getIndpEnv('TYPO3_SITE_PATH')) === 0
-                && $decodedUrl[0] !== '/' && strpbrk($decodedUrl, '*:|"<>') === false && strpos($decodedUrl, '\\\\') === false
+                && $decodedUrl[0] !== '/' && strpbrk($decodedUrl, '*:|"<>') === false && !str_contains($decodedUrl, '\\\\')
             ) {
                 $sanitizedUrl = $url;
             }
         }
         if (!empty($url) && empty($sanitizedUrl)) {
-            static::getLogger()->notice('The URL "' . $url . '" is not considered to be local and was denied.');
+            static::getLogger()->notice('The URL "{url}" is not considered to be local and was denied.', ['url' => $url]);
         }
         return $sanitizedUrl;
     }
@@ -3246,8 +2986,8 @@ class GeneralUtility
             if (
                 self::validPathStr($uploadedTempFileName)
                 && (
-                    self::isFirstPartOfStr($uploadedTempFileName, Environment::getPublicPath() . '/typo3temp/')
-                    || self::isFirstPartOfStr($uploadedTempFileName, Environment::getVarPath() . '/')
+                    str_starts_with($uploadedTempFileName, Environment::getPublicPath() . '/typo3temp/')
+                    || str_starts_with($uploadedTempFileName, Environment::getVarPath() . '/')
                 )
                 && @is_file($uploadedTempFileName)
             ) {
@@ -3267,7 +3007,7 @@ class GeneralUtility
      *
      * @param string $filePrefix Prefix for temporary file
      * @param string $fileSuffix Suffix for temporary file, for example a special file extension
-     * @return string result from PHP function tempnam() with the temp/var folder prefixed.
+     * @return non-empty-string result from PHP function `tempnam()` with the temp/var folder prefixed.
      * @see unlink_tempfile()
      * @see upload_to_tempfile()
      */
@@ -3297,9 +3037,15 @@ class GeneralUtility
      * @param string $fields List of fields from the record if that is given.
      * @param int $codeLength Length of returned authentication code.
      * @return string MD5 hash of 8 chars.
+     * @deprecated since v11, will be removed in v12.
      */
     public static function stdAuthCode($uid_or_record, $fields = '', $codeLength = 8)
     {
+        trigger_error(
+            'GeneralUtility::stdAuthCode() is deprecated and will be removed in v12.',
+            E_USER_DEPRECATED
+        );
+
         if (is_array($uid_or_record)) {
             $recCopy_temp = [];
             if ($fields) {
@@ -3324,9 +3070,11 @@ class GeneralUtility
      *
      * @param int $l18n_cfg_fieldValue Value from "l18n_cfg" field of a page record
      * @return bool TRUE if the page should be hidden
+     * @deprecated since TYPO3 v11, will be removed in TYPO3 v12. Use PageTranslationVisibility BitSet instead.
      */
     public static function hideIfNotTranslated($l18n_cfg_fieldValue)
     {
+        trigger_error('GeneralUtility::hideIfNotTranslated() will be removed in TYPO3 v12, use the PageTranslationVisibility BitSet API instead.', E_USER_DEPRECATED);
         return $GLOBALS['TYPO3_CONF_VARS']['FE']['hidePagesIfNotTranslatedByDefault'] xor ($l18n_cfg_fieldValue & 2);
     }
 
@@ -3336,9 +3084,11 @@ class GeneralUtility
      *
      * @param int $localizationConfiguration
      * @return bool
+     * @deprecated since TYPO3 v11, will be removed in TYPO3 v12. Use PageTranslationVisibility BitSet instead.
      */
     public static function hideIfDefaultLanguage($localizationConfiguration)
     {
+        trigger_error('GeneralUtility::hideIfDefaultLanguage() will be removed in TYPO3 v12, use the PageTranslationVisibility BitSet API instead.', E_USER_DEPRECATED);
         return (bool)($localizationConfiguration & 1);
     }
 
@@ -3346,21 +3096,14 @@ class GeneralUtility
      * Calls a user-defined function/method in class
      * Such a function/method should look like this: "function proc(&$params, &$ref) {...}"
      *
-     * @param string $funcName Function/Method reference or Closure.
+     * @param non-empty-string|\Closure $funcName Function/Method reference or Closure.
      * @param mixed $params Parameters to be pass along (typically an array) (REFERENCE!)
-     * @param mixed $ref Reference to be passed along (typically "$this" - being a reference to the calling object) (REFERENCE!)
+     * @param object|null $ref Reference to be passed along (typically "$this" - being a reference to the calling object)
      * @return mixed Content from method/function call
      * @throws \InvalidArgumentException
      */
-    public static function callUserFunction($funcName, &$params, &$ref = null)
+    public static function callUserFunction($funcName, &$params, ?object $ref = null)
     {
-        if (!($ref === null || is_object($ref))) {
-            trigger_error(
-                sprintf('Argument "$ref" is of type "%s" which is deprecated since TYPO3 10.3. "$ref" must be of type "object" or null as of version 11.0', gettype($ref)),
-                E_USER_DEPRECATED
-            );
-        }
-
         // Check if we're using a closure and invoke it directly.
         if (is_object($funcName) && is_a($funcName, \Closure::class)) {
             return call_user_func_array($funcName, [&$params, &$ref]);
@@ -3380,19 +3123,17 @@ class GeneralUtility
                     // Call method:
                     $content = call_user_func_array($callable, [&$params, &$ref]);
                 } else {
-                    $errorMsg = 'No method name \'' . $parts[1] . '\' in class ' . $parts[0];
-                    throw new \InvalidArgumentException($errorMsg, 1294585865);
+                    throw new \InvalidArgumentException('No method name \'' . $parts[1] . '\' in class ' . $parts[0], 1294585865);
                 }
             } else {
-                $errorMsg = 'No class named ' . $parts[0];
-                throw new \InvalidArgumentException($errorMsg, 1294585866);
+                throw new \InvalidArgumentException('No class named ' . $parts[0], 1294585866);
             }
         } elseif (function_exists($funcName) && is_callable($funcName)) {
             // It's a function
             $content = call_user_func_array($funcName, [&$params, &$ref]);
         } else {
-            $errorMsg = 'No function named: ' . $funcName;
-            throw new \InvalidArgumentException($errorMsg, 1294585867);
+            // Usually this will be annotated by static code analysis tools, but there's no native "not empty string" type
+            throw new \InvalidArgumentException('No function named: ' . $funcName, 1294585867);
         }
         return $content;
     }
@@ -3426,16 +3167,10 @@ class GeneralUtility
      * You can also pass arguments for a constructor:
      * \TYPO3\CMS\Core\Utility\GeneralUtility::makeInstance(\myClass::class, $arg1, $arg2, ..., $argN)
      *
-     * You may want to use \TYPO3\CMS\Extbase\Object\ObjectManager::get() if you
-     * want TYPO3 to take care about injecting dependencies of the class to be
-     * created. Therefore create an instance of ObjectManager via
-     * GeneralUtility::makeInstance() first and call its get() method to get
-     * the instance of a specific class.
-     *
-     * @template T
+     * @template T of object
      * @param string|class-string<T> $className name of the class to instantiate, must not be empty and not start with a backslash
-     * @param array<int, mixed> $constructorArguments Arguments for the constructor
-     * @return object&T the created instance
+     * @param mixed $constructorArguments Arguments for the constructor
+     * @return T the created instance
      * @throws \InvalidArgumentException if $className is empty or starts with a backslash
      */
     public static function makeInstance($className, ...$constructorArguments)
@@ -3494,10 +3229,10 @@ class GeneralUtility
      * Intended to be used to create objects by the dependency injection
      * container.
      *
-     * @template T
+     * @template T of object
      * @param string|class-string<T> $className name of the class to instantiate
      * @param array<int, mixed> $constructorArguments Arguments for the constructor
-     * @return object&T the created instance
+     * @return T the created instance
      * @internal
      */
     public static function makeInstanceForDi(string $className, ...$constructorArguments): object
@@ -3517,7 +3252,7 @@ class GeneralUtility
      * registered implementations for this class
      *
      * @param string $className Base class name to evaluate
-     * @return string Final class name to instantiate with "new [classname]
+     * @return class-string Final class name to instantiate with "new [classname]
      */
     protected static function getClassName($className)
     {
@@ -3719,14 +3454,17 @@ class GeneralUtility
     }
 
     /**
-     * Flush internal runtime caches
+     * Flushes some internal runtime caches:
+     * - the class-name mapping used by `makeInstance()`
+     * - the cache for `getIndpEnv()`
      *
-     * Used in unit tests only.
+     * This function is intended to be used in unit tests to keep environment changes from spilling into the next test.
      *
      * @internal
      */
     public static function flushInternalRuntimeCaches()
     {
+        self::$finalClassNameCache = [];
         self::$indpEnvCache = [];
     }
 
@@ -3734,31 +3472,38 @@ class GeneralUtility
      * Find the best service and check if it works.
      * Returns object of the service class.
      *
+     * This method is used for the legacy ExtensionManager:addService() mechanism,
+     * not with Dependency-Injected services. In practice, all remaining core uses of
+     * this mechanism are authentication services, which all have an info property.
+     *
      * @param string $serviceType Type of service (service key).
      * @param string $serviceSubType Sub type like file extensions or similar. Defined by the service.
-     * @param mixed $excludeServiceKeys List of service keys which should be excluded in the search for a service. Array or comma list.
+     * @param array $excludeServiceKeys List of service keys which should be excluded in the search for a service
      * @throws \RuntimeException
-     * @return object|string[] The service object or an array with error infos.
+     * @return object|string[]|false The service object or an array with error infos, or false if no service was found.
      */
-    public static function makeInstanceService($serviceType, $serviceSubType = '', $excludeServiceKeys = [])
+    public static function makeInstanceService($serviceType, $serviceSubType = '', array $excludeServiceKeys = [])
     {
         $error = false;
-        if (!is_array($excludeServiceKeys)) {
-            trigger_error('GeneralUtility::makeInstanceService expects the third method argument to be an array instead of a comma-separated string. TYPO3 v11.0 will only support arrays as third argument for $excludeServiceKeys', E_USER_DEPRECATED);
-            $excludeServiceKeys = self::trimExplode(',', $excludeServiceKeys, true);
-        }
         $requestInfo = [
             'requestedServiceType' => $serviceType,
             'requestedServiceSubType' => $serviceSubType,
-            'requestedExcludeServiceKeys' => $excludeServiceKeys
+            'requestedExcludeServiceKeys' => $excludeServiceKeys,
         ];
         while ($info = ExtensionManagementUtility::findService($serviceType, $serviceSubType, $excludeServiceKeys)) {
             // provide information about requested service to service object
             $info = array_merge($info, $requestInfo);
-            $obj = self::makeInstance($info['className']);
+
+            /** @var class-string<AbstractAuthenticationService> $className */
+            $className = $info['className'];
+            /** @var AbstractAuthenticationService $obj */
+            $obj = self::makeInstance($className);
             if (is_object($obj)) {
-                if (!@is_callable([$obj, 'init'])) {
-                    self::getLogger()->error('Requested service ' . $info['className'] . ' has no init() method.', ['service' => $info]);
+                if (!is_callable([$obj, 'init'])) {
+                    self::getLogger()->error('Requested service {class} has no init() method.', [
+                        'class' => $info['className'],
+                        'service' => $info,
+                    ]);
                     throw new \RuntimeException('Broken service: ' . $info['className'], 1568119209);
                 }
                 $obj->info = $info;
@@ -3798,12 +3543,17 @@ class GeneralUtility
                 '!' => '\\u0021',
                 '\\t' => '\\u0009',
                 '\\n' => '\\u000A',
-                '\\r' => '\\u000D'
+                '\\r' => '\\u000D',
             ]
         );
     }
 
     /**
+     * Serializes data to JSON, to be used in HTML attribute, e.g.
+     *
+     * `<div data-value="[[JSON]]">...</div>`
+     * (`[[JSON]]` represents return value of this function)
+     *
      * @param mixed $value
      * @param bool $useHtmlEntities
      * @return string
@@ -3815,63 +3565,27 @@ class GeneralUtility
     }
 
     /**
-     * Set the ApplicationContext
+     * Serializes data to JSON, to be used in JavaScript instructions, e.g.
      *
-     * This function is used by the Bootstrap to hand over the application context. It must not be used anywhere else,
-     * because the context shall never be changed on runtime!
+     * `<script>const value = JSON.parse('[[JSON]]');</script>`
+     * (`[[JSON]]` represents return value of this function)
      *
-     * @param \TYPO3\CMS\Core\Core\ApplicationContext $applicationContext
-     * @throws \RuntimeException if applicationContext is overridden
-     * @internal This is not a public API method, do not use in own extensions, will probably be removed in TYPO3 v11.
+     * @param mixed $value
+     * @return string
      */
-    public static function presetApplicationContext(ApplicationContext $applicationContext)
+    public static function jsonEncodeForJavaScript($value): string
     {
-        if (static::$applicationContext === null) {
-            static::$applicationContext = $applicationContext;
-        } else {
-            throw new \RuntimeException('Trying to override applicationContext which has already been defined!', 1376084316);
-        }
-    }
-
-    /**
-     * For testing purposes only!
-     * The functional test framework uses this to reset the internal $application context
-     * variable in between multiple tests before it is re-initialized using presetApplicationContext()
-     * which otherwise throws an exception if the internal variable is already set.
-     *
-     * @internal May be changed or removed any time, will probably be removed in TYPO3 v11.
-     */
-    public static function resetApplicationContext(): void
-    {
-        static::$applicationContext = null;
-    }
-
-    /**
-     * Get the ApplicationContext
-     *
-     * @return \TYPO3\CMS\Core\Core\ApplicationContext
-     * @deprecated since TYPO3 v10.2, will be removed in TYPO3 v11, use Environment::getContext() instead.
-     */
-    public static function getApplicationContext()
-    {
-        trigger_error('GeneralUtility::getApplicationContext() has been superseded by Environment API. This method will be removed in TYPO3 v11. Use Environment::getContext() instead.', E_USER_DEPRECATED);
-        // Implicitly setting the application context here, but only if it is used, otherwise this does not
-        // need to be populated.
-        if (static::$applicationContext === null) {
-            static::$applicationContext = Environment::getContext();
-        }
-        return static::$applicationContext;
-    }
-
-    /**
-     * Check if the current request is running on a CGI server API
-     * @return bool
-     * @deprecated will be removed in TYPO3 v11.0. Use Environment::isRunningOnCgiServer() instead.
-     */
-    public static function isRunningOnCgiServerApi()
-    {
-        trigger_error('GeneralUtility::isRunningOnCgiServerApi() will be removed in TYPO3 v11.0. Use "Environment::isRunningOnCgiServer()" instead.', E_USER_DEPRECATED);
-        return Environment::isRunningOnCgiServer();
+        $json = (string)json_encode($value, JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG);
+        return strtr(
+            $json,
+            [
+                // comments below refer to JSON-encoded data
+                '\\\\' => '\\\\u005C', // `"\\Vendor\\Package"` -> `"\\u005CVendor\\u005CPackage"`
+                '\\t' => '\\u0009', // `"\t"` -> `"\u0009"`
+                '\\n' => '\\u000A', // `"\n"` -> `"\u000A"`
+                '\\r' => '\\u000D', // `"\r"` -> `"\u000D"`
+            ]
+        );
     }
 
     /**

@@ -18,6 +18,8 @@ declare(strict_types=1);
 namespace TYPO3\CMS\Core\Database\Schema;
 
 use Doctrine\DBAL\Schema\Table;
+use TYPO3\CMS\Core\Database\Schema\Exception\DefaultTcaSchemaTablePositionException;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
  * This class is called by the SchemaMigrator after all extension's ext_tables.sql
@@ -40,11 +42,20 @@ class DefaultTcaSchema
      * "soft delete" ['ctrl']['delete'] and adds the field if it has not been
      * defined in ext_tables.sql, yet.
      *
-     *
      * @param Table[] $tables
-     * @return Table[]
+     * @return Table[] Modified tables
      */
     public function enrich(array $tables): array
+    {
+        $tables = $this->enrichSingleTableFields($tables);
+        $tables = $this->enrichMmTables($tables);
+        return $tables;
+    }
+
+    /**
+     * Add single fields of TCA tables like uid, sorting and similar.
+     */
+    protected function enrichSingleTableFields($tables)
     {
         foreach ($GLOBALS['TCA'] as $tableName => $tableDefinition) {
             $isTableDefined = $this->isTableDefined($tables, $tableName);
@@ -421,54 +432,6 @@ class DefaultTcaSchema
                 );
             }
 
-            // workspaces t3ver_count column
-            if (!empty($tableDefinition['ctrl']['versioningWS'])
-                && (bool)$tableDefinition['ctrl']['versioningWS'] === true
-                && !$this->isColumnDefinedForTable($tables, $tableName, 't3ver_count')
-            ) {
-                $tables[$tablePosition]->addColumn(
-                    $this->quote('t3ver_count'),
-                    'integer',
-                    [
-                        'default' => 0,
-                        'notnull' => true,
-                        'unsigned' => true,
-                    ]
-                );
-            }
-
-            // workspaces t3ver_tstamp column
-            if (!empty($tableDefinition['ctrl']['versioningWS'])
-                && (bool)$tableDefinition['ctrl']['versioningWS'] === true
-                && !$this->isColumnDefinedForTable($tables, $tableName, 't3ver_tstamp')
-            ) {
-                $tables[$tablePosition]->addColumn(
-                    $this->quote('t3ver_tstamp'),
-                    'integer',
-                    [
-                        'default' => 0,
-                        'notnull' => true,
-                        'unsigned' => true,
-                    ]
-                );
-            }
-
-            // workspaces t3ver_move_id column
-            if (!empty($tableDefinition['ctrl']['versioningWS'])
-                && (bool)$tableDefinition['ctrl']['versioningWS'] === true
-                && !$this->isColumnDefinedForTable($tables, $tableName, 't3ver_move_id')
-            ) {
-                $tables[$tablePosition]->addColumn(
-                    $this->quote('t3ver_move_id'),
-                    'integer',
-                    [
-                        'default' => 0,
-                        'notnull' => true,
-                        'unsigned' => true,
-                    ]
-                );
-            }
-
             // workspaces index on t3ver_oid and t3ver_wsid fields
             if (!empty($tableDefinition['ctrl']['versioningWS'])
                 && (bool)$tableDefinition['ctrl']['versioningWS'] === true
@@ -476,13 +439,197 @@ class DefaultTcaSchema
             ) {
                 $tables[$tablePosition]->addIndex(['t3ver_oid', 't3ver_wsid'], 't3ver_oid');
             }
+
+            // Add category fields for all tables, defining category columns (TCA type=category)
+            if (isset($tableDefinition['columns']) && is_array($tableDefinition['columns'])) {
+                foreach ($tableDefinition['columns'] as $fieldName => $fieldConfig) {
+                    if ((string)($fieldConfig['config']['type'] ?? '') !== 'category'
+                        || $this->isColumnDefinedForTable($tables, $tableName, $fieldName)
+                    ) {
+                        continue;
+                    }
+
+                    if (($fieldConfig['config']['relationship'] ?? '') === 'oneToMany') {
+                        $tables[$tablePosition]->addColumn(
+                            $this->quote($fieldName),
+                            'text',
+                            [
+                                'notnull' => false,
+                            ]
+                        );
+                    } else {
+                        $tables[$tablePosition]->addColumn(
+                            $this->quote($fieldName),
+                            'integer',
+                            [
+                                'default' => 0,
+                                'notnull' => true,
+                                'unsigned' => true,
+                            ]
+                        );
+                    }
+                }
+            }
         }
 
         return $tables;
     }
 
     /**
+     * Find table fields that configure a "true" MM relation and define the
+     * according mm table schema for them. True MM tables are intermediate tables
+     * that have NO TCA itself. Those are indicated by type=select and type=group
+     * and type=inline fields with MM property.
+     */
+    protected function enrichMmTables($tables): array
+    {
+        foreach ($GLOBALS['TCA'] as $tableName => $tableDefinition) {
+            // Consider this TCA table only if it is within the set of incoming tables. Important
+            // when the schema analyzer is used within extension manager for a sub set of tables.
+            $isTableDefined = $this->isTableDefined($tables, $tableName);
+            if (!$isTableDefined) {
+                continue;
+            }
+            if (!is_array($tableDefinition['columns'] ?? false)) {
+                // TCA definition in general is broken if there are no specified columns. Skip to be sure here.
+                continue;
+            }
+            foreach ($tableDefinition['columns'] as $tcaColumn) {
+                if (
+                    !is_array($tcaColumn['config'] ?? false)
+                    || !is_string($tcaColumn['config']['type'] ?? false)
+                    || !in_array($tcaColumn['config']['type'], ['select', 'group', 'inline', 'category'], true)
+                    || !is_string($tcaColumn['config']['MM'] ?? false)
+                    // Consider this mm only if looking at it from the local side
+                    || ($tcaColumn['config']['MM_opposite_field'] ?? false)
+                ) {
+                    // Broken TCA or not of expected type, or no MM, or foreign side
+                    continue;
+                }
+                $mmTableName = $tcaColumn['config']['MM'];
+                try {
+                    // If the mm table is defined, work with it. Else add at and.
+                    $tablePosition = $this->getTableFirstPosition($tables, $mmTableName);
+                } catch (DefaultTcaSchemaTablePositionException $e) {
+                    $tablePosition = array_key_last($tables) + 1;
+                    $tables[$tablePosition] = GeneralUtility::makeInstance(
+                        Table::class,
+                        $mmTableName
+                    );
+                }
+
+                // Add 'uid' field with primary key if MM_hasUidField is set.
+                // @todo: ['config']['MM_hasUidField'] is only (?!) needed when ['config']['multiple'] = true. It seems
+                //        as if we could drop TCA MM_hasUidField and simply test for 'multiple' to simplify things.
+                $hasUid = (bool)($tcaColumn['config']['MM_hasUidField'] ?? false);
+                if ($hasUid && !$this->isColumnDefinedForTable($tables, $mmTableName, 'uid')) {
+                    $tables[$tablePosition]->addColumn(
+                        $this->quote('uid'),
+                        'integer',
+                        [
+                            'notnull' => true,
+                            'unsigned' => true,
+                            'autoincrement' => true,
+                        ]
+                    );
+                    $tables[$tablePosition]->setPrimaryKey(['uid']);
+                }
+
+                if (!$this->isColumnDefinedForTable($tables, $mmTableName, 'uid_local')) {
+                    $tables[$tablePosition]->addColumn(
+                        $this->quote('uid_local'),
+                        'integer',
+                        [
+                            'default' => 0,
+                            'notnull' => true,
+                            'unsigned' => true,
+                        ]
+                    );
+                }
+                if (!$this->isIndexDefinedForTable($tables, $mmTableName, 'uid_local')) {
+                    $tables[$tablePosition]->addIndex(['uid_local'], 'uid_local');
+                }
+
+                if (!$this->isColumnDefinedForTable($tables, $mmTableName, 'uid_foreign')) {
+                    $tables[$tablePosition]->addColumn(
+                        $this->quote('uid_foreign'),
+                        'integer',
+                        [
+                            'default' => 0,
+                            'notnull' => true,
+                            'unsigned' => true,
+                        ]
+                    );
+                }
+                if (!$this->isIndexDefinedForTable($tables, $mmTableName, 'uid_foreign')) {
+                    $tables[$tablePosition]->addIndex(['uid_foreign'], 'uid_foreign');
+                }
+
+                if (!$this->isColumnDefinedForTable($tables, $mmTableName, 'sorting')) {
+                    $tables[$tablePosition]->addColumn(
+                        $this->quote('sorting'),
+                        'integer',
+                        [
+                            'default' => 0,
+                            'notnull' => true,
+                            'unsigned' => true,
+                        ]
+                    );
+                }
+                if (!$this->isColumnDefinedForTable($tables, $mmTableName, 'sorting_foreign')) {
+                    $tables[$tablePosition]->addColumn(
+                        $this->quote('sorting_foreign'),
+                        'integer',
+                        [
+                            'default' => 0,
+                            'notnull' => true,
+                            'unsigned' => true,
+                        ]
+                    );
+                }
+
+                if (!empty($tcaColumn['config']['MM_oppositeUsage'])) {
+                    // This local table can be the target of multiple foreign tables and table fields. The mm table
+                    // thus needs two further fields to specify which foreign/table field combination links is used.
+                    // Those are stored in two additional fields called "tablenames" and "fieldname".
+                    if (!$this->isColumnDefinedForTable($tables, $mmTableName, 'tablenames')) {
+                        $tables[$tablePosition]->addColumn(
+                            $this->quote('tablenames'),
+                            'string',
+                            [
+                                'default' => '',
+                                'length' => 255,
+                                'notnull' => true,
+                            ]
+                        );
+                    }
+                    if (!$this->isColumnDefinedForTable($tables, $mmTableName, 'fieldname')) {
+                        $tables[$tablePosition]->addColumn(
+                            $this->quote('fieldname'),
+                            'string',
+                            [
+                                'default' => '',
+                                'length' => 255,
+                                'notnull' => true,
+                            ]
+                        );
+                    }
+                }
+
+                // @todo: If there is no "uid" primary key field, the combination of "uid_local & uid_foreign", or
+                //        "uid_local & uid_foreign & tablenames & fieldname" *should* be specified as combined primary key.
+                //        However, workspaces has a bug and currently inserts broken duplicate rows. A primary
+                //        key, or at least an unique constraint should be added when this is resolved.
+                //        Note especially galera clusters rely on this.
+            }
+        }
+        return $tables;
+    }
+
+    /**
      * If the enrich() method adds fields, they should be added in the beginning of a table.
+     * This has is done for cosmetically reasons to improve readability of db schema when
+     * opening tables in a database browser.
      *
      * @param string $tableName
      * @return string[]
@@ -495,7 +642,7 @@ class DefaultTcaSchema
 
         $prioritizedFieldNames = [
             'uid',
-            'pid'
+            'pid',
         ];
 
         $tableDefinition = $GLOBALS['TCA'][$tableName]['ctrl'];
@@ -554,9 +701,6 @@ class DefaultTcaSchema
             $prioritizedFieldNames[] = 't3ver_oid';
             $prioritizedFieldNames[] = 't3ver_state';
             $prioritizedFieldNames[] = 't3ver_stage';
-            $prioritizedFieldNames[] = 't3ver_move_id';
-            $prioritizedFieldNames[] = 't3ver_count';
-            $prioritizedFieldNames[] = 't3ver_tstamp';
         }
 
         return $prioritizedFieldNames;
@@ -650,7 +794,7 @@ class DefaultTcaSchema
                 return (int)$position;
             }
         }
-        throw new \RuntimeException('Table ' . $tableName . ' not found in schema list', 1527854474);
+        throw new DefaultTcaSchemaTablePositionException('Table ' . $tableName . ' not found in schema list', 1527854474);
     }
 
     /**
